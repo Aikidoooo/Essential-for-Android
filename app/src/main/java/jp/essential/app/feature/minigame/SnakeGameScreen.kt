@@ -1,5 +1,6 @@
 package jp.essential.app.feature.minigame
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.liquidGlass
 
 import jp.essential.app.ui.fixedHeader
@@ -33,7 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -266,7 +266,7 @@ internal fun SnakeGameScreen(onBack: () -> Unit) {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(
+            GlassButton(
                 modifier = Modifier.weight(1f),
                 onClick = {
                     when (status) {
@@ -287,7 +287,7 @@ internal fun SnakeGameScreen(onBack: () -> Unit) {
                 )
             }
             if (status == SnakeStatus.Over || status == SnakeStatus.Cleared) {
-                Button(modifier = Modifier.weight(1f), onClick = onBack) { Text("メニューへ") }
+                GlassButton(modifier = Modifier.weight(1f), onClick = onBack) { Text("メニューへ") }
             }
         }
 

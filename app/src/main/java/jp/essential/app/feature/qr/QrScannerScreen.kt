@@ -1,5 +1,6 @@
 package jp.essential.app.feature.qr
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.fixedHeader
 import jp.essential.app.feature.scanner.scannerSafeArea
 import jp.essential.app.ui.FeatureHeader
@@ -61,7 +62,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -74,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -111,6 +112,7 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -189,6 +191,7 @@ fun QrScannerScreen(modePosition: Float = 0f, transitionFrame: android.graphics.
     val scanner = remember { createQrBarcodeScanner() }
     val photoScanner = remember { createQrBarcodeScanner() }
     val photoAlive = remember { AtomicBoolean(true) }
+    val photoIoScope = rememberCoroutineScope()
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val analysisGate = remember { AtomicBoolean(false) }
     val qrHitTarget = remember { AtomicReference<QrHitTarget?>(null) }
@@ -198,8 +201,13 @@ fun QrScannerScreen(modePosition: Float = 0f, transitionFrame: android.graphics.
         if (imageUri != null) {
             scannedValue = null
             photoScanInProgress = true
-            val inputImage = runCatching { InputImage.fromFilePath(context, imageUri) }
-                .getOrElse { error ->
+            photoIoScope.launch {
+                val inputImage = runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        InputImage.fromFilePath(context, imageUri)
+                    }
+                }.getOrElse { error ->
+                    if (!photoAlive.get()) return@launch
                     photoScanInProgress = false
                     Toast.makeText(
                         context,
@@ -208,36 +216,37 @@ fun QrScannerScreen(modePosition: Float = 0f, transitionFrame: android.graphics.
                     ).show()
                     null
                 }
-            if (inputImage != null) {
-                val mainExecutor = ContextCompat.getMainExecutor(context)
-                photoScanner.process(inputImage)
-                    .addOnSuccessListener(mainExecutor) { barcodes ->
-                        if (!photoAlive.get()) return@addOnSuccessListener
-                        photoScanInProgress = false
-                        val value = barcodes
-                            .filter { it.rawValue != null }
-                            .maxByOrNull { barcode ->
-                                barcode.boundingBox?.let { bounds ->
-                                    bounds.width().toLong() * bounds.height().toLong()
-                                } ?: 0L
-                            }
-                            ?.rawValue
-                        if (value == null) {
-                            Toast.makeText(context, "写真にQRコードが見つかりませんでした", Toast.LENGTH_LONG).show()
-                        } else {
-                            scannedValue = value
-                            if (openRecognizedUrl(context, value)) {
-                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                if (inputImage != null && photoAlive.get()) {
+                    val mainExecutor = ContextCompat.getMainExecutor(context)
+                    photoScanner.process(inputImage)
+                        .addOnSuccessListener(mainExecutor) { barcodes ->
+                            if (!photoAlive.get()) return@addOnSuccessListener
+                            photoScanInProgress = false
+                            val value = barcodes
+                                .filter { it.rawValue != null }
+                                .maxByOrNull { barcode ->
+                                    barcode.boundingBox?.let { bounds ->
+                                        bounds.width().toLong() * bounds.height().toLong()
+                                    } ?: 0L
+                                }
+                                ?.rawValue
+                            if (value == null) {
+                                Toast.makeText(context, "写真にQRコードが見つかりませんでした", Toast.LENGTH_LONG).show()
                             } else {
-                                Toast.makeText(context, "QRコードを読み取りました。結果を確認してください", Toast.LENGTH_LONG).show()
+                                scannedValue = value
+                                if (openRecognizedUrl(context, value)) {
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                } else {
+                                    Toast.makeText(context, "QRコードを読み取りました。結果を確認してください", Toast.LENGTH_LONG).show()
+                                }
                             }
                         }
-                    }
-                    .addOnFailureListener(mainExecutor) {
-                        if (!photoAlive.get()) return@addOnFailureListener
-                        photoScanInProgress = false
-                        Toast.makeText(context, "写真のQRコードを読み取れませんでした", Toast.LENGTH_LONG).show()
-                    }
+                        .addOnFailureListener(mainExecutor) {
+                            if (!photoAlive.get()) return@addOnFailureListener
+                            photoScanInProgress = false
+                            Toast.makeText(context, "写真のQRコードを読み取れませんでした", Toast.LENGTH_LONG).show()
+                        }
+                }
             }
         }
     }
@@ -965,9 +974,9 @@ private fun ScanResultCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onCopy, modifier = Modifier.weight(1f)) { Text("コピー") }
+                GlassButton(onClick = onCopy, modifier = Modifier.weight(1f)) { Text("コピー") }
                 if (value.startsWith("https://") || value.startsWith("http://")) {
-                    Button(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("開く") }
+                    GlassButton(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("開く") }
                 }
             }
         }
@@ -998,7 +1007,7 @@ private fun CameraPermissionScreen(
         )
         Spacer(Modifier.height(22.dp))
         if (denied) {
-            Button(onClick = onRequest, modifier = Modifier.fillMaxWidth()) { Text("カメラ権限を許可") }
+            GlassButton(onClick = onRequest, modifier = Modifier.fillMaxWidth()) { Text("カメラ権限を許可") }
             Spacer(Modifier.height(10.dp))
         } else {
             CircularProgressIndicator()

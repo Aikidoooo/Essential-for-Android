@@ -64,10 +64,6 @@ internal fun isRoutineTaskActive(
     return true
 }
 
-/** 日課の種類ごとに、達成済み状態を一日単位で保存するキーを返す。 */
-internal fun routineTaskPeriodKey(task: RoutineTask, date: LocalDate = LocalDate.now()): String =
-    if (task.cadence == RoutineCadence.Event) routinePeriodKey(RoutineCadence.Event, date) else routinePeriodKey(task.cadence, date)
-
 internal class LegacyRoutineStore(context: Context) {
     private val preferences = context.getSharedPreferences("routine", Context.MODE_PRIVATE)
     private val progressStore = AppProgressStore(context)
@@ -99,8 +95,6 @@ internal class LegacyRoutineStore(context: Context) {
             }
         }
     }.getOrDefault(emptyList())
-
-    fun loadTotalPoints(): Int = progressStore.loadXp()
 
     fun save(tasks: List<RoutineTask>) {
         val array = JSONArray()

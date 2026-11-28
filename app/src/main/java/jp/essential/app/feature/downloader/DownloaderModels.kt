@@ -22,6 +22,7 @@ enum class FrameRate(val label: String, val maxFps: Int) {
 enum class VideoFormat(val label: String, val extension: String) {
     Mp4("MP4", "mp4"),
     Mov("MOV", "mov"),
+    Mkv("MKV", "mkv"),
 }
 
 enum class AudioQuality(val label: String, val bitRate: Int) {
@@ -35,7 +36,7 @@ enum class AudioQuality(val label: String, val bitRate: Int) {
 enum class AudioFormat(val label: String, val extension: String) {
     Mp3("MP3", "mp3"),
     Wav("WAV", "wav"),
-    Flac("FLAC", "flac"),
+    M4a("M4A", "m4a"),
 }
 
 enum class ImageQuality(val label: String, val maxLongEdge: Int) {

@@ -1,0 +1,16 @@
+日本地図データ
+
+出典：国土交通省「国土数値情報（行政区域データ）」
+https://nlftp.mlit.go.jp/ksj/
+加工元：ricewin / simplify-japan-geojson
+https://github.com/ricewin/simplify-japan-geojson
+CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+
+Essentialによる加工：市区町村を都道府県ごとに結合、輪郭を簡略化、
+小島を省略、沖縄を移動図として配置、座標を描画用に投影。
+面積は元の輪郭の球面近似から算出したゲーム用の概算値。
+測量・境界確定・法的判断を目的とした地図ではありません。
+
+炎アイコン：Google Material Icons / whatshot（Apache License 2.0）
+https://github.com/google/material-design-icons

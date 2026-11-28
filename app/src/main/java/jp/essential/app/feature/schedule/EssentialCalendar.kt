@@ -1,5 +1,6 @@
 package jp.essential.app.feature.schedule
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 
 import jp.essential.app.ui.LiquidGlassStyle
@@ -21,10 +22,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import jp.essential.app.ui.CalendarGridPlate
+import jp.essential.app.ui.CalendarWeekdayHeader
+import jp.essential.app.ui.calendarDayTextColor
+import jp.essential.app.ui.liquidGlass
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -57,52 +64,92 @@ internal fun EssentialCalendar(startDate: String, endDate: String, onDismiss: ()
         }
         val glassShape = RoundedCornerShape(32.dp)
         Surface(modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(18.dp)
+            .liquidGlass(glassShape)
             .border(1.dp, Brush.linearGradient(LiquidGlassStyle.edge), glassShape),
             shape = glassShape, color = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 0.dp, shadowElevation = 12.dp) {
-            Column(Modifier.elasticListEdges().verticalScroll(rememberScrollState(), overscrollEffect = null).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("カレンダー", style = MaterialTheme.typography.titleMedium)
-                Text("開始日、終了日の順に選択", style = MaterialTheme.typography.bodySmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { month = month.minusMonths(1) }) { Text("前月") }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text("${month.year}年${month.monthValue}月") }
-                    TextButton(onClick = { month = month.plusMonths(1) }) { Text("翌月") }
+            Column(Modifier.elasticListEdges().verticalScroll(rememberScrollState(), overscrollEffect = null).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("カレンダー", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("開始日、終了日の順に選択", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { month = month.minusMonths(1) },
+                        modifier = Modifier.clip(CircleShape).liquidGlass(CircleShape),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("前月", fontWeight = FontWeight.Bold) }
+                    Text(
+                        text = "${month.year}年${month.monthValue}月",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        onClick = { month = month.plusMonths(1) },
+                        modifier = Modifier.clip(CircleShape).liquidGlass(CircleShape),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("翌月", fontWeight = FontWeight.Bold) }
                 }
-                Row { listOf("月", "火", "水", "木", "金", "土", "日").forEach {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(it, style = MaterialTheme.typography.labelSmall) }
-                } }
-                val offset = month.atDay(1).dayOfWeek.value - 1
-                repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
-                    Row {
-                        repeat(7) { column ->
-                            val day = week * 7 + column - offset + 1
-                            if (day !in 1..month.lengthOfMonth()) Spacer(Modifier.weight(1f).height(48.dp))
-                            else {
-                                val date = month.atDay(day)
-                                val selected = date == start || date == end
-                                val inRange = start != null && end != null && date >= start && date <= end
-                                val dayColor by animateColorAsState(
-                                    if (selected) Color(0xFF008CFF) else if (inRange) Color(0xFF008CFF).copy(alpha = 0.18f) else Color.Transparent,
-                                    animationSpec = spring(dampingRatio = .92f, stiffness = 520f), label = "カレンダーの日付選択")
-                                TextButton(onClick = {
-                                    if (start == null || end != null || date < start) { start = date; end = null }
-                                    else end = date
-                                }, modifier = Modifier.weight(1f).height(48.dp)
-                                    .padding(vertical = 4.dp).clip(CircleShape)
-                                    .background(dayColor)
-                                    .border(1.dp, if (selected) Color.White.copy(alpha = 0.48f) else Color.Transparent, CircleShape),
-                                    colors = ButtonDefaults.textButtonColors(contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurface),
-                                    contentPadding = PaddingValues(0.dp)) { Text(day.toString(), style = MaterialTheme.typography.bodyMedium) }
+                CalendarGridPlate {
+                    CalendarWeekdayHeader()
+                    val offset = month.atDay(1).dayOfWeek.value - 1
+                    val today = LocalDate.now()
+                    repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            repeat(7) { column ->
+                                val day = week * 7 + column - offset + 1
+                                if (day !in 1..month.lengthOfMonth()) Spacer(Modifier.weight(1f).height(46.dp))
+                                else {
+                                    val date = month.atDay(day)
+                                    val selected = date == start || date == end
+                                    val inRange = start != null && end != null && date >= start && date <= end
+                                    val isToday = date == today
+                                    val dayColor by animateColorAsState(
+                                        when {
+                                            selected -> Color(0xFF008CFF)
+                                            inRange -> Color(0xFF008CFF).copy(alpha = 0.24f)
+                                            isToday -> Color(0xFF008CFF).copy(alpha = 0.12f)
+                                            else -> Color.Transparent
+                                        },
+                                        animationSpec = spring(dampingRatio = .92f, stiffness = 520f), label = "カレンダーの日付選択",
+                                    )
+                                    val cellShape = RoundedCornerShape(14.dp)
+                                    TextButton(onClick = {
+                                        if (start == null || end != null || date < start) { start = date; end = null }
+                                        else end = date
+                                    }, modifier = Modifier.weight(1f).height(46.dp)
+                                        .clip(cellShape)
+                                        .background(dayColor)
+                                        .border(
+                                            width = if (selected || isToday) 1.5.dp else 0.dp,
+                                            color = when {
+                                                selected -> Color.White.copy(alpha = 0.55f)
+                                                isToday -> Color(0xFF008CFF)
+                                                else -> Color.Transparent
+                                            },
+                                            shape = cellShape,
+                                        ),
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = calendarDayTextColor(date.dayOfWeek, selected, isToday, Color.White),
+                                        ),
+                                        contentPadding = PaddingValues(0.dp)) {
+                                        Text(
+                                            text = day.toString(),
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = if (selected || isToday || inRange) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 Text(start?.format(formatter)?.let { "$it 〜 ${(end ?: start)?.format(formatter)}" } ?: "日付を選択してください", style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.background(Color.White.copy(alpha = 0.16f), CircleShape)) { Text("キャンセル") }
+                    TextButton(onClick = onDismiss, modifier = Modifier.clip(CircleShape).liquidGlass(CircleShape)) { Text("キャンセル") }
                     Spacer(Modifier.width(8.dp))
-                    Button(enabled = start != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF008CFF), contentColor = Color.White),
+                    GlassButton(enabled = start != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF008CFF), contentColor = Color.White),
                         onClick = { onSelected(start!!.format(formatter), (end ?: start!!).format(formatter)) }) { Text("決定") }
                 }
             }

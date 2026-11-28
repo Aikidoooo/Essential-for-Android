@@ -1,10 +1,14 @@
 package jp.essential.app.feature.notificationlog
 
+import jp.essential.app.ui.FeatureHeader
+import jp.essential.app.ui.GlassIconButton
+import jp.essential.app.ui.GlassOutlinedButton
 import jp.essential.app.ui.elasticListEdges
 
 import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.readableGlassCard
 import jp.essential.app.ui.fixedHeader
-import jp.essential.app.ui.GlassFeatureTitle
+import jp.essential.app.ui.fixedHeaderMask
 
 import android.content.ComponentName
 import android.content.Intent
@@ -131,24 +135,27 @@ internal fun NotificationLogScreen(storeOverride: NotificationLogStore? = null, 
             }
         }
     }
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize().testTag("notification-log-screen"),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize().testTag("notification-log-screen"),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         fixedHeader {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassBackButton(onClick = onBack)
-                GlassFeatureTitle("通知ログ", Modifier.weight(1f))
+            FeatureHeader("通知ログ", onBack) {
+                Spacer(Modifier.weight(1f))
                 NotificationLogLogo()
                 TextButton(onClick = { settingsOpen = true }, modifier = Modifier.liquidGlass(22.dp)
                     .testTag("notification-settings")) { Text("設定") }
             }
         }
         item("notification-connection") {
-            if (allowed) Text(if (selectedPackages.isEmpty()) "設定から記録するアプリを追加してください" else if (connected) "選択した${selectedPackages.size}個のアプリの通知を記録しています" else "通知サービスの接続待ち",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (allowed) {
+                LogGlassCard {
+                    Text(if (selectedPackages.isEmpty()) "設定から記録するアプリを追加してください" else if (connected) "選択した${selectedPackages.size}個のアプリの通知を記録しています" else "通知サービスの接続待ち",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         if (!allowed) progressiveItem(1, "notification-access") {
             LogGlassCard {
@@ -162,26 +169,28 @@ internal fun NotificationLogScreen(storeOverride: NotificationLogStore? = null, 
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("省電力制御などでバックグラウンド削除が遅れる場合も、画面表示時に期限切れを削除します。", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = {
+                GlassOutlinedButton(onClick = {
                     runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                         .onFailure { error = "通知アクセスの設定を開けませんでした。端末の設定から許可してください。" }
                 }) { Text(if (allowed) "通知アクセスの設定" else "許可する") }
             }
         }
         progressiveItem(2, "notification-filter") {
-            NotificationSegments(keptOnly) { keptOnly = it; limit = 100 }
-            Text("通常のログは3日間保存。keepすると自動削除されません。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("右にスワイプでkeep、左にスワイプで削除。ログの削除は通知欄の通知には影響しません。", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (xiaomiDevice) {
-                Text("HyperOSで記録が途切れる場合は、自動起動とアプリのバッテリー設定を確認してください。設定変更は任意です。",
+            LogGlassCard {
+                NotificationSegments(keptOnly) { keptOnly = it; limit = 100 }
+                Text("通常のログは3日間保存。keepすると自動削除されません。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = {
-                    if (!jp.essential.app.device.openHyperOsBackgroundSettings(context)) {
-                        error = "端末の設定からEssentialの自動起動・バッテリー設定を確認してください。"
-                    }
-                }) { Text("HyperOSのバックグラウンド設定") }
+                Text("右にスワイプでkeep、左にスワイプで削除。ログの削除は通知欄の通知には影響しません。", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (xiaomiDevice) {
+                    Text("HyperOSで記録が途切れる場合は、自動起動とアプリのバッテリー設定を確認してください。設定変更は任意です。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    GlassOutlinedButton(onClick = {
+                        if (!jp.essential.app.device.openHyperOsBackgroundSettings(context)) {
+                            error = "端末の設定からEssentialの自動起動・バッテリー設定を確認してください。"
+                        }
+                    }) { Text("HyperOSのバックグラウンド設定") }
+                }
             }
         }
         error?.let { message -> item("notification-error") {
@@ -210,13 +219,13 @@ internal fun NotificationLogScreen(storeOverride: NotificationLogStore? = null, 
                                 Text(entry.title.ifBlank { entry.appName }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Spacer(Modifier.width(8.dp))
-                                Text(DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(entry.receivedAt).atZone(ZoneId.systemDefault())),
+                                Text(timeFormatter.format(Instant.ofEpochMilli(entry.receivedAt).atZone(ZoneId.systemDefault())),
                                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(entry.body.ifBlank { "通知に表示できる本文がありません" }, style = MaterialTheme.typography.bodyLarge,
                                 maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("notification-expand-${entry.id}")) {
+                        GlassIconButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("notification-expand-${entry.id}")) {
                             Text(if (expanded) "⌃" else "⌄", Modifier.semantics { contentDescription = if (expanded) "通知の詳細を閉じる" else "通知の詳細を開く" })
                         }
                     }
@@ -233,7 +242,7 @@ internal fun NotificationLogScreen(storeOverride: NotificationLogStore? = null, 
             }
         }
         if (entries.size > limit) item("notification-more") {
-            OutlinedButton(onClick = { limit += 100 }, modifier = Modifier.fillMaxWidth()) { Text("さらに表示") }
+            GlassOutlinedButton(onClick = { limit += 100 }, modifier = Modifier.fillMaxWidth()) { Text("さらに表示") }
         }
     }
     if (settingsOpen) NotificationAppSettings(store, selectedPackages,
@@ -245,22 +254,30 @@ internal fun NotificationLogScreen(storeOverride: NotificationLogStore? = null, 
 @Composable
 private fun LogGlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(30.dp)
-    Column(modifier.fillMaxWidth().liquidGlass(shape)
+    Column(modifier.fillMaxWidth().readableGlassCard(shape)
         .padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
-/** パッケージのアイコンをIOで取得し、未インストールのアプリは頭文字を表示する。 */
+private val notificationAppIconCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64)
+
+/** パッケージのアイコンをIOで取得しキャッシュ、未インストールのアプリは頭文字を表示する。 */
 @Composable
 internal fun NotificationAppIcon(packageName: String, appName: String) {
     val context = LocalContext.current
-    val bitmap by produceState<android.graphics.Bitmap?>(null, packageName) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { context.packageManager.getApplicationIcon(packageName).toBitmap(96, 96) }.getOrNull()
+    val cached = remember(packageName) { notificationAppIconCache.get(packageName) }
+    val imageBitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(cached, packageName) {
+        if (value != null) return@produceState
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { context.packageManager.getApplicationIcon(packageName).toBitmap(96, 96).asImageBitmap() }.getOrNull()
+        }
+        if (loaded != null) {
+            notificationAppIconCache.put(packageName, loaded)
+            value = loaded
         }
     }
     Box(Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)),
         contentAlignment = Alignment.Center) {
-        bitmap?.let { Image(it.asImageBitmap(), appName, Modifier.fillMaxSize()) }
+        imageBitmap?.let { Image(it, appName, Modifier.fillMaxSize()) }
             ?: Text(appName.take(1), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     }
 }

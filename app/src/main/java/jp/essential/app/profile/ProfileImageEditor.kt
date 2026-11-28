@@ -1,5 +1,6 @@
 package jp.essential.app.profile
 
+import jp.essential.app.ui.GlassSlider
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,6 +9,7 @@ import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -131,11 +133,19 @@ internal fun ProfileImageEditor(uri: Uri, banner: Boolean, context: Context, onC
                         }
                     }
                 }
-                Surface(color = Color.White.copy(alpha = .12f), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+                Surface(
+                    color = Color(0xFF171A22).copy(alpha = .90f),
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    modifier = Modifier.border(
+                        0.95.dp,
+                        jp.essential.app.ui.LiquidGlassStyle.diagonalRim(true),
+                        RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    ),
+                ) {
                     Column(Modifier.padding(24.dp)) {
                         Text(if (failed) "画像を読み込めませんでした" else if (source == null) "画像を読み込み中…" else "ドラッグで移動・指を広げて拡大", color = Color.White)
                         Text("${(zoom * 100).roundToInt()}%", color = Color.White, modifier = Modifier.padding(top = 12.dp))
-                        Slider(value = zoom, onValueChange = { zoom = it; offset = constrain(offset, it) }, valueRange = 1f..5f, enabled = source != null && !saving)
+                        GlassSlider(value = zoom, onValueChange = { zoom = it; offset = constrain(offset, it) }, valueRange = 1f..5f, enabled = source != null && !saving)
                         TextButton(onClick = { zoom = 1f; offset = Offset.Zero }, enabled = !saving) { Text("位置と大きさをリセット", color = Color.White) }
                         Text("保存すると選択範囲の静止画像になります", color = Color.White.copy(alpha = .65f), style = MaterialTheme.typography.bodySmall)
                     }

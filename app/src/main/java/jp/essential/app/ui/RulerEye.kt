@@ -10,7 +10,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** 描画資源を保持し、眼の開閉と赤い虹彩だけを動かす。 */
+/** 描画資源を保持し、眼の開閉と赤い虹彩の視線移動を行う。 */
 internal class RulerEye {
     private val aperture = Path().apply {
         moveTo(-.20f, 0f)
@@ -30,8 +30,9 @@ internal class RulerEye {
     private val glint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFDFCA.toInt() }
     private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val destination = RectF()
-    private val gazeX = floatArrayOf(0f, -.65f, .60f, .25f, -.25f)
-    private val gazeY = floatArrayOf(0f, -.20f, .10f, -.30f, .25f)
+    // GIFの視線パターン（左→中央→右→やや右→左寄り）を5秒周期で滑らかに往復する。
+    private val gazeX = floatArrayOf(-.78f, .05f, .78f, .38f, -.42f)
+    private val gazeY = floatArrayOf(-.08f, .10f, -.05f, .14f, -.12f)
 
     fun draw(canvas: Canvas, artwork: android.graphics.Bitmap, centerX: Float, centerY: Float,
              width: Float, blinkPhase: Float, gazePhase: Float, dark: Boolean) {
@@ -40,11 +41,13 @@ internal class RulerEye {
         val position = (gazePhase * 5f).coerceAtMost(4.99999f)
         val index = position.toInt()
         val previous = (index + 4) % 5
-        // 4秒ごとの視線変更は約600msで滑らかに移り、残りは視線を保持する。
-        val progress = ((position - index) / .15f).coerceIn(0f, 1f)
+        // 各視線目標へ滑らかに移動し、わずかな揺らぎを加えて静止感をなくす。
+        val progress = ((position - index) / .55f).coerceIn(0f, 1f)
         val eased = progress * progress * (3f - 2f * progress)
-        val x = gazeX[previous] + (gazeX[index] - gazeX[previous]) * eased
-        val y = gazeY[previous] + (gazeY[index] - gazeY[previous]) * eased
+        val driftAngle = gazePhase * (4 * PI).toFloat()
+        val x = gazeX[previous] + (gazeX[index] - gazeX[previous]) * eased + sin(driftAngle) * .024f
+        val y = gazeY[previous] + (gazeY[index] - gazeY[previous]) * eased + cos(driftAngle) * .018f
+        val irisPulse = 1f + .024f * sin(gazePhase * (2 * PI).toFloat())
         canvas.save()
         canvas.translate(centerX, centerY)
         canvas.scale(width, height * openness)
@@ -52,11 +55,11 @@ internal class RulerEye {
         canvas.drawPath(aperture, white)
         canvas.save()
         canvas.clipPath(aperture)
-        canvas.translate(x * .052f, y * .050f)
-        canvas.scale(.064f, .064f * width / height)
+        canvas.translate(x * .043f, y * .016f)
+        canvas.scale(.064f * irisPulse, .064f * irisPulse * width / height)
         canvas.drawCircle(0f, 0f, 1f, iris)
-        for (index in 0 until 32) {
-            val angle = index * (2 * PI / 32).toFloat()
+        for (rayIndex in 0 until 32) {
+            val angle = rayIndex * (2 * PI / 32).toFloat()
             canvas.drawLine(cos(angle) * .26f, sin(angle) * .26f,
                 cos(angle) * .94f, sin(angle) * .94f, line)
         }

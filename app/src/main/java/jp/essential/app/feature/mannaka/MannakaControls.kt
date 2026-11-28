@@ -1,6 +1,11 @@
 package jp.essential.app.feature.mannaka
 
+import jp.essential.app.ui.GlassIconButton
+import jp.essential.app.ui.GlassInput
+import jp.essential.app.ui.GlassButton
+import jp.essential.app.ui.LiquidGlassStyle
 import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.theme.LocalEssentialDark
 import android.app.TimePickerDialog
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateContentSize
@@ -65,7 +70,7 @@ internal fun MannakaTheme(content: @Composable () -> Unit) {
 @Composable
 internal fun MeetingGlassCard(modifier: Modifier = Modifier, padding: Dp = 14.dp, spacing: Dp = 8.dp, content: @Composable ColumnScope.() -> Unit) {
     Surface(modifier.fillMaxWidth().animateContentSize(tween(200)).liquidGlass(28.dp), shape = RoundedCornerShape(28.dp),
-        color = Color.Transparent, shadowElevation = 0.dp) {
+        color = LiquidGlassStyle.contentGlassScrim(LocalEssentialDark.current), shadowElevation = 0.dp) {
         Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
     }
 }
@@ -73,17 +78,17 @@ internal fun MeetingGlassCard(modifier: Modifier = Modifier, padding: Dp = 14.dp
 @Composable
 internal fun MeetingSummaryCard(@DrawableRes icon: Int, title: String, value: String, placeholder: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     Surface(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().liquidGlass(28.dp), shape = RoundedCornerShape(28.dp),
-        color = Color.Transparent, shadowElevation = 0.dp) {
+        color = LiquidGlassStyle.contentGlassScrim(LocalEssentialDark.current), shadowElevation = 0.dp) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                 Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(23.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 15.sp)
-                Text(value, fontSize = 18.sp, lineHeight = 23.sp, color = if (placeholder) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
+                Text(value, fontSize = 18.sp, lineHeight = 23.sp, color = if (placeholder) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Icon(painterResource(R.drawable.ic_mannaka_chevron_right), null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
+            Icon(painterResource(R.drawable.ic_mannaka_chevron_right), null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.86f), modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -122,10 +127,10 @@ internal fun MeetingParticipantCard(participant: MeetingParticipant, index: Int,
             BasicTextField(value = participant.name, onValueChange = onNameChange, enabled = enabled, singleLine = true,
                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp), modifier = Modifier.weight(1f).heightIn(min = 40.dp).semantics { contentDescription = "${index + 1}人目の名前" },
                 decorationBox = { input -> Box(contentAlignment = Alignment.CenterStart) {
-                    if (participant.name.isEmpty()) Text("名前（任意）", fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
+                    if (participant.name.isEmpty()) Text("名前（任意）", fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.86f))
                     input()
                 } })
-            if (canRemove) IconButton(onClick = onRemove, enabled = enabled, modifier = Modifier.size(40.dp)) {
+            if (canRemove) GlassIconButton(onClick = onRemove, enabled = enabled, modifier = Modifier.size(40.dp)) {
                 Icon(painterResource(R.drawable.ic_mannaka_close), "${index + 1}人目を削除", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
             }
         }
@@ -149,12 +154,12 @@ internal fun MeetingParticipantCard(participant: MeetingParticipant, index: Int,
             Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             TextButton(onClick = { retry++ }, enabled = enabled) { Text("再検索") }
         }
-        OutlinedTextField(participant.input, onInput, enabled = enabled, singleLine = true,
-            modifier = Modifier.fillMaxWidth().liquidGlass(18.dp).onFocusChanged { focused = it.isFocused }
+        GlassInput(participant.input, onInput, enabled = enabled, singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
                 .semantics { contentDescription = "${index + 1}人目の最寄り駅" },
             placeholder = { Text("最寄り駅を選ぶ", fontSize = 16.sp) },
             leadingIcon = { Icon(painterResource(R.drawable.ic_mannaka_place), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
-            trailingIcon = { if (participant.input.isNotEmpty()) IconButton(onClick = { onInput("") }, enabled = enabled) {
+            trailingIcon = { if (participant.input.isNotEmpty()) GlassIconButton(onClick = { onInput("") }, enabled = enabled) {
                 Icon(painterResource(R.drawable.ic_mannaka_close), "${index + 1}人目の駅名を消す", modifier = Modifier.size(18.dp))
             } },
             shape = RoundedCornerShape(18.dp),
@@ -223,7 +228,7 @@ internal fun MeetingTimePanel(day: Int, minutes: Int, onDone: (Int, Int) -> Unit
                         selectedContainerColor = MaterialTheme.colorScheme.primary, selectedLabelColor = MaterialTheme.colorScheme.onPrimary))
             }
         }
-        Button(onClick = { onDone(draftDay, draftMinutes) }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("決定", fontSize = 18.sp) }
+        GlassButton(onClick = { onDone(draftDay, draftMinutes) }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("決定", fontSize = 18.sp) }
     }
 }
 
@@ -266,9 +271,9 @@ internal fun MeetingActivityPanel(categories: List<String>, custom: String, done
                 }, label = { Text(category) }, shape = RoundedCornerShape(20.dp))
             }
         }
-        OutlinedTextField(draftCustom, { draftCustom = it.take(80) }, label = { Text("その他・自由指定") }, placeholder = { Text("焼肉、カフェ、美術館など") },
+        GlassInput(draftCustom, { draftCustom = it.take(80) }, label = { Text("その他・自由指定") }, placeholder = { Text("焼肉、カフェ、美術館など") },
             singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
-        Button(onClick = { onDone(draftCategories, draftCustom.trim()) }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text(doneLabel, fontSize = 18.sp) }
+        GlassButton(onClick = { onDone(draftCategories, draftCustom.trim()) }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text(doneLabel, fontSize = 18.sp) }
     }
 }
 
@@ -279,8 +284,8 @@ internal fun MeetingWalkingPanel(minutes: String, onDone: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("駅まで何分？", style = MaterialTheme.typography.titleLarge)
         Text("駅までの時間を予定にメモできます。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(draft, { draft = it.filter { character -> character in '0'..'9' }.take(3) }, label = { Text("駅までの時間（分）") },
+        GlassInput(draft, { draft = it.filter { character -> character in '0'..'9' }.take(3) }, label = { Text("駅までの時間（分）") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
-        Button(onClick = { onDone(draft.toIntOrNull()?.toString().orEmpty()) }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("決定") }
+        GlassButton(onClick = { onDone(draft.toIntOrNull()?.toString().orEmpty()) }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("決定") }
     }
 }

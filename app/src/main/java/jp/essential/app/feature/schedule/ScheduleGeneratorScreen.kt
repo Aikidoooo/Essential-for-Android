@@ -1,11 +1,16 @@
 package jp.essential.app.feature.schedule
 
+import jp.essential.app.ui.GlassInput
+import jp.essential.app.ui.GlassOutlinedButton
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.GlassFeatureTitle
 import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.readableGlassCard
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.ButtonDefaults
 
@@ -32,11 +37,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -120,7 +121,7 @@ fun ScheduleGeneratorScreen(onBack: () -> Unit) {
     }
 
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -190,10 +191,10 @@ fun ScheduleGeneratorScreen(onBack: () -> Unit) {
         }
         motionIndex += scheduleEntries.size
         progressiveItem(motionIndex++) {
-            OutlinedButton(
+            GlassOutlinedButton(
                 onClick = { if (scheduleEntries.size < 20) scheduleEntries += ScheduleEntry() },
                 enabled = scheduleEntries.size < 20,
-                modifier = Modifier.fillMaxWidth().height(52.dp).liquidGlass(RoundedCornerShape(18.dp), drawBorder = false),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(18.dp),
             ) { Text(if (scheduleEntries.size < 20) "行程を追加" else "行程は20件まで") }
         }
@@ -239,9 +240,9 @@ private fun DateRangeField(startDate: String, endDate: String, onSelected: (Stri
         endDate.isBlank() || startDate == endDate -> startDate
         else -> "$startDate 〜 $endDate"
     }
-    OutlinedButton(
+    GlassOutlinedButton(
         onClick = { showPicker = true },
-        modifier = Modifier.fillMaxWidth().height(58.dp).liquidGlass(RoundedCornerShape(20.dp), drawBorder = false),
+        modifier = Modifier.fillMaxWidth().height(58.dp),
         shape = RoundedCornerShape(20.dp),
     ) {
         Text("日付範囲　$rangeText", modifier = Modifier.weight(1f))
@@ -257,7 +258,10 @@ private fun DateRangeField(startDate: String, endDate: String, onSelected: (Stri
 
 @Composable
 private fun SectionTitle(title: String, subtitle: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(
+        Modifier.fillMaxWidth().readableGlassCard(22.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -273,7 +277,7 @@ private fun ScheduleEntryEditor(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth()
-            .liquidGlass(RoundedCornerShape(24.dp))
+            .readableGlassCard(24.dp)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -311,10 +315,10 @@ private fun ScheduleEntryEditor(
                 ) { Text("削除") }
             }
         }
-        OutlinedButton(
+        GlassOutlinedButton(
             onClick = { if (entry.waypoints.size < 8) onChange(entry.copy(waypoints = entry.waypoints + "")) },
             enabled = entry.waypoints.size < 8,
-            modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp), drawBorder = false),
+            modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
         ) { Text("＋ 経由地を追加") }
         RoutePoint("到着", entry.destination, { onChange(entry.copy(destination = it)) }, isEndpoint = true)
@@ -359,29 +363,24 @@ private fun ScheduleField(
     keyboardType: KeyboardType = KeyboardType.Text,
     minLines: Int = 1,
 ) {
-    val labelInset = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() / 2 }
-    Box(modifier) {
-        // 浮動ラベル用の上余白を除き、ガラスの形を入力欄の実際の枠へ揃える。
-        Box(Modifier.matchParentSize().padding(top = labelInset).liquidGlass(RoundedCornerShape(20.dp), drawBorder = false))
-    OutlinedTextField(
+    GlassInput(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         label = { Text(label) },
         placeholder = { Text(placeholder) },
         shape = RoundedCornerShape(20.dp),
         minLines = minLines,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
     )
-    }
 }
 
 @Composable
 private fun OutputButton(label: String, modifier: Modifier, isWriting: Boolean, onClick: () -> Unit) {
-    Button(
+    GlassButton(
         onClick = onClick,
         enabled = !isWriting,
-        modifier = modifier.height(54.dp).liquidGlass(RoundedCornerShape(18.dp)),
+        modifier = modifier.height(54.dp),
         shape = RoundedCornerShape(18.dp),
         contentPadding = PaddingValues(horizontal = 8.dp),
         colors = ButtonDefaults.buttonColors(

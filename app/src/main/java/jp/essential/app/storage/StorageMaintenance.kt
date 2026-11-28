@@ -115,10 +115,31 @@ internal object StorageMaintenancePolicy {
         "essential-",
         "yt-dlp",
         "text-scan-",
+        "shape-",
+        "layer-",
+        "PhotoEdit-",
+        "PhotoReplay-",
+        "film-project-",
+        "FilmEdit-",
+        "film-cutout-",
+        "FilmCutout-",
+        "fast-edit-",
+        "FastEdit",
+        "photo-capture-",
+        "photo-hdr-part-",
+        "photo-tiff-",
+        "stems-",
+        "stem-",
+    )
+
+    private val transientDirectoryNames = setOf(
+        "gecko_temp",
+        "photo-edit-share",
+        "qr-images",
     )
 
     fun isTransientCacheName(name: String): Boolean =
-        name == "gecko_temp" || transientPrefixes.any(name::startsWith)
+        name in transientDirectoryNames || transientPrefixes.any(name::startsWith)
 
     fun isStale(lastModifiedMillis: Long, nowMillis: Long): Boolean =
         lastModifiedMillis > 0L && nowMillis >= lastModifiedMillis &&

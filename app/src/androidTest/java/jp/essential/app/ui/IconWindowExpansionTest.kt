@@ -3,6 +3,7 @@ package jp.essential.app.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.material3.*
@@ -64,7 +65,7 @@ class IconWindowExpansionTest {
     @Test fun capturedIconKeepsItsColorAndBackgroundRemainsTransparent() {
         var opened by mutableStateOf(false)
         compose.setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = darkColorScheme()) {
                 Box(Modifier.fillMaxSize().background(Color.Blue)) {
                     IconWindowContent(if (opened) true else null, icon = {
                         Canvas(Modifier.fillMaxSize()) { drawCircle(Color.Red) }
@@ -101,6 +102,12 @@ class IconWindowExpansionTest {
         val center = full[full.width / 2, full.height / 2]
         assertTrue("開いた画面でも背面の青が透ける", center.blue > .8f && center.red < .25f)
         compose.runOnIdle { opened = false }
+        compose.mainClock.advanceTimeBy(144)
+        val window = compose.onNodeWithTag("icon-window-surface").fetchSemanticsNode().boundsInRoot
+        val closing = compose.onRoot().captureToImage().toPixelMap()
+        val sampleX = (window.left + window.width * .75f).toInt().coerceIn(0, closing.width - 1)
+        val sampleY = (window.top + window.height * .72f).toInt().coerceIn(0, closing.height - 1)
+        assertTrue("ダークモードで閉じる窓が背面を暗くしない", closing[sampleX, sampleY].blue > .96f)
         compose.mainClock.advanceTimeBy(1000)
         compose.onNodeWithText("色の起点").assertExists()
     }
@@ -121,6 +128,119 @@ class IconWindowExpansionTest {
         }
         assertTrue("遷移中のアイコンが表示される", right > left && bottom > top)
         assertTrue("縦横比が維持される", kotlin.math.abs((right - left) - (bottom - top)) <= 3)
+    }
+
+    @Test fun shortcutClickSkipsOpenMotionAndClosesTowardRegisteredWidget() {
+        var opened by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                IconWindowContent(
+                    targetState = if (opened) true else null,
+                    modifier = Modifier.fillMaxSize(),
+                    icon = { Canvas(Modifier.fillMaxSize()) { drawCircle(Color.Red) } },
+                ) { visible ->
+                    if (visible == null) {
+                        val (shortcutOrigin, openFromShortcut) = rememberWindowExpansionClick(
+                            onClick = { opened = true },
+                            sourceIcon = null,
+                            expandOnOpen = false,
+                            closeTargetKey = "target-widget",
+                        )
+                        val widgetIcon = remember { WindowExpansionIconSource() }
+                        val (widgetOrigin, openFromWidget) = rememberWindowExpansionClick(
+                            onClick = { opened = true },
+                            sourceIcon = widgetIcon,
+                            registerTargetKey = "target-widget",
+                        )
+                        Box(Modifier.fillMaxSize()) {
+                            Button(
+                                onClick = openFromShortcut,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp).size(220.dp, 72.dp).then(shortcutOrigin),
+                            ) { Text("上部ショートカット") }
+                            CompositionLocalProvider(LocalWindowExpansionIconSource provides widgetIcon) {
+                                Button(
+                                    onClick = openFromWidget,
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp).size(120.dp, 64.dp).then(widgetOrigin).testTag("target-widget"),
+                                ) {
+                                    Canvas(Modifier.size(24.dp).windowExpansionIcon()) { drawCircle(Color.Green) }
+                                    Text("対象ウィジェット")
+                                }
+                            }
+                        }
+                    } else {
+                        Box(Modifier.fillMaxSize().testTag("shortcut-detail")) {
+                            Button(onClick = { opened = false }) { Text("詳細を閉じる") }
+                        }
+                    }
+                }
+            }
+        }
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val widgetBounds = compose.onNodeWithTag("target-widget").fetchSemanticsNode().boundsInRoot
+        val shortcutBounds = compose.onNodeWithText("上部ショートカット").fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("上部ショートカット").performClick()
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        val openedSurface = compose.onNodeWithTag("icon-window-surface").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "広がるモーションなしで初回フレームから全画面サイズで開く",
+            kotlin.math.abs(openedSurface.width - root.width) < 1f &&
+                kotlin.math.abs(openedSurface.height - root.height) < 1f,
+        )
+
+        compose.onNodeWithText("詳細を閉じる").performClick()
+        compose.mainClock.advanceTimeBy(140)
+        val closingSurface = compose.onNodeWithTag("icon-window-surface").fetchSemanticsNode().boundsInRoot
+        val distToWidget = kotlin.math.hypot(
+            (closingSurface.center.x - widgetBounds.center.x).toDouble(),
+            (closingSurface.center.y - widgetBounds.center.y).toDouble(),
+        )
+        val distToShortcut = kotlin.math.hypot(
+            (closingSurface.center.x - shortcutBounds.center.x).toDouble(),
+            (closingSurface.center.y - shortcutBounds.center.y).toDouble(),
+        )
+        assertTrue(
+            "閉じる際は上部ではなく登録ウィジェット側へ向かう closing=$closingSurface widget=$widgetBounds shortcut=$shortcutBounds",
+            distToWidget < distToShortcut,
+        )
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithTag("shortcut-detail").assertDoesNotExist()
+        compose.onNodeWithTag("target-widget").assertExists()
+    }
+
+    @Test fun homeArtworkShortcutOpensImmediatelyAndClosesTowardWidget() {
+        compose.setContent {
+            EssentialRoot(initialHomeShortcut = "downloader", initialDarkTheme = false)
+        }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val artworkBounds = compose.onNodeWithTag("home-artwork-shortcut").fetchSemanticsNode().boundsInRoot
+        val widgetBounds = compose.onNodeWithText("ダウンローダー").fetchSemanticsNode().boundsInRoot
+
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("home-artwork-shortcut").performClick()
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        val openedSurface = compose.onNodeWithTag("icon-window-surface").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "ホーム上部からは広がりモーションなしで即座に全画面表示になる",
+            kotlin.math.abs(openedSurface.width - root.width) < 1f &&
+                kotlin.math.abs(openedSurface.height - root.height) < 1f,
+        )
+
+        compose.onNodeWithContentDescription("戻る").performClick()
+        compose.mainClock.advanceTimeBy(140)
+        val closingSurface = compose.onNodeWithTag("icon-window-surface").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "閉じるときはホーム上部ではなくウィジェット方向へ縮小する closing=$closingSurface widget=$widgetBounds artwork=$artworkBounds",
+            closingSurface.width < root.width * 0.9f &&
+                kotlin.math.abs(closingSurface.center.y - widgetBounds.center.y) <
+                kotlin.math.abs(closingSurface.center.y - artworkBounds.center.y),
+        )
+        compose.mainClock.advanceTimeBy(1500)
+        compose.onNodeWithTag("home-artwork-shortcut").assertExists()
     }
 
 }

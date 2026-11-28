@@ -37,13 +37,13 @@ internal fun RewardNoticesContent(notices: List<AppNotice>, bottomPadding: Dp, o
         item { ProfileNoticeHeader(onBack) }
         if (notices.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().liquidGlass(24.dp).padding(28.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().readableGlassCard(24.dp).padding(28.dp), contentAlignment = Alignment.Center) {
                     Text("おしらせはありません", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
         items(notices, key = { it.id }) { notice ->
-            Row(Modifier.fillMaxWidth().liquidGlass(24.dp).padding(20.dp),
+            Row(Modifier.fillMaxWidth().readableGlassCard(24.dp).padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (notice.imageRes != null) {
                     Image(painterResource(notice.imageRes), contentDescription = null, modifier = Modifier.size(48.dp))

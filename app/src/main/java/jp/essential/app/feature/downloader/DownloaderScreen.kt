@@ -1,8 +1,12 @@
 package jp.essential.app.feature.downloader
 
+import androidx.compose.material3.IconButton
+import jp.essential.app.ui.GlassInput
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.GlassFeatureTitle
 import jp.essential.app.ui.liquidGlass
@@ -58,12 +62,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -175,7 +178,7 @@ fun DownloaderScreen(
     }
 
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -213,30 +216,36 @@ fun DownloaderScreen(
             }
         }
         progressiveItem(motionIndex++) {
-            OutlinedTextField(
+            GlassInput(
                 value = url,
                 onValueChange = { url = it },
-                modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(22.dp)),
+                modifier = Modifier.fillMaxWidth(),
                 enabled = true,
                 shape = RoundedCornerShape(22.dp),
-                label = { Text("公開URL") },
-                placeholder = { Text("https://…") },
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+                placeholder = { Text("公開URL") },
                 singleLine = true,
                 trailingIcon = {
                     Row {
-                        androidx.compose.material3.IconButton(
+                        IconButton(
                             enabled = true,
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 url = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
-                                    ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                    ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim { it.isWhitespace() || it == '\u0000' }
                             },
                         ) {
                             Icon(painterResource(R.drawable.ic_content_paste),
                                 contentDescription = "クリップボードから貼り付け",
                                 tint = MaterialTheme.colorScheme.primary)
                         }
-                        androidx.compose.material3.IconButton(
+                        IconButton(
                             enabled = url.isNotEmpty(),
                             onClick = { url = "" },
                         ) {
@@ -329,7 +338,7 @@ fun DownloaderScreen(
             DownloadStatus(state)
         }
         progressiveItem(motionIndex++) {
-            Button(
+            GlassButton(
                 onClick = {
                     val selection = DownloaderSelection(
                         url = url,
@@ -357,8 +366,7 @@ fun DownloaderScreen(
                     (mediaType != DownloadMediaType.Image || (!imageLoading && analyzedUrl == url && selectedCandidateIds.isNotEmpty())),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
-                    .liquidGlass(RoundedCornerShape(20.dp)),
+                    .height(58.dp),
                 shape = RoundedCornerShape(20.dp),
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
@@ -366,7 +374,7 @@ fun DownloaderScreen(
                     disabledContainerColor = Color.Transparent,
                     disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)),
             ) {
-                Text(if (mediaType == DownloadMediaType.Image) "選択した${selectedCandidateIds.size}枚を保存" else "Download/Essentialへ保存")
+                Text(if (mediaType == DownloadMediaType.Image) "選択した${selectedCandidateIds.size}枚を保存" else if (Build.VERSION.SDK_INT < 29) "Download/Essentialへ保存" else if (mediaType == DownloadMediaType.Video) "Movies/Essentialへ保存" else "Music/Essentialへ保存")
             }
         }
         items(downloadTasks, key = { it.id }) { task ->
@@ -436,10 +444,12 @@ private fun ImageOptions(
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         LabeledOptions("最大画質", ImageQuality.entries, quality, ImageQuality::label, enabled, onQuality)
         LabeledOptions("形式", ImageFormat.entries, format, ImageFormat::label, enabled, onFormat)
-        Button(
+        GlassButton(
             onClick = onAnalyze,
             enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
             shape = RoundedCornerShape(18.dp),
         ) {
             Text("画像一覧を再読み込み")

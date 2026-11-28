@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Essential Debug</string>
+    <!-- app_name は app/build.gradle.kts の buildTypes.debug で通常版と分離版を切り替えて定義する。 -->
 </resources>

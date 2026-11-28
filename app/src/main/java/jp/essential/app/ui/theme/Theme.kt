@@ -21,9 +21,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import jp.essential.app.ui.LocalSystemMotionScale
+import jp.essential.app.ui.rememberSystemMotionScale
+import jp.essential.app.ui.scaledMotionDurationMillis
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF4F6700),
+    primary = Color(0xFF3E5200),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFD9F894),
     onPrimaryContainer = EssentialInk,
@@ -36,12 +39,12 @@ private val LightColors = lightColorScheme(
     tertiaryContainer = Color(0xFFFFDAD1),
     onTertiaryContainer = Color(0xFF3D0700),
     background = EssentialCream,
-    onBackground = EssentialInk,
+    onBackground = Color(0xFF101318),
     surface = Color(0xFFFFFBF2),
-    onSurface = EssentialInk,
+    onSurface = Color(0xFF101318),
     surfaceVariant = Color(0xFFF0EBD9),
-    onSurfaceVariant = Color(0xFF4A493F),
-    outline = Color(0xFF7B7A6D),
+    onSurfaceVariant = Color(0xFF282D37),
+    outline = Color(0xFF6B6D64),
     outlineVariant = Color(0xFFCCC8B8),
 )
 
@@ -49,7 +52,7 @@ val LocalEssentialDark = staticCompositionLocalOf { false }
 
 private val DarkColors = darkColorScheme(
     // ライト配色から補間したときに紫へ寄らない、夜空の青と中性色を基準にする。
-    primary = Color(0xFFB9D7FF),
+    primary = Color(0xFFC7E1FF),
     onPrimary = Color(0xFF0B2948),
     primaryContainer = Color(0xFF1E3A5A),
     onPrimaryContainer = Color(0xFFD3E7FF),
@@ -62,11 +65,11 @@ private val DarkColors = darkColorScheme(
     tertiaryContainer = Color(0xFF852000),
     onTertiaryContainer = Color(0xFFFFDAD1),
     background = Color(0xFF0D1522),
-    onBackground = Color(0xFFE7EEF7),
+    onBackground = Color(0xFFF4F8FF),
     surface = Color(0xFF151F2D),
-    onSurface = Color(0xFFF0F5FC),
+    onSurface = Color.White,
     surfaceVariant = Color(0xFF2B384A),
-    onSurfaceVariant = Color(0xFFC7D2E2),
+    onSurfaceVariant = Color(0xFFE4ECF7),
     outline = Color(0xFF8D9AAD),
     outlineVariant = Color(0xFF445263),
 )
@@ -129,13 +132,17 @@ fun EssentialTheme(
     darkTheme: Boolean,
     content: @Composable () -> Unit,
 ) {
+    val motionScale = rememberSystemMotionScale()
     val target = if (darkTheme) DarkColors else LightColors
     val density = LocalDensity.current
-    // 文字の背後へ小さく柔らかな影を加え、背景の絵と輪郭を分離する。
+    // 文字の背後へ柔らかな影／白ハローを加え、背景の絵柄と文字の輪郭をはっきり分離する。
     val typography = remember(darkTheme, density) {
         val shadow = with(density) {
-            Shadow(Color.Black.copy(alpha = if (darkTheme) .62f else .40f),
-                offset = Offset(0f, .8.dp.toPx()), blurRadius = 2.5.dp.toPx())
+            if (darkTheme) {
+                Shadow(Color.Black.copy(alpha = .92f), offset = Offset(0f, 1.dp.toPx()), blurRadius = 3.5.dp.toPx())
+            } else {
+                Shadow(Color.White.copy(alpha = .94f), offset = Offset(0f, .5.dp.toPx()), blurRadius = 3.5.dp.toPx())
+            }
         }
         EssentialTypography.copy(
             displayLarge = EssentialTypography.displayLarge.copy(shadow = shadow),
@@ -157,28 +164,28 @@ fun EssentialTheme(
     }
     // 文字と面も背景と同時に補間し、切り替え途中だけ白文字が白い面へ重なるのを避ける。
     val colors = target.copy(
-        primary = animateThemeColor(target.primary),
-        onPrimary = animateThemeColor(target.onPrimary),
-        primaryContainer = animateThemeColor(target.primaryContainer),
-        onPrimaryContainer = animateThemeColor(target.onPrimaryContainer),
-        secondary = animateThemeColor(target.secondary),
-        onSecondary = animateThemeColor(target.onSecondary),
-        secondaryContainer = animateThemeColor(target.secondaryContainer),
-        onSecondaryContainer = animateThemeColor(target.onSecondaryContainer),
-        tertiary = animateThemeColor(target.tertiary),
-        onTertiary = animateThemeColor(target.onTertiary),
-        tertiaryContainer = animateThemeColor(target.tertiaryContainer),
-        onTertiaryContainer = animateThemeColor(target.onTertiaryContainer),
-        background = animateThemeColor(target.background),
-        onBackground = animateThemeColor(target.onBackground),
-        surface = animateThemeColor(target.surface),
-        onSurface = animateThemeColor(target.onSurface),
-        surfaceVariant = animateThemeColor(target.surfaceVariant),
-        onSurfaceVariant = animateThemeColor(target.onSurfaceVariant),
-        outline = animateThemeColor(target.outline),
-        outlineVariant = animateThemeColor(target.outlineVariant),
+        primary = animateThemeColor(target.primary, motionScale),
+        onPrimary = animateThemeColor(target.onPrimary, motionScale),
+        primaryContainer = animateThemeColor(target.primaryContainer, motionScale),
+        onPrimaryContainer = animateThemeColor(target.onPrimaryContainer, motionScale),
+        secondary = animateThemeColor(target.secondary, motionScale),
+        onSecondary = animateThemeColor(target.onSecondary, motionScale),
+        secondaryContainer = animateThemeColor(target.secondaryContainer, motionScale),
+        onSecondaryContainer = animateThemeColor(target.onSecondaryContainer, motionScale),
+        tertiary = animateThemeColor(target.tertiary, motionScale),
+        onTertiary = animateThemeColor(target.onTertiary, motionScale),
+        tertiaryContainer = animateThemeColor(target.tertiaryContainer, motionScale),
+        onTertiaryContainer = animateThemeColor(target.onTertiaryContainer, motionScale),
+        background = animateThemeColor(target.background, motionScale),
+        onBackground = animateThemeColor(target.onBackground, motionScale),
+        surface = animateThemeColor(target.surface, motionScale),
+        onSurface = animateThemeColor(target.onSurface, motionScale),
+        surfaceVariant = animateThemeColor(target.surfaceVariant, motionScale),
+        onSurfaceVariant = animateThemeColor(target.onSurfaceVariant, motionScale),
+        outline = animateThemeColor(target.outline, motionScale),
+        outlineVariant = animateThemeColor(target.outlineVariant, motionScale),
     )
-    CompositionLocalProvider(LocalEssentialDark provides darkTheme) {
+    CompositionLocalProvider(LocalEssentialDark provides darkTheme, LocalSystemMotionScale provides motionScale) {
     MaterialTheme(
         colorScheme = colors,
         typography = typography,
@@ -189,5 +196,5 @@ fun EssentialTheme(
 }
 
 @Composable
-private fun animateThemeColor(color: Color): Color =
-    animateColorAsState(color, tween(420, easing = FastOutSlowInEasing), label = "テーマ配色の補間").value
+private fun animateThemeColor(color: Color, motionScale: Float): Color =
+    animateColorAsState(color, tween(scaledMotionDurationMillis(420, motionScale), easing = FastOutSlowInEasing), label = "テーマ配色の補間").value

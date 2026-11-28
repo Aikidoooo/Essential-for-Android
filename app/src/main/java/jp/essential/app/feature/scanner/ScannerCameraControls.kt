@@ -82,7 +82,8 @@ internal fun ScannerCameraControls(
             }
             jp.essential.app.ui.GlassModeSelector(
                 listOf("QRスキャナー", "文字スキャン"), listOf("scanner-qr-mode", "scanner-text-mode"),
-                if (textMode) 1 else 0, modePosition, { onModeChange() }, Modifier.weight(1f), enabled = !busy)
+                if (textMode) 1 else 0, modePosition, { onModeChange() }, Modifier.weight(1f), enabled = !busy,
+                alwaysLightContent = true)
             Surface(onClick = { onAutoChange(!auto) }, enabled = !textMode && !busy, color = Color.Black.copy(alpha = 0.48f),
                 contentColor = if (textMode) Color.White.copy(alpha = 0.38f) else if (auto) Color(0xFFFFEB86) else Color.White, shape = CircleShape,
                 modifier = Modifier.width(54.dp).height(46.dp).testTag("scanner-auto")

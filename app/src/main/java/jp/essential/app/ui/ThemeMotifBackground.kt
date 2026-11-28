@@ -36,13 +36,23 @@ internal data class MotifShape(val path: Path, val filled: Boolean = false, val 
 /** テーマの象徴を余白へ配置する。パスはサイズ変更時だけ生成し、常時アニメーションを行わない。 */
 @Composable
 internal fun ThemeMotifBackground(themeId: String, dark: Boolean, modifier: Modifier = Modifier, motionEnabled: Boolean = true) {
-    val portraitAtlas = ImageBitmap.imageResource(R.drawable.theme_character_tinted_v2)
     val portraitIds = remember { listOf("mint", "sunset", "violet", "forest", "ocean", "ruby", "sky", "rose") }
     Crossfade(themeId, modifier.fillMaxSize(), animationSpec = spring(stiffness = 380f), label = "テーマ模様の切替") { id ->
         if (id == "reference") {
             RulerOfDeathBackground(dark, motionEnabled)
             return@Crossfade
         }
+        if (id == "rose") {
+            CryoEssentialBackground(dark, motionEnabled)
+            return@Crossfade
+        }
+        if (id == "ruby") {
+            PyroEssentialBackground(dark, motionEnabled)
+            return@Crossfade
+        }
+        val portraitAtlas = if (id == "mint" || id == "forest") {
+            ImageBitmap.imageResource(R.drawable.theme_character_tinted_v2)
+        } else null
         val lunarCompanion = if (id == "sky") ImageBitmap.imageResource(R.drawable.lunar_companion_tinted_v1) else null
         val lunarFloralArtwork = if (id == "sky") ImageBitmap.imageResource(R.drawable.lunar_floral_renewal_v1) else null
         val geoPairArtwork = if (id == "sunset") ImageBitmap.imageResource(R.drawable.geo_back_to_back_v1) else null
@@ -51,10 +61,7 @@ internal fun ThemeMotifBackground(themeId: String, dark: Boolean, modifier: Modi
         val dendroCompanion = if (id == "forest") ImageBitmap.imageResource(R.drawable.dendro_companion_tinted_v2) else null
         val flyingCompanion = lunarCompanion ?: dendroCompanion
         val anemoCircle = if (id == "mint") ImageBitmap.imageResource(R.drawable.anemo_magic_circle_v1) else null
-        val pyroArtwork = if (id == "ruby") ImageBitmap.imageResource(R.drawable.pyro_motorcycle_tinted_v2) else null
-        val hydroArtwork = if (id == "ocean") ImageBitmap.imageResource(R.drawable.hydro_water_tinted_v2) else null
-        val splashArtwork = pyroArtwork ?: hydroArtwork
-        val cryoAttendants = if (id == "rose") ImageBitmap.imageResource(R.drawable.cryo_attendants_tinted_v2) else null
+        val splashArtwork = if (id == "ocean") ImageBitmap.imageResource(R.drawable.hydro_water_tinted_v2) else null
         Box(Modifier.fillMaxSize().drawWithCache {
             val shapes = mutableListOf<MotifShape>()
             val isRose = id == "reference"
@@ -71,18 +78,14 @@ internal fun ThemeMotifBackground(themeId: String, dark: Boolean, modifier: Modi
                 else lerp(elementColor, if (dark) Color.White else Color.Black, if (dark) .65f else .35f)
             val opacity = if (isRose) { if (dark) .13f else .095f } else if (dark) .55f else .42f
             val stroke = Stroke(width = size.width * if (isRose) .0023f else .0035f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val cellSize = IntSize(portraitAtlas.width / 4, portraitAtlas.height / 2)
+            val cellSize = portraitAtlas?.let { IntSize(it.width / 4, it.height / 2) } ?: IntSize(1, 1)
             // 原本を保ったまま、人物と無関係なセル境界の区切り線だけを表示から外す。
             val borderInset = 4
-            val sourceSize = IntSize(cellSize.width - borderInset * 2, cellSize.height - borderInset * 2)
+            val sourceSize = IntSize((cellSize.width - borderInset * 2).coerceAtLeast(1), (cellSize.height - borderInset * 2).coerceAtLeast(1))
             // 縦横比を維持して全身を画面内へ収める。横長画面でも上下を切り取らない。
-            val portraitScale = min(size.width * (if (cryoAttendants != null) .68f else .84f) / sourceSize.width, size.height * .72f / sourceSize.height)
+            val portraitScale = min(size.width * .84f / sourceSize.width, size.height * .72f / sourceSize.height)
             val portraitSize = IntSize((sourceSize.width * portraitScale).toInt(), (sourceSize.height * portraitScale).toInt())
-            val portraitOrigin = IntOffset(((size.width - portraitSize.width) / 2).toInt(), (size.height * (if (cryoAttendants != null) .43f else .5f) - portraitSize.height / 2f).toInt())
-            // 左右の人物は中央より大きく、少し下へ配置して手前の奥行きを表す。
-            val attendantCell = cryoAttendants?.let { IntSize(it.width / 2, it.height) }
-            val attendantScale = attendantCell?.let { min(size.width * .46f / it.width, size.height * .58f / it.height) } ?: 0f
-            val attendantSize = attendantCell?.let { IntSize((it.width * attendantScale).toInt(), (it.height * attendantScale).toInt()) }
+            val portraitOrigin = IntOffset(((size.width - portraitSize.width) / 2).toInt(), (size.height * .5f - portraitSize.height / 2f).toInt())
             // 月と草の相棒は同じ左下の位置へ、全身の縦横比を保って配置する。
             val companionScale = flyingCompanion?.let { min(size.width * .42f / it.width, size.height * .30f / it.height) } ?: 0f
             val companionSize = flyingCompanion?.let { IntSize((it.width * companionScale).toInt(), (it.height * companionScale).toInt()) }
@@ -205,16 +208,6 @@ internal fun ThemeMotifBackground(themeId: String, dark: Boolean, modifier: Modi
                 if (featuredArtwork != null && featuredSize != null && featuredOrigin != null) {
                     drawImage(featuredArtwork, dstOffset = featuredOrigin, dstSize = featuredSize)
                 }
-                if (id == "rose") {
-                    val iceColor = if (dark) Color(0xFFC0EEFF) else Color(0xFF4C92B6)
-                    drawPath(snowCrystal, iceColor.copy(alpha = if (dark) .15f else .12f),
-                        style = Stroke(size.width * .010f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                    // 発光する縁を薄く重ねて中央の人物を強調し、全身の位置は固定する。
-                    for (offset in glowOffsets) drawImage(portraitAtlas,
-                        srcOffset = IntOffset(portraitIndex % 4 * cellSize.width + borderInset, portraitIndex / 4 * cellSize.height + borderInset),
-                        srcSize = sourceSize, dstOffset = portraitOrigin + offset, dstSize = portraitSize,
-                        alpha = if (dark) .12f else .06f, colorFilter = portraitTint)
-                }
                 if (id == "forest") {
                     drawPath(branchPath, tint.copy(alpha = if (dark) .22f else .16f), style = Stroke(size.width * .005f, cap = StrokeCap.Round))
                     drawPath(vinePath, tint.copy(alpha = if (dark) .28f else .20f), style = Stroke(size.width * .0023f, cap = StrokeCap.Round))
@@ -235,13 +228,13 @@ internal fun ThemeMotifBackground(themeId: String, dark: Boolean, modifier: Modi
                     alpha = if (dark) .14f else .10f, colorFilter = portraitTint,
                 )
                 // 同じ透過線画をテーマ色へ着色し、表示モードによって輪郭の濃さを変える。
-                if (portraitIndex >= 0 && splashArtwork == null && lunarFloralArtwork == null && featuredArtwork == null) drawImage(
+                if (portraitAtlas != null && portraitIndex >= 0 && splashArtwork == null && lunarFloralArtwork == null && featuredArtwork == null) drawImage(
                     image = portraitAtlas,
                     srcOffset = IntOffset(portraitIndex % 4 * cellSize.width + borderInset, portraitIndex / 4 * cellSize.height + borderInset),
                     srcSize = sourceSize,
                     dstOffset = portraitOrigin,
                     dstSize = portraitSize,
-                    alpha = if (id == "sky" && dark) .94f else if (id == "forest") { if (dark) .88f else .76f } else if (cryoAttendants != null) { if (dark) .98f else .90f } else if (dark) .68f else .56f,
+                    alpha = if (id == "forest") { if (dark) .88f else .76f } else if (dark) .68f else .56f,
                     colorFilter = null
                 )
                 if (splashArtwork != null && splashSize != null && splashOrigin != null) drawImage(
@@ -267,18 +260,6 @@ internal fun ThemeMotifBackground(themeId: String, dark: Boolean, modifier: Modi
                     alpha = if (id == "sky" && dark) .96f else if (dark) .68f else .56f,
                     colorFilter = null,
                 )
-                if (cryoAttendants != null && attendantCell != null && attendantSize != null) {
-                    for (index in 0..1) drawImage(
-                        image = cryoAttendants,
-                        srcOffset = IntOffset(index * attendantCell.width, 0),
-                        srcSize = attendantCell,
-                        dstOffset = IntOffset((size.width * (if (index == 0) .24f else .76f) - attendantSize.width / 2f).toInt(),
-                            (size.height * .57f - attendantSize.height / 2f).toInt()),
-                        dstSize = attendantSize,
-                        alpha = if (dark) .60f else .52f,
-                        colorFilter = null,
-                    )
-                }
                 shapes.forEach { shape ->
                     if (shape.filled) drawPath(shape.path, tint.copy(alpha = opacity * shape.strength * if (isRose) .35f else .7f))
                     else drawPath(shape.path, tint.copy(alpha = opacity * shape.strength), style = stroke)

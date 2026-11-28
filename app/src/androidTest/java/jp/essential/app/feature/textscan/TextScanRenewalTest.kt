@@ -24,6 +24,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.essential.app.MainActivity
+import jp.essential.app.ui.RadialMenuHost
 import jp.essential.app.ui.theme.EssentialTheme
 import org.junit.Assert.*
 import org.junit.Rule
@@ -225,5 +226,61 @@ class TextScanRenewalTest {
         if (view is WebView) return view
         if (view is ViewGroup) for (index in 0 until view.childCount) findWebView(view.getChildAt(index))?.let { return it }
         return null
+    }
+
+    @Test fun rectangleDragAndRadialDrawerSuppressionWorkOnSelectionScreen() {
+        val file = fixture()
+        val scenario = ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
+        try {
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    EssentialTheme(darkTheme = true) {
+                        RadialMenuHost {
+                            Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onSurface) {
+                                TextScanScreen(initialPhotoUri = Uri.fromFile(file), onBack = {})
+                            }
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(15000) { compose.onAllNodesWithTag("text-scan-photo").fetchSemanticsNodes().isNotEmpty() }
+
+            // 1. 「読み取り範囲」タイトルとCTAのLiquid Glassが画面横幅いっぱいに間延びしていないこと
+            val rootWidth = compose.onNodeWithTag("text-scan-selection").fetchSemanticsNode().boundsInRoot.width
+            val titleWidth = compose.onNodeWithTag("text-scan-title").fetchSemanticsNode().boundsInRoot.width
+            val readButtonWidth = compose.onNodeWithTag("text-scan-read").fetchSemanticsNode().boundsInRoot.width
+            assertTrue("タイトルピルが横長すぎないこと ($titleWidth / $rootWidth)", titleWidth < rootWidth * 0.55f)
+            assertTrue("実行ボタンピルが全幅に伸びすぎていないこと ($readButtonWidth / $rootWidth)", readButtonWidth < rootWidth * 0.85f)
+
+            // 2. 囲み（円）を描いても RadialMenu（アプリドロワー）が誤発動せず、範囲だけが追加されること
+            circle(.27f, .29f)
+            compose.waitForIdle()
+            compose.onAllNodesWithTag("radial-menu").assertCountEquals(0)
+            compose.onNodeWithText("選択した範囲：1個").assertExists()
+
+            // 3. 四角モードへ切り替えて Windows 風の矩形ドラッグ選択が動作すること
+            compose.onNodeWithText("すべて解除").performClick()
+            compose.onNodeWithTag("text-scan-mode-rectangle").performClick()
+            compose.onNodeWithTag("text-scan-photo").performTouchInput {
+                val scale = min(width / 1000f, height / 800f)
+                val left = (width - 1000f * scale) / 2
+                val top = (height - 800f * scale) / 2
+                swipe(
+                    start = Offset(left + 0.05f * 1000f * scale, top + 0.18f * 800f * scale),
+                    end = Offset(left + 0.48f * 1000f * scale, top + 0.45f * 800f * scale),
+                    durationMillis = 220L,
+                )
+            }
+            compose.onNodeWithText("選択した範囲：1個").assertExists()
+            screenshot("text-scan-rectangle-selection.png")
+            compose.onNodeWithTag("text-scan-read").performClick()
+            compose.waitUntil(30000) { compose.onAllNodesWithTag("text-scan-result").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("HELLO", substring = true).assertExists()
+            compose.onNodeWithText("SECRET", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("WORLD", substring = true).assertDoesNotExist()
+        } finally {
+            scenario.close()
+            file.delete()
+        }
     }
 }

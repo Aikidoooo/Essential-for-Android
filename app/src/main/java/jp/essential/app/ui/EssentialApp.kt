@@ -2,7 +2,6 @@ package jp.essential.app.ui
 
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.material3.OutlinedButton
 import android.content.Context
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -23,6 +22,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -80,10 +80,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -224,6 +222,10 @@ private enum class EssentialSymbol {
     Notification,
     Game,
     Routine,
+    Run,
+    VideoEdit,
+    PhotoEdit,
+    Filter,
     TextScan,
     Bars,
 }
@@ -240,6 +242,10 @@ private enum class FeatureRoute(val requestId: String) {
     Subscriptions("subscriptions"),
     Tuning("tuning"),
     QrCreate("qr_create"),
+    FastEdit("fast_edit"),
+    PhotoEdit("photo_edit"),
+    LightEdit("light_edit"),
+    Run("run"),
 }
 
 // 旧ショートカットとクイック設定からも、最後に使った統合モードを開く。
@@ -261,12 +267,15 @@ fun EssentialRoot(
     requestedFeature: String? = null,
     initialDarkTheme: Boolean? = null,
     onDarkThemeApplied: (Boolean) -> Unit = {},
-    initialAppIconId: String = AppIconManager.defaultLight.id,
+    initialAppIconId: String = AppIconManager.defaultBackground.id,
     onAppIconChange: (String) -> Unit = {},
     motionFps: Int = 120,
     initialHomeShortcut: String = FeatureRoute.Downloader.requestId,
     initialSetupRequired: Boolean = false,
     onHomeShortcutChange: (String) -> Unit = {},
+    sharedPhotoUri: String? = null,
+    sharedPhotoRevision: Int = 0,
+    onSharedPhotoConsumed: () -> Unit = {},
 ) {
     val systemDarkTheme = isSystemInDarkTheme()
     var darkTheme by rememberSaveable { mutableStateOf(initialDarkTheme ?: systemDarkTheme) }
@@ -290,6 +299,9 @@ fun EssentialRoot(
                 },
                 sharedUrl = sharedUrl,
                 requestedFeature = requestedFeature,
+                sharedPhotoUri = sharedPhotoUri,
+                sharedPhotoRevision = sharedPhotoRevision,
+                onSharedPhotoConsumed = onSharedPhotoConsumed,
                 motionFps = motionFps,
                 initialHomeShortcut = initialHomeShortcut,
                 initialSetupRequired = initialSetupRequired,
@@ -312,6 +324,9 @@ private fun EssentialApp(
     initialHomeShortcut: String,
     initialSetupRequired: Boolean,
     onHomeShortcutChange: (String) -> Unit,
+    sharedPhotoUri: String?,
+    sharedPhotoRevision: Int,
+    onSharedPhotoConsumed: () -> Unit,
 ) {
     val context = LocalContext.current
     val profileStore = remember(context) { ProfileStore(context.applicationContext) }
@@ -404,12 +419,15 @@ private fun EssentialApp(
         }
     }
 
-    LaunchedEffect(requestedFeature, sharedUrl) {
+    LaunchedEffect(requestedFeature, sharedUrl, sharedPhotoUri, sharedPhotoRevision) {
         featureRouteFromId(requestedFeature)?.let {
             activeFeature = it
         }
         if (!sharedUrl.isNullOrBlank()) {
             activeFeature = FeatureRoute.Downloader
+        }
+        if (!sharedPhotoUri.isNullOrBlank() && sharedPhotoRevision > 0) {
+            activeFeature = FeatureRoute.PhotoEdit
         }
     }
 
@@ -428,39 +446,71 @@ private fun EssentialApp(
     var homeBackgroundEnabled by remember { mutableStateOf(homeBackgroundStore.loadHomeBackgroundEnabled()) }
     val homeBitmap by produceState<Bitmap?>(null, homeBackgroundPath) {
         value = withContext(Dispatchers.IO) {
-            homeBackgroundPath?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
+            homeBackgroundPath?.let { path -> decodeSampledFileBitmap(path, 1920) }
         }
     }
-    val homeArtworkPainter = homeBitmap?.let { androidx.compose.ui.graphics.painter.BitmapPainter(it.asImageBitmap()) }
-        ?: defaultHomeArtworkPainter
+    val homeArtworkPainter = remember(homeBitmap, defaultHomeArtworkPainter) {
+        homeBitmap?.let { androidx.compose.ui.graphics.painter.BitmapPainter(it.asImageBitmap()) }
+            ?: defaultHomeArtworkPainter
+    }
     val homeScrollState = rememberLazyListState()
     val homeArtworkHeight = 378.dp + WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + 18.dp
-    val homeArtworkAlpha by animateFloatAsState(
-        if (activeFeature == null) 1f else 0f,
-        spring(dampingRatio = 1f, stiffness = 380f), label = "ホーム専用背景の開閉",
-    )
+    // ウィンドウ開閉の進行度と同期し、広がりモーション省略時も背景写真の残像を残さない。
+    val windowProgress = remember { Animatable(if (activeFeature != null) 1f else 0f) }
     val navigationBackground = rememberGraphicsLayer()
+    val blurredNavigationBackground = rememberGraphicsLayer()
+    val lightweightBackdrop = lightweightGlass
+    val navigationBlurDensity = androidx.compose.ui.platform.LocalDensity.current
+    val navigationBlurEffect = remember(navigationBlurDensity, lightweightBackdrop, darkTheme) {
+        if (!lightweightBackdrop) {
+            val radius = with(navigationBlurDensity) { LiquidGlassStyle.frostRadius.toPx() }
+            createSoftGlassBlurEffect(radius, darkTheme)
+        } else null
+    }
+    remember(blurredNavigationBackground, navigationBlurEffect) { blurredNavigationBackground.renderEffect = navigationBlurEffect; true }
     val navigationContent = rememberGraphicsLayer()
     var navigationContentOrigin by remember { mutableStateOf(Offset.Zero) }
     Box(modifier = Modifier.fillMaxSize().testTag("home-background-preview-root")
         .tabMotionGesture(tabMotion, activeFeature == null) { page, progressive ->
             commitDestination(Destination.entries[page], progressive)
         }) {
+        val opaqueFeatureActive = activeFeature in setOf(
+            FeatureRoute.Scanner,
+            FeatureRoute.FastEdit,
+            FeatureRoute.PhotoEdit,
+            FeatureRoute.LightEdit,
+        )
         Box(Modifier.fillMaxSize().drawWithContent {
-            navigationBackground.record { this@drawWithContent.drawContent() }
-            drawLayer(navigationBackground)
+            if (lightweightBackdrop || opaqueFeatureActive || dosukoiActive) {
+                drawContent()
+            } else {
+                navigationBackground.record { this@drawWithContent.drawContent() }
+                blurredNavigationBackground.record { drawLayer(navigationBackground) }
+                drawLayer(navigationBackground)
+            }
         }) {
-            if (dosukoiActive) {
-                // DOSUKOIはWebView自身がFluid Gradientを描画するため、背面のCanvasを止めて二重描画を避ける。
+            if (dosukoiActive || opaqueFeatureActive) {
+                // 不透明な専用背景画面を表示中は、背面のAnimatedBackdrop・全画面ブラー・テーマアニメーションを止める。
                 Box(Modifier.fillMaxSize().background(Color(0xFF0F0F1A)))
             } else {
-                AnimatedBackdrop(AppIconManager.optionForId(appIconId),
-                    motionEnabled = !(destination == Destination.Profile && profilePanelState.value in listOf(ProfilePanel.Settings, ProfilePanel.Updates)))
-                ThemeMotifBackground(appIconId, darkTheme, motionEnabled = !(destination == Destination.Profile && profilePanelState.value in listOf(ProfilePanel.Settings, ProfilePanel.Updates)), modifier = Modifier
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                val settingsPaused = destination == Destination.Profile &&
+                    profilePanelState.value in listOf(ProfilePanel.Settings, ProfilePanel.Updates)
+                // Cryo Essentialの降雪はGPUブラーを使わないため仮想GPU環境でも継続する。
+                val backgroundMotion = (appIconId == "rose" || !lightweightBackdrop) && !settingsPaused
+                // Ruler of Death・Cryo Essential・Pyro EssentialはGPUブラーを使わない軽量メッシュ描画のため、仮想環境でも動かす。
+                val motifMotion = (appIconId in setOf("reference", "rose", "ruby") || !lightweightBackdrop) && !settingsPaused
+                val maskHomeArtwork = {
+                    homeBackgroundEnabled && tabMotion.homeWeight > 0f && activeFeature == null &&
+                        homeScrollState.firstVisibleItemIndex == 0
+                }
+                AnimatedBackdrop(AppIconManager.optionForId(appIconId), motionEnabled = backgroundMotion)
+                ThemeMotifBackground(appIconId, darkTheme, motionEnabled = motifMotion, modifier = Modifier
+                    .graphicsLayer {
+                        compositingStrategy = if (maskHomeArtwork()) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                    }
                     .drawWithContent {
                         drawContent()
-                        if (homeBackgroundEnabled && tabMotion.homeWeight > 0f && activeFeature == null && homeScrollState.firstVisibleItemIndex == 0) {
+                        if (maskHomeArtwork()) {
                             // 写真が終わった位置から線画を表示し、写真内への重なりを防ぐ。
                             val imageBottom = homeArtworkHeight.toPx() - homeScrollState.firstVisibleItemScrollOffset
                             drawRect(Brush.verticalGradient(
@@ -473,13 +523,16 @@ private fun EssentialApp(
                     })
                 if (homeBackgroundVisible && homeBackgroundEnabled) {
                     // ホーム画像は開閉中だけ薄くつなぎ、機能画面では表示しない。
-                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = homeArtworkAlpha * tabMotion.homeWeight }) {
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1f - windowProgress.value).coerceIn(0f, 1f) * tabMotion.homeWeight }) {
             HomeArtworkBackground(homeArtworkPainter) { homeScrollState.firstVisibleItemScrollOffset.toFloat() }
                     }
                 }
             }
         }
-        CompositionLocalProvider(LocalGlassBackdrop provides remember(navigationBackground) { GlassBackdrop(navigationBackground) { Offset.Zero } }) {
+        val glassBackdrop = remember(navigationBackground, blurredNavigationBackground) {
+            GlassBackdrop(navigationBackground, { Offset.Zero }, blurredNavigationBackground)
+        }
+        CompositionLocalProvider(LocalGlassBackdrop provides if (lightweightBackdrop) null else glassBackdrop) {
         Scaffold(
             modifier = Modifier.fillMaxSize().then(if (previewFullyHidden)
                 Modifier.clearAndSetSemantics {} else Modifier).graphicsLayer {
@@ -514,7 +567,7 @@ private fun EssentialApp(
 
                     .onGloballyPositioned { navigationContentOrigin = it.positionInRoot() }
                     .drawWithContent {
-                        if (activeFeature == null) {
+                        if (!lightweightBackdrop && activeFeature == null) {
                             // 背景と画面内容だけを記録し、タブバー自身が背面へ混ざらないようにする。
                             navigationContent.record {
                                 translate(-navigationContentOrigin.x, -navigationContentOrigin.y) {
@@ -528,7 +581,8 @@ private fun EssentialApp(
             ) {
                 IconWindowContent(
                     targetState = activeFeature,
-                    icon = { route -> EssentialSymbol(route.symbol(), MaterialTheme.colorScheme.primary, Modifier.fillMaxSize(), null) },
+                    progress = windowProgress,
+                    icon = { route -> EssentialSymbol(route.symbol(), route.windowIconTint(), Modifier.fillMaxSize(), null) },
                     modifier = Modifier.fillMaxSize(),
                 ) { feature ->
                 ProgressiveMotionEntry {
@@ -558,6 +612,31 @@ private fun EssentialApp(
                     FeatureRoute.Subscriptions -> jp.essential.app.feature.subscriptions.SubscriptionScreen { activeFeature = null }
                     FeatureRoute.Tuning -> jp.essential.app.feature.tuning.TuningScreen { activeFeature = null }
                     FeatureRoute.QrCreate -> jp.essential.app.feature.qr.QrCreateScreen { activeFeature = null }
+                    FeatureRoute.FastEdit -> jp.essential.app.feature.fastedit.FastEditScreen(
+                        onBack = { activeFeature = null },
+                        sharedPhotoUri = sharedPhotoUri,
+                        sharedPhotoRevision = sharedPhotoRevision,
+                        onSharedPhotoConsumed = onSharedPhotoConsumed,
+                        openPhotoLibraryOnLaunch = sharedPhotoUri.isNullOrBlank(),
+                        launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Premiere,
+                    )
+                    FeatureRoute.PhotoEdit -> jp.essential.app.feature.fastedit.FastEditScreen(
+                        onBack = { activeFeature = null },
+                        sharedPhotoUri = sharedPhotoUri,
+                        sharedPhotoRevision = sharedPhotoRevision,
+                        onSharedPhotoConsumed = onSharedPhotoConsumed,
+                        openPhotoLibraryOnLaunch = sharedPhotoUri.isNullOrBlank(),
+                        launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Photoshop,
+                    )
+                    FeatureRoute.LightEdit -> jp.essential.app.feature.fastedit.FastEditScreen(
+                        onBack = { activeFeature = null },
+                        sharedPhotoUri = sharedPhotoUri,
+                        sharedPhotoRevision = sharedPhotoRevision,
+                        onSharedPhotoConsumed = onSharedPhotoConsumed,
+                        openPhotoLibraryOnLaunch = sharedPhotoUri.isNullOrBlank(),
+                        launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Lightroom,
+                    )
+                    FeatureRoute.Run -> jp.essential.app.feature.run.RunScreen { activeFeature = null }
                     null -> TabMotionPages(tabMotion, destination.ordinal) { page ->
                         val current = Destination.entries[page]
                         val motionCycle = tabMotionCycles[current] ?: 0L
@@ -582,9 +661,9 @@ private fun EssentialApp(
                         when (current) {
                             Destination.Home -> HomeScreen(
                                 onOpenFeature = { activeFeature = it },
-                                onOpenAll = { selectDestination(Destination.Features) },
                                 onComingSoon = onComingSoon,
                                 shortcut = homeShortcut,
+                                hasHomeArtwork = homeBackgroundEnabled,
                                 listState = homeScrollState,
                                 contentBottomPadding = innerPadding.calculateBottomPadding(),
                             )
@@ -646,32 +725,26 @@ private fun EssentialApp(
 }
 
 @Composable
-internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultLight, motionEnabled: Boolean = true) {
+internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultBackground, motionEnabled: Boolean = true) {
     val dark = LocalEssentialDark.current
+    if (!dark && appIcon == AppIconManager.defaultBackground) {
+        Box(Modifier.fillMaxSize().background(Color.White))
+        return
+    }
     val fullGradient = appIcon.id in setOf("mint", "sunset", "violet", "forest", "ocean", "ruby", "sky", "rose")
-    // アイコンの色相を保ち、本文のコントラストに合わせて背景の濃さだけを調整する。
+    // 背景の色相を保ち、本文のコントラストに合わせて背景の濃さだけを調整する。
     val backgroundColors = remember(appIcon, dark) { appIcon.backgroundColors(dark) }
     val backdropSpec = spring<Color>(dampingRatio = 1f, stiffness = 380f)
-    val iconStart by animateColorAsState(Color(backgroundColors[0]), backdropSpec, label = "アイコン背景開始色")
-    val iconEnd by animateColorAsState(Color(backgroundColors[1]), backdropSpec, label = "アイコン背景終了色")
+    val iconStart by animateColorAsState(Color(backgroundColors[0]), backdropSpec, label = "背景開始色")
+    val iconEnd by animateColorAsState(Color(backgroundColors[1]), backdropSpec, label = "背景終了色")
     // 下端色を二重に補間すると追従が遅れるため、同じ補間値を直接使用する。
     val bottom = iconEnd
     val firstGlow by animateColorAsState(Color(appIcon.backgroundEnd).copy(alpha = if (fullGradient) { if (dark) .15f else .12f } else if (dark) .075f else .055f),
         backdropSpec, label = "淡い背景光の終了色")
     val secondGlow by animateColorAsState(Color(appIcon.backgroundStart).copy(alpha = if (fullGradient) { if (dark) .10f else .08f } else if (dark) .045f else .035f),
         backdropSpec, label = "淡い背景光の開始色")
-    var reducedMotion by remember { mutableStateOf(!android.animation.ValueAnimator.areAnimatorsEnabled()) }
-    val context = LocalContext.current
-    DisposableEffect(context) {
-        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { reducedMotion = !android.animation.ValueAnimator.areAnimatorsEnabled() }
-        }
-        context.contentResolver.registerContentObserver(android.provider.Settings.Global.getUriFor(
-            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
-        onDispose { context.contentResolver.unregisterContentObserver(observer) }
-    }
     // 56秒の周期で広い光をわずかに動かす。線画とホーム写真の位置は変えない。
-    val phase = rememberDecorativePhase(56_000, enabled = motionEnabled && !reducedMotion)
+    val phase = rememberDecorativePhase(56_000, enabled = motionEnabled)
     val effectPaths = remember { List(3) { androidx.compose.ui.graphics.Path() } }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -760,17 +833,37 @@ internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultLig
             }
         }
         if (appIcon.id == "rose") {
-            // 雪は個々の開始位置と速さを変え、横へ揺れながら上から下へ降らせる。
-            for (index in 0 until 42) {
-                val speed = 3f + index % 3
+            // 雪は大小の粒と繊細な結晶を組み合わせて上から下へ降らせる。
+            val snowColor = if (dark) Color(0xFFE6F8FF) else Color(0xFF4B91B6)
+            for (index in 0 until 56) {
+                val speed = 2.5f + (index % 4) * .85f
                 val progress = (phase.value * speed + ((index * 61 + 7) % 109) / 109f) % 1f
                 val fade = kotlin.math.sin(progress * kotlin.math.PI.toFloat()).coerceAtLeast(0f)
                 val x = ((index * 43 + 17) % 107) / 107f
-                val center = Offset(size.width * (x + .028f * kotlin.math.sin(angle * speed + index)), size.height * progress)
-                val radius = size.width * (.0013f + (index % 4) * .00055f)
-                val snowColor = if (dark) Color(0xFFE4F7FF) else Color(0xFF5C9DBE)
-                drawCircle(snowColor.copy(alpha = fade * .07f), radius * 2.5f, center)
-                drawCircle(snowColor.copy(alpha = fade * if (dark) .68f else .40f), radius, center)
+                val center = Offset(
+                    size.width * (x + .032f * kotlin.math.sin(angle * speed + index)),
+                    size.height * (-.04f + progress * 1.08f),
+                )
+                val radius = size.width * (.0042f + (index % 5) * .0018f)
+                drawCircle(snowColor.copy(alpha = fade * if (dark) .11f else .08f), radius * 2.6f, center)
+                drawCircle(snowColor.copy(alpha = fade * if (dark) .78f else .56f), radius, center)
+                if (index % 3 == 0) {
+                    // 前景の大きな雪片は回転する6本軸の結晶で質感を出す。
+                    val crystalAngle = angle * 1.8f + index * 1.1f
+                    val arm = radius * 1.55f
+                    for (axis in 0 until 3) {
+                        val theta = crystalAngle + axis * (kotlin.math.PI.toFloat() / 3f)
+                        val dx = kotlin.math.cos(theta) * arm
+                        val dy = kotlin.math.sin(theta) * arm
+                        drawLine(
+                            snowColor.copy(alpha = fade * if (dark) .72f else .50f),
+                            center - Offset(dx, dy),
+                            center + Offset(dx, dy),
+                            strokeWidth = (radius * .28f).coerceAtLeast(1.2f),
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        )
+                    }
+                }
             }
         }
         if (appIcon.id == "sky") {
@@ -809,10 +902,10 @@ internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultLig
 @Composable
 private fun HomeScreen(
     onOpenFeature: (FeatureRoute) -> Unit,
-    onOpenAll: () -> Unit,
     onComingSoon: () -> Unit,
     shortcut: FeatureRoute,
     contentBottomPadding: Dp,
+    hasHomeArtwork: Boolean = true,
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
 ) {
     val preferences = LocalContext.current.getSharedPreferences("appearance", Context.MODE_PRIVATE)
@@ -822,9 +915,34 @@ private fun HomeScreen(
     }
     val homeListState = listState
     val homeContext = LocalContext.current
-    val subscriptions = remember { jp.essential.app.feature.subscriptions.SubscriptionStore(homeContext).load() }
-    val subscriptionSummary = if (subscriptions.isEmpty()) "月額と決済日をカレンダーで確認" else
-        "${jp.essential.app.feature.subscriptions.yenText(subscriptions.filter { it.paymentIn(java.time.YearMonth.now()) != null }.sumOf { it.yen })}／月 · ${subscriptions.size}件"
+    val subscriptions by produceState<List<jp.essential.app.feature.subscriptions.Subscription>>(emptyList(), homeContext) {
+        value = withContext(Dispatchers.IO) {
+            jp.essential.app.feature.subscriptions.SubscriptionStore(homeContext).load()
+        }
+    }
+    val subscriptionSummary = remember(subscriptions) {
+        if (subscriptions.isEmpty()) "月額と決済日をカレンダーで確認" else
+            "${jp.essential.app.feature.subscriptions.yenText(subscriptions.filter { it.paymentIn(java.time.YearMonth.now()) != null }.sumOf { it.yen })}／月 · ${subscriptions.size}件"
+    }
+    val orderedFeatures = remember(widgetOrder, subscriptionSummary) {
+        listOf(
+            FeatureItem("ダウンローダー", "動画・音声・画像を端末へ", EssentialSymbol.Download, EssentialOrange, FeatureRoute.Downloader),
+            FeatureItem("スキャナー", "QRコード・写真の文字を読み取る", EssentialSymbol.Qr, EssentialLime, FeatureRoute.Scanner),
+            FeatureItem("行程表", "経由地を含めて3形式へ", EssentialSymbol.Calendar, EssentialYellow, FeatureRoute.Schedule),
+            FeatureItem("ファイル参照", "圧縮・変換・背景透過", EssentialSymbol.Media, EssentialRed, FeatureRoute.Files),
+            FeatureItem("Videodesk", "動画編集", EssentialSymbol.VideoEdit, FeatureRoute.FastEdit.accentColor(), FeatureRoute.FastEdit),
+            FeatureItem("Photodesk", "画像編集", EssentialSymbol.PhotoEdit, FeatureRoute.PhotoEdit.accentColor(), FeatureRoute.PhotoEdit),
+            FeatureItem("Lightdesk", "フィルターなど", EssentialSymbol.Filter, FeatureRoute.LightEdit.accentColor(), FeatureRoute.LightEdit),
+            FeatureItem("Run", "歩数・距離・カロリーと日々のメモ", EssentialSymbol.Run, FeatureRoute.Run.accentColor(), FeatureRoute.Run),
+            FeatureItem("ミニゲーム", "言葉遊び・マインスイーパー", EssentialSymbol.Game, Color(0xFF9C6BFF), FeatureRoute.MiniGame),
+            FeatureItem("日課", "カレンダーでタスクとXPを管理", EssentialSymbol.Routine, Color(0xFF27B99A), FeatureRoute.Routine),
+            FeatureItem("まんなか！", "みんなの駅から集合・遊びを提案", EssentialSymbol.Spark, Color(0xFFFF90B5), FeatureRoute.Mannaka),
+            FeatureItem("通知ログ", "通知を秒単位で記録・keep", EssentialSymbol.Notification, Color(0xFF78D9EF), FeatureRoute.NotificationLog),
+            FeatureItem("サブスク管理", subscriptionSummary, EssentialSymbol.Calendar, Color(0xFF69C9B0), FeatureRoute.Subscriptions),
+            FeatureItem("チューニング", "ギター・ウクレレの音程を調整", EssentialSymbol.Media, Color(0xFFB09AF5), FeatureRoute.Tuning),
+            FeatureItem("QR Create", "URLからQRを作成・保存・共有", EssentialSymbol.Qr, EssentialLime, FeatureRoute.QrCreate),
+        ).sortedBy { widgetOrder.indexOf(it.route?.requestId).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
+    }
     LazyColumn(
         state = homeListState,
         overscrollEffect = null,
@@ -840,23 +958,11 @@ private fun HomeScreen(
         // 全項目を一緒に構成し、画面外のカードもホーム入場時から演出を進める。
         item(key = "home-content") {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                HomeArtwork(shortcut, WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + 18.dp) { onOpenFeature(shortcut) }
-                ProgressiveWidget(2) { SectionHeader(title = "使える機能", action = "すべて見る", onAction = onOpenAll) }
+                HomeArtwork(shortcut, WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + 18.dp, hasHomeArtwork) { onOpenFeature(shortcut) }
+                ProgressiveWidget(2) { SectionHeader(title = "使える機能") }
 
                 FeatureGrid(
-                    features = listOf(
-                        FeatureItem("ダウンローダー", "動画・音声・画像を端末へ", EssentialSymbol.Download, EssentialOrange, FeatureRoute.Downloader),
-                        FeatureItem("スキャナー", "QRコード・写真の文字を読み取る", EssentialSymbol.Qr, EssentialLime, FeatureRoute.Scanner),
-                        FeatureItem("行程表", "経由地を含めて3形式へ", EssentialSymbol.Calendar, EssentialYellow, FeatureRoute.Schedule),
-                        FeatureItem("ファイル参照", "圧縮・変換・背景透過", EssentialSymbol.Media, EssentialRed, FeatureRoute.Files),
-                        FeatureItem("ミニゲーム", "言葉遊び・マインスイーパー", EssentialSymbol.Game, Color(0xFF9C6BFF), FeatureRoute.MiniGame),
-                        FeatureItem("日課", "カレンダーでタスクとXPを管理", EssentialSymbol.Routine, Color(0xFF27B99A), FeatureRoute.Routine),
-                        FeatureItem("まんなか！", "みんなの駅から集合・遊びを提案", EssentialSymbol.Spark, Color(0xFFFF90B5), FeatureRoute.Mannaka),
-                        FeatureItem("通知ログ", "通知を秒単位で記録・keep", EssentialSymbol.Notification, Color(0xFF78D9EF), FeatureRoute.NotificationLog),
-                        FeatureItem("サブスク管理", subscriptionSummary, EssentialSymbol.Calendar, Color(0xFF69C9B0), FeatureRoute.Subscriptions),
-                        FeatureItem("チューニング", "ギター・ウクレレの音程を調整", EssentialSymbol.Media, Color(0xFFB09AF5), FeatureRoute.Tuning),
-                        FeatureItem("QR Create", "URLからQRを作成・保存・共有", EssentialSymbol.Qr, EssentialLime, FeatureRoute.QrCreate),
-                    ).sortedBy { widgetOrder.indexOf(it.route?.requestId).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE },
+                    features = orderedFeatures,
                     onReorder = { reordered ->
                         widgetOrder = reordered.mapNotNull { it.route?.requestId }
                         preferences.edit().putString("home_widget_order", widgetOrder.joinToString(",")).apply()
@@ -884,15 +990,16 @@ private fun EssentialLogo(
 }
 
 @Composable
-private fun AppHeader() {
+private fun AppHeader(hasHomeArtwork: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        EssentialLogo(
+        Image(
+            painterResource(R.drawable.essential_home_mark),
             contentDescription = "Essentialのアイコン",
-            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(15.dp)),
-            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(50.dp),
         )
         Spacer(Modifier.width(12.dp))
-        Text("Essential", color = Color.White, style = MaterialTheme.typography.titleLarge)
+        Text("Essential", color = if (hasHomeArtwork) Color.White else MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.titleLarge)
     }
 }
 
@@ -927,200 +1034,34 @@ private fun HomeArtworkBackground(painter: androidx.compose.ui.graphics.painter.
         )
         // 時計と名前を画像の明るさに関わらず読みやすくする。
         Box(Modifier.fillMaxWidth().height(92.dp + topPadding).background(
-            Brush.verticalGradient(listOf(Color.Black.copy(alpha = .40f), Color.Transparent)),
+            Brush.verticalGradient(listOf(Color.Black.copy(alpha = .56f), Color.Transparent)),
         ))
     }
 }
 
-/** 背景と別に配置した透明な操作領域で、画像のショートカットを維持する。 */
+/** 背景と別に配置した透明な操作領域で、開くモーションなし・戻り先はウィジェットにする。 */
 @Composable
-private fun HomeArtwork(shortcut: FeatureRoute, topPadding: Dp, onClick: () -> Unit) {
-    val (originModifier, openWindow) = rememberWindowExpansionClick(onClick)
+private fun HomeArtwork(shortcut: FeatureRoute, topPadding: Dp, hasHomeArtwork: Boolean, onClick: () -> Unit) {
+    val (originModifier, openWindow) = rememberWindowExpansionClick(
+        onClick = onClick,
+        sourceIcon = null,
+        expandOnOpen = false,
+        closeTargetKey = shortcut,
+    )
     Box(Modifier.fillMaxWidth().height(306.dp + topPadding)
         .then(originModifier).clickable(onClickLabel = "${shortcut.displayName()}を開く", onClick = openWindow)
         .testTag("home-artwork-shortcut")) {
-        Box(Modifier.padding(top = topPadding)) { ProgressiveWidget(0) { AppHeader() } }
-    }
-}
-
-private const val LIQUID_GLASS_SHADER_SOURCE = """
-uniform shader contents;
-uniform float2 resolution;
-
-half4 main(float2 coordinate) {
-    float2 uv = coordinate / resolution;
-    float2 radial = uv - float2(0.5, 0.5);
-    float radius = length(radial);
-    float2 direction = normalize(radial + float2(0.0001, 0.0001));
-    float edge = smoothstep(0.18, 0.72, radius);
-    float distortion = 0.018 * edge * edge;
-
-    float2 redUv = clamp(uv + direction * (distortion + 0.004), 0.0, 1.0);
-    float2 greenUv = clamp(uv + direction * distortion, 0.0, 1.0);
-    float2 blueUv = clamp(uv + direction * (distortion - 0.004), 0.0, 1.0);
-
-    half4 redSample = contents.eval(redUv * resolution);
-    half4 greenSample = contents.eval(greenUv * resolution);
-    half4 blueSample = contents.eval(blueUv * resolution);
-    half alpha = max(redSample.a, max(greenSample.a, blueSample.a));
-    half4 refracted = half4(redSample.r, greenSample.g, blueSample.b, alpha);
-
-    float rim = smoothstep(0.60, 0.80, radius);
-    float centerGlow = 1.0 - smoothstep(0.04, 0.74, radius);
-    refracted.rgb += float3(0.035, 0.055, 0.085) * centerGlow;
-    refracted.rgb += float3(0.11, 0.025, 0.12) * rim * edge;
-    return refracted;
-}
-"""
-
-@Composable
-@SuppressLint("NewApi")
-private fun LiquidGlassHeroBackdrop(
-    light: Color,
-    shade: Color,
-    accent: Color,
-) {
-    val shape = RoundedCornerShape(36.dp)
-    val context = LocalContext.current
-    val lowMemoryDevice = remember(context) {
-        context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
-    }
-    val shader = remember {
-        if (!lowMemoryDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching { RuntimeShader(LIQUID_GLASS_SHADER_SOURCE) }.getOrNull()
-        } else {
-            null
-        }
-    }
-    // 同じシェーダーの効果を再利用し、レイヤー更新ごとの生成を避ける。
-    val glassEffect = remember(shader) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
-            RenderEffect.createRuntimeShaderEffect(shader, "contents").asComposeRenderEffect()
-        } else null
-    }
-    val lightTravel = rememberDecorativePhase(4600, .08f, .92f, RepeatMode.Reverse)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clip(shape)
-            .graphicsLayer {
-                compositingStrategy = if (glassEffect != null) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
-                    shader.setFloatUniform(
-                        "resolution",
-                        size.width.toFloat().coerceAtLeast(1f),
-                        size.height.toFloat().coerceAtLeast(1f),
-                    )
-                    renderEffect = glassEffect
-                } else {
-                    renderEffect = null
-                }
-            },
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0x887F69FF),
-                        Color(0x664A8DFF),
-                        Color(0x6657D7C3),
-                    ),
-                ),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(light.copy(alpha = 0.86f), shade.copy(alpha = 0.06f)),
-                ),
-                radius = size.width * 0.62f,
-                center = Offset(size.width * 0.94f, size.height * 0.15f),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.42f), Color.Transparent),
-                ),
-                radius = size.width * 0.42f,
-                center = Offset(size.width * 0.08f, size.height * 0.92f),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.22f), Color.Transparent),
-                ),
-                radius = size.width * 0.30f,
-                center = Offset(size.width * lightTravel.value, size.height * 0.12f),
-            )
-        }
+        Box(Modifier.padding(top = topPadding)) { ProgressiveWidget(0) { AppHeader(hasHomeArtwork) } }
     }
 }
 
 @Composable
-private fun LiquidGlassHeroFinish() {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val stroke = 1.25f
-        val inset = stroke / 2f
-        val cornerRadius = androidx.compose.ui.geometry.CornerRadius(36.dp.toPx())
-        drawRoundRect(
-            brush = Brush.sweepGradient(
-                0.00f to Color.White.copy(alpha = 0.82f),
-                0.18f to Color(0xFFFF6EAA).copy(alpha = 0.52f),
-                0.34f to Color(0xFF8E7CFF).copy(alpha = 0.70f),
-                0.54f to Color(0xFF65E8FF).copy(alpha = 0.56f),
-                0.76f to Color.White.copy(alpha = 0.18f),
-                1.00f to Color.White.copy(alpha = 0.82f),
-            ),
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - stroke, size.height - stroke),
-            cornerRadius = cornerRadius,
-            style = Stroke(width = stroke),
-        )
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color.White.copy(alpha = 0.40f), Color.Transparent),
-            ),
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - stroke, size.height - stroke),
-            cornerRadius = cornerRadius,
-            style = Stroke(width = 0.8f),
-        )
-        drawLine(
-            brush = Brush.linearGradient(
-                colors = listOf(Color.White.copy(alpha = 0.64f), Color.Transparent),
-                start = Offset(size.width * 0.10f, 2.dp.toPx()),
-                end = Offset(size.width * 0.68f, 2.dp.toPx()),
-            ),
-            start = Offset(size.width * 0.12f, 2.dp.toPx()),
-            end = Offset(size.width * 0.70f, 2.dp.toPx()),
-            strokeWidth = 1.8f,
-            cap = StrokeCap.Round,
-        )
-    }
-}
-
-@Composable
-private fun SectionHeader(
-    title: String,
-    action: String,
-    onAction: () -> Unit,
-) {
-    Row(
+private fun SectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleLarge,
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = action,
-            color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onAction)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-        )
-    }
+    )
 }
 
 @Composable
@@ -1155,14 +1096,21 @@ private fun FeatureGrid(
         }
     }
     LaunchedEffect(dragged) {
+        if (dragged == null) return@LaunchedEffect
+        var previousFrame = androidx.compose.runtime.withFrameNanos { it }
         while (dragged != null) {
-            val amount = when {
-                pointer.y < edge -> -18f
-                pointer.y > viewHeight - edge * 2 -> 18f
+            val frame = androidx.compose.runtime.withFrameNanos { it }
+            val elapsed = ((frame - previousFrame) / 1_000_000_000f).coerceIn(0f, .032f)
+            previousFrame = frame
+            val direction = when {
+                pointer.y < edge -> -1f
+                pointer.y > viewHeight - edge * 2 -> 1f
                 else -> 0f
             }
-            if (amount != 0f) { scrollState.scrollBy(amount); moveToTarget() }
-            kotlinx.coroutines.delay(16)
+            if (direction != 0f) {
+                scrollState.scrollBy(direction * 1125f * elapsed)
+                moveToTarget()
+            }
         }
     }
     Column(
@@ -1228,6 +1176,7 @@ private fun FeatureCard(
     PressableGlassCard(
         onClick = onClick,
         radius = 28.dp,
+        originKey = feature.route,
         modifier = modifier.height(164.dp),
     ) {
         Column(
@@ -1248,7 +1197,7 @@ private fun FeatureCard(
                 ) {
                     EssentialSymbol(
                         symbol = feature.symbol,
-                        tint = if (feature.accent == EssentialYellow) Color(0xFF785900) else feature.accent,
+                        tint = cardSymbolTint(feature.accent),
                         modifier = Modifier.size(23.dp).windowExpansionIcon(),
                         description = null,
                     )
@@ -1304,7 +1253,12 @@ private fun FeaturesScreen(
         item(key = "features-content") {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 ProgressiveWidget(0) {
-                    Column(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .readableGlassCard(26.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                    ) {
                         Text("機能一覧", style = MaterialTheme.typography.headlineLarge)
                         Spacer(Modifier.height(5.dp))
                         Text(
@@ -1395,6 +1349,26 @@ private fun FeaturesScreen(
                     CategoryPanel(title = "チューニング", description = "ギター・ウクレレなどの音程を調整",
                         symbol = EssentialSymbol.Media, accent = Color(0xFFB09AF5),
                         onClick = { onOpenFeature(FeatureRoute.Tuning) })
+                }
+                ProgressiveWidget(13) {
+                    CategoryPanel(title = "Run", description = "歩数・距離・カロリーを記録",
+                        symbol = EssentialSymbol.Run, accent = FeatureRoute.Run.accentColor(),
+                        onClick = { onOpenFeature(FeatureRoute.Run) })
+                }
+                ProgressiveWidget(14) {
+                    CategoryPanel(title = "Videodesk", description = "動画編集",
+                        symbol = EssentialSymbol.VideoEdit, accent = FeatureRoute.FastEdit.accentColor(),
+                        onClick = { onOpenFeature(FeatureRoute.FastEdit) })
+                }
+                ProgressiveWidget(15) {
+                    CategoryPanel(title = "Photodesk", description = "画像編集",
+                        symbol = EssentialSymbol.PhotoEdit, accent = FeatureRoute.PhotoEdit.accentColor(),
+                        onClick = { onOpenFeature(FeatureRoute.PhotoEdit) })
+                }
+                ProgressiveWidget(16) {
+                    CategoryPanel(title = "Lightdesk", description = "フィルターなど",
+                        symbol = EssentialSymbol.Filter, accent = FeatureRoute.LightEdit.accentColor(),
+                        onClick = { onOpenFeature(FeatureRoute.LightEdit) })
                 }
                 ProgressiveWidget(12) {
                     CategoryPanel(title = "QR Create", description = "URLをQRコードへ変換して画像保存・共有",
@@ -1537,7 +1511,31 @@ private fun ProfileScreen(
             }
         }, bannerAspect = if (cropHome) homeCropAspect else bannerCropAspect)
     }
+    val profileDensity = androidx.compose.ui.platform.LocalDensity.current
+    val darkProfileTheme = LocalEssentialDark.current
+    val editorBackdropProgress by animateFloatAsState(
+        targetValue = if (panel == ProfilePanel.Arrange) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+        label = "プロフィール編集の背面ブラー",
+    )
     Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = editorBackdropProgress
+                if (p > 0.01f) {
+                    scaleX = 1f - 0.03f * p
+                    scaleY = 1f - 0.03f * p
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        renderEffect = createSoftGlassBlurEffect(
+                            with(profileDensity) { (36.dp * p).toPx() },
+                            darkProfileTheme,
+                        )
+                    }
+                }
+            },
+    ) {
     IconWindowContent(
         targetState = if (panel == ProfilePanel.Settings || panel == ProfilePanel.Updates) true else null,
         icon = { EssentialSymbol(EssentialSymbol.Settings, MaterialTheme.colorScheme.onBackground, Modifier.fillMaxSize(), null) },
@@ -1548,7 +1546,7 @@ private fun ProfileScreen(
     GlassBackdropScope(Modifier.fillMaxSize(), enabled = settingsVisible,
         background = { if (settingsVisible) SettingsGradientBackground() }) {
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
         contentPadding = PaddingValues(
             start = 20.dp,
             top = 22.dp + if (settingsVisible) 0.dp else WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding(),
@@ -1684,7 +1682,7 @@ private fun ProfileScreen(
             Column(Modifier.fillMaxWidth().glassSurface(28.dp).padding(19.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("ホームの背景", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    androidx.compose.material3.IconButton(onClick = {
+                    GlassIconButton(onClick = {
                         settingsScope.launch {
                             backgroundResetRotation.animateTo(backgroundResetRotation.targetValue + 360f,
                                 spring(dampingRatio = 1f, stiffness = 240f))
@@ -1699,7 +1697,7 @@ private fun ProfileScreen(
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("ホーム画像を表示", Modifier.weight(1f))
-                    androidx.compose.material3.Switch(
+                    GlassSwitch(
                         checked = homeBackgroundEnabled,
                         onCheckedChange = onHomeBackgroundEnabledChange,
                         modifier = Modifier.testTag("home-background-enabled").semantics {
@@ -1752,7 +1750,15 @@ private fun ProfileScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
+                // 外側カード自体が単一の Liquid Glass を持つため、内側ボタンにはガラスを重ねない
+                val clearInteraction = remember { MutableInteractionSource() }
+                val clearPressed by clearInteraction.collectIsPressedAsState()
+                val clearScale by animateFloatAsState(
+                    targetValue = if (clearPressed) 0.98f else 1f,
+                    animationSpec = spring(stiffness = 560f),
+                    label = "キャッシュクリア押下",
+                )
+                androidx.compose.material3.Button(
                     onClick = {
                         cacheClearInProgress = true
                         cacheClearMessage = null
@@ -1771,7 +1777,16 @@ private fun ProfileScreen(
                         }
                     },
                     enabled = !cacheClearInProgress,
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                    elevation = androidx.compose.material3.ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    interactionSource = clearInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { scaleX = clearScale; scaleY = clearScale },
                 ) {
                     Text(if (cacheClearInProgress) "削除中..." else "キャッシュをクリア")
                 }
@@ -1837,14 +1852,32 @@ private fun ProfileScreen(
     ) { noticesVisible ->
         if (noticesVisible == true) {
             GlassBackdropScope(Modifier.fillMaxSize(), background = {
-                AnimatedBackdrop(appIcon)
-                ThemeMotifBackground(appIcon.id, darkTheme)
+                AnimatedBackdrop(appIcon, motionEnabled = appIcon.id == "rose" || !lightweightGlass)
+                ThemeMotifBackground(appIcon.id, darkTheme, motionEnabled = appIcon.id in setOf("reference", "rose", "ruby") || !lightweightGlass)
             }) {
                 RewardNoticesContent(rewardNotices,
                     bottomPadding = contentBottomPadding + NAVIGATION_CONTENT_CLEARANCE,
                     onBack = { panel = ProfilePanel.Main })
             }
         }
+    }
+    }
+    if (editorBackdropProgress > 0.005f) {
+        val scrimColor = if (darkProfileTheme) {
+            Color(0xFF0A0D14).copy(alpha = 0.62f * editorBackdropProgress)
+        } else {
+            Color(0xFFEFF3FA).copy(alpha = 0.64f * editorBackdropProgress)
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(scrimColor)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { panel = ProfilePanel.Main },
+                ),
+        )
     }
     IconWindowContent(
         targetState = if (panel == ProfilePanel.Arrange) true else null,
@@ -1890,7 +1923,7 @@ private fun ProfileScreen(
 
 /** 配布パッケージの種類と実際のアプリバージョンを設定の先頭へ表示する。 */
 @Composable
-private fun SettingsIdentityHeader(onClick: () -> Unit) {
+internal fun SettingsIdentityHeader(onClick: () -> Unit, updateModel: jp.essential.app.update.AppUpdateModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
     val (origin, open) = rememberWindowExpansionClick(onClick)
     val colors = MaterialTheme.colorScheme
     val name = if (BuildConfig.IS_XIAOMI_PACKAGE) "Essential Xiaomi" else "Essential Universal"
@@ -1904,6 +1937,10 @@ private fun SettingsIdentityHeader(onClick: () -> Unit) {
                 maxLines = 1)
             Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.titleMedium,
                 color = colors.onSurfaceVariant)
+            if (updateModel.release != null) {
+                Spacer(Modifier.height(24.dp))
+                jp.essential.app.update.PendingUpdateButton(onClick = open)
+            }
         }
     }
 }
@@ -1984,10 +2021,15 @@ private fun ProfileEditorPanel(
     onIconSelected: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val dark = LocalEssentialDark.current
+    val sheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+    val sheetBackdropFill = if (dark) Color(0xFF1A1E28).copy(alpha = 0.88f) else Color(0xFFF6F9FF).copy(alpha = 0.90f)
     Column(
         Modifier.fillMaxWidth().fillMaxHeight().padding(top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()).imePadding()
-            .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
-            .glassSurface(32.dp).padding(20.dp),
+            .clip(sheetShape)
+            .background(sheetBackdropFill, sheetShape)
+            .liquidGlass(sheetShape, sampleBackdrop = false)
+            .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Box(Modifier.align(Alignment.CenterHorizontally).width(40.dp).height(4.dp)
@@ -2010,14 +2052,14 @@ private fun ProfileEditorPanel(
                     .background(Color.Black.copy(alpha = 0.45f), CircleShape).padding(horizontal = 10.dp, vertical = 6.dp),
                     color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
-            OutlinedTextField(
+            GlassInput(
                 value = profileName, onValueChange = onProfileNameChange,
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
                 label = { Text("表示名") }, supportingText = { Text("${profileName.length} / 15") }, singleLine = true,
             )
             Text("アイコン", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = onChooseImage) { Text("写真から選ぶ") }
+                GlassOutlinedButton(onClick = onChooseImage) { Text("写真から選ぶ") }
                 if (profileImagePath != null) TextButton(onClick = onClearImage) { Text("絵文字に戻す") }
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2035,7 +2077,7 @@ private fun ProfileEditorPanel(
             }
             if (profileBannerPath != null) TextButton(onClick = onClearBanner) { Text("背景を標準に戻す") }
         }
-        Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(18.dp)) {
+        GlassButton(onClick = onDone, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(18.dp)) {
             Text("完了", fontWeight = FontWeight.Bold)
         }
     }
@@ -2060,7 +2102,7 @@ private fun ProfileBanner(imagePath: String?, modifier: Modifier = Modifier) {
                             }
                         }
                     } else {
-                        BitmapFactory.decodeFile(path)?.let {
+                        decodeSampledFileBitmap(path, 1920)?.let {
                             android.graphics.drawable.BitmapDrawable(android.content.res.Resources.getSystem(), it)
                         }
                     }
@@ -2122,9 +2164,11 @@ private fun ProfileAvatar(
         contentAlignment = Alignment.Center,
     ) {
         val iconFontSize = (minOf(maxWidth, maxHeight).value * 0.60f).coerceIn(16f, 54f).sp
-        if (bitmap != null) {
+        val avatarBitmap = bitmap
+        if (avatarBitmap != null) {
+            val avatarImage = remember(avatarBitmap) { avatarBitmap.asImageBitmap() }
             Image(
-                bitmap = bitmap!!.asImageBitmap(),
+                bitmap = avatarImage,
                 contentDescription = "プロフィール画像",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(CircleShape),
@@ -2135,13 +2179,19 @@ private fun ProfileAvatar(
     }
 }
 
-private fun decodeProfileAvatar(path: String): Bitmap? {
+private fun decodeSampledFileBitmap(path: String, maxEdge: Int): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sampleSize = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 512) sampleSize *= 2
-    val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize }) ?: return null
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > maxEdge) sampleSize *= 2
+    return runCatching {
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+    }.getOrNull()
+}
+
+private fun decodeProfileAvatar(path: String): Bitmap? {
+    val bitmap = decodeSampledFileBitmap(path, 512) ?: return null
     val rotation = runCatching { ExifInterface(path).rotationDegrees }.getOrDefault(0)
     if (rotation == 0) return bitmap
     val rotated = Bitmap.createBitmap(
@@ -2218,16 +2268,11 @@ internal fun AppDesignSettingsCard(
                 .padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                painter = painterResource(selected.iconRes),
-                contentDescription = selected.label,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)),
-            )
+            AppBackgroundPreview(selected, Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)))
             Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f)) {
-                Text("アプリデザイン", style = MaterialTheme.typography.titleLarge)
-                Text("${selected.label}・設定からいつでも変更", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text("アプリ背景", style = MaterialTheme.typography.titleLarge)
+                Text(selected.label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             ChevronIndicator(expanded = expanded)
         }
@@ -2244,7 +2289,7 @@ internal fun AppDesignSettingsCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "アイコンと背景のデザインを変更します。レベル報酬で解放するか、正規の期間限定QRを読み取ると利用できます。ライト・ダークは表示モードのスイッチで変更します。",
+                    "レベル報酬や期間限定QRで背景を解放できます。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2254,7 +2299,7 @@ internal fun AppDesignSettingsCard(
                     val isSelected = option.id == selected.id
                     Row(
                         modifier = Modifier.fillMaxWidth()
-                            .testTag("app-icon-${option.id}")
+                            .testTag("app-background-${option.id}")
                             .clip(RoundedCornerShape(18.dp))
                             .background(
                                 if (isSelected) MaterialTheme.colorScheme.primaryContainer
@@ -2265,12 +2310,7 @@ internal fun AppDesignSettingsCard(
                             .graphicsLayer(alpha = if (available) 1f else 0.48f),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Image(
-                            painter = painterResource(option.iconRes),
-                            contentDescription = option.label,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)),
-                        )
+                        AppBackgroundPreview(option, Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)))
                         Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
                             Text(option.label, fontWeight = FontWeight.Bold)
@@ -2293,23 +2333,22 @@ internal fun AppDesignSettingsCard(
     }
 }
 
+@Composable
+private fun AppBackgroundPreview(option: AppIconOption, modifier: Modifier) {
+    val colors = option.backgroundColors(LocalEssentialDark.current)
+    Box(
+        modifier.background(Brush.linearGradient(listOf(Color(colors[0]), Color(colors[1])))),
+    )
+}
+
 /** 月と太陽のサムを持ち、チェック状態も読み上げられるテーマスイッチ。 */
 @Composable
 private fun ThemeToggle(dark: Boolean, onToggle: () -> Unit) {
-    androidx.compose.material3.Switch(
+    GlassSwitch(
         checked = dark,
         onCheckedChange = { onToggle() },
         modifier = Modifier.testTag("settings-theme-toggle").semantics { contentDescription = "ダークテーマ切替" },
         thumbContent = { Text(if (dark) "☾" else "☀", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
-        colors = androidx.compose.material3.SwitchDefaults.colors(
-            checkedTrackColor = MaterialTheme.colorScheme.primary,
-            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-            checkedIconColor = MaterialTheme.colorScheme.primary,
-            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            uncheckedThumbColor = MaterialTheme.colorScheme.primary,
-            uncheckedIconColor = MaterialTheme.colorScheme.onPrimary,
-            uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-        ),
     )
 }
 
@@ -2363,7 +2402,8 @@ private fun SettingsSegmentedControl(selected: String, onSelected: (String) -> U
         Box(Modifier.width(segmentWidth).height(48.dp).graphicsLayer {
             translationX = segmentWidth.toPx() * (dragPosition ?: releasedPosition ?: position.value)
         }
-            .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)))
+            .liquidGlass(RoundedCornerShape(20.dp), sampleBackdrop = false)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)))
         Row(Modifier.fillMaxWidth()) {
             labels.forEach { label ->
                 val interaction = remember { MutableInteractionSource() }
@@ -2392,7 +2432,7 @@ private fun SettingsSegmentedControl(selected: String, onSelected: (String) -> U
                         onClick = { currentOnSelected(label) }),
                     contentAlignment = Alignment.Center) {
                     Text(label, fontSize = 13.sp, maxLines = 1, fontWeight = if (selected == label) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected == label) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = if (selected == label) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -2447,10 +2487,11 @@ private fun EssentialNavigationBar(
     val dark = LocalEssentialDark.current
     var barOrigin by remember { mutableStateOf(Offset.Zero) }
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val blur = remember(density) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val lightweightBackdrop = lightweightGlass
+    val blur = remember(density, lightweightBackdrop, dark) {
+        if (!lightweightBackdrop) {
             val radius = with(density) { LiquidGlassStyle.blurRadius.toPx() }
-            RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP).asComposeRenderEffect()
+            createSoftGlassBlurEffect(radius, dark)
         } else null
     }
     val glassShape = CircleShape
@@ -2467,6 +2508,24 @@ private fun EssentialNavigationBar(
     val displayedPosition = remember(motionState) { { motionState.position.coerceAtLeast(0f) } }
     val waterMotion by animateFloatAsState(if (touchingNavigation || dragging || motionState.animating) 1f else 0f,
         tween(180), label = "選択枠の水滴屈折")
+
+    val barScrimColor = remember(dark) { LiquidGlassStyle.frostScrim(dark) }
+    val barTintBrush = remember(dark) {
+        Brush.verticalGradient(LiquidGlassStyle.frostTint(dark))
+    }
+    val barSheenBrush = remember(dark) { Brush.verticalGradient(LiquidGlassStyle.specularSheen(dark)) }
+    val barEdgeBrush = remember(dark) {
+        LiquidGlassStyle.diagonalRim(dark)
+    }
+    val lensInnerFillBrush = remember(dark) {
+        val lensTint = if (dark) LiquidGlassStyle.darkFrostColor else Color.White
+        Brush.verticalGradient(
+            listOf(
+                lensTint.copy(alpha = if (dark) 0.26f else 0.72f),
+                lensTint.copy(alpha = if (dark) 0.10f else 0.34f),
+            ),
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -2529,24 +2588,19 @@ private fun EssentialNavigationBar(
                 shape = glassShape
                 clip = false
             }
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.48f),
-                        Color.White.copy(alpha = 0.10f),
-                        Color.White.copy(alpha = 0.24f),
-                    ),
-                ),
-                shape = glassShape,
-            ),
+            .background(color = barScrimColor, shape = glassShape)
+            .background(brush = barTintBrush, shape = glassShape)
+            .background(brush = barSheenBrush, shape = glassShape)
+            .border(width = 0.95.dp, brush = barEdgeBrush, shape = glassShape),
     ) {
-        Canvas(Modifier.matchParentSize().clip(glassShape).graphicsLayer { renderEffect = blur }) {
-            // 同じ座標の背面を再描画し、この小さな表示層だけへぼかしを適用する。
-            translate(backdropOrigin.x - barOrigin.x, backdropOrigin.y - barOrigin.y) { drawLayer(backdrop) }
+        if (!lightweightBackdrop) {
+            Canvas(Modifier.matchParentSize().clip(glassShape).graphicsLayer { renderEffect = blur }) {
+                // 同じ座標の背面を再描画し、この小さな表示層だけへぼかしを適用する。
+                translate(backdropOrigin.x - barOrigin.x, backdropOrigin.y - barOrigin.y) { drawLayer(backdrop) }
+            }
+            NavigationWaterLens(backdrop, backdropOrigin - barOrigin, displayedPosition, expansion, { waterMotion },
+                Modifier.matchParentSize())
         }
-        NavigationWaterLens(backdrop, backdropOrigin - barOrigin, displayedPosition, expansion, { waterMotion },
-            Modifier.matchParentSize())
         Canvas(Modifier.matchParentSize()) {
             val expansion = expansion()
             val displayedPosition = displayedPosition()
@@ -2556,17 +2610,31 @@ private fun EssentialNavigationBar(
             val left = cellWidth * (displayedPosition + .5f) - width / 2f
             val top = (size.height - height) / 2f
             val radius = androidx.compose.ui.geometry.CornerRadius(height / 2f)
-            drawRoundRect((if (dark) Color(0xFFC6CBD2) else Color.White).copy(alpha = (.88f - .30f * expansion) * .5f),
-                Offset(left, top), Size(width, height), radius, style = Stroke(1.5.dp.toPx()))
-            // 枠の上側と進行位置に光を集め、水滴の縁に見える細い反射を作る。
+            // 選択クッション内部の柔らかなパール光沢と異方性リムを描く（静止時は硬い枠線を出さない）。
+            drawRoundRect(
+                brush = lensInnerFillBrush,
+                topLeft = Offset(left, top),
+                size = Size(width, height),
+                cornerRadius = radius,
+            )
+            drawRoundRect(
+                Brush.linearGradient(
+                    0f to (if (dark) Color(0xFFE0E5EC) else Color.White).copy(alpha = (.58f - .16f * expansion)),
+                    0.5f to Color.Transparent,
+                    1f to (if (dark) Color(0xFFC6CBD2) else Color.White).copy(alpha = (.28f - .08f * expansion)),
+                    start = Offset(left, top),
+                    end = Offset(left + width, top + height),
+                ),
+                Offset(left, top), Size(width, height), radius, style = Stroke(1.0.dp.toPx()),
+            )
+            // 操作・アニメーション中の水滴リムのみ動的シマーを描く。
             if (waterMotion > .001f) {
                 val lightX = left + width * (.25f + .5f * displayedPosition / 2f)
                 drawRoundRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .85f * waterMotion),
-                    Color(0xFFBFEAFF).copy(alpha = .35f * waterMotion), Color.Transparent),
-                    Offset(lightX, top), width * .62f), Offset(left, top), Size(width, height), radius,
+                    Color(0xFFBFEAFF).copy(alpha = .40f * waterMotion), Color.Transparent),
+                    Offset(lightX, top), width * .68f), Offset(left, top), Size(width, height), radius,
                     style = Stroke((1f + waterMotion).dp.toPx()))
             }
-
         }
         Row(
             modifier = Modifier
@@ -2586,6 +2654,7 @@ private fun EssentialNavigationBar(
                 )
                 Column(
                     modifier = Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(24.dp))
+                        .glassPressHighlight(interaction)
                         .semantics { contentDescription = destination.label }
                         .selectable(selected = destination == selected, role = Role.Tab, interactionSource = interaction, indication = null) {
                         if (destination != selected || motionState.dragging || motionState.animating || destination == Destination.Profile) {
@@ -2619,8 +2688,8 @@ private fun EssentialNavigationBar(
                                 }
                             } else {
                                 val iconTint = if (!dark) {
-                                    if (isSelected) Color(0xFF303030) else Color(0xFF505050)
-                                } else if (isSelected) Color.White else Color.White.copy(alpha = .82f)
+                                    if (isSelected) Color(0xFF14181F) else Color(0xFF2D333E)
+                                } else if (isSelected) Color.White else Color.White.copy(alpha = .90f)
                                 EssentialSymbol(
                                     symbol = destination.symbol,
                                     tint = iconTint,
@@ -2633,8 +2702,8 @@ private fun EssentialNavigationBar(
                         }
                     }
                     Text(destination.label, style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                        color = if (dark) { if (isSelected) Color.White else Color.White.copy(alpha = .82f) }
-                            else { if (isSelected) Color(0xFF353535) else Color(0xFF505050) },
+                        color = if (dark) { if (isSelected) Color.White else Color.White.copy(alpha = .90f) }
+                            else { if (isSelected) Color(0xFF14181F) else Color(0xFF2D333E) },
                         modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale))
                 }
             }
@@ -2646,11 +2715,16 @@ private fun EssentialNavigationBar(
 private fun PressableGlassCard(
     onClick: () -> Unit,
     radius: Dp,
+    originKey: Any? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val sourceIcon = remember { WindowExpansionIconSource() }
-    val (originModifier, openWindow) = rememberWindowExpansionClick(onClick, sourceIcon)
+    val (originModifier, openWindow) = rememberWindowExpansionClick(
+        onClick = onClick,
+        sourceIcon = sourceIcon,
+        registerTargetKey = originKey,
+    )
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -2660,10 +2734,23 @@ private fun PressableGlassCard(
     )
     val haptics = LocalHapticFeedback.current
 
+    val dark = LocalEssentialDark.current
+    val cardShape = remember(radius) { RoundedCornerShape(radius) }
+    val shadowTint = Color(0xFF0E1726).copy(alpha = if (dark) 0.24f else 0.18f)
+
     Box(
         modifier = modifier.then(originModifier)
-            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = if (dark) 3.dp.toPx() else 8.dp.toPx()
+                shape = cardShape
+                ambientShadowColor = shadowTint
+                spotShadowColor = shadowTint
+                clip = false
+            }
             .glassSurface(radius)
+            .glassPressHighlight(interactionSource)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -2677,7 +2764,7 @@ private fun PressableGlassCard(
     }
 }
 
-private fun Modifier.glassSurface(radius: Dp): Modifier = liquidGlass(radius)
+private fun Modifier.glassSurface(radius: Dp): Modifier = readableGlassCard(radius)
 
 @Composable
 private fun EssentialSymbol(
@@ -2725,29 +2812,31 @@ private fun EssentialSymbol(
                 }
             }
             EssentialSymbol.Settings -> {
-                val gear = Path()
-                repeat(48) { index ->
+                val gearStrokeWidth = size.minDimension * 0.065f
+                val points = List(48) { index ->
                     val angle = Math.toRadians(index * 7.5 - 90.0)
                     val radius = when (index % 8) { 0, 1, 6, 7 -> 0.34f; else -> 0.44f } * size.minDimension
-                    val x = center.x + kotlin.math.cos(angle).toFloat() * radius
-                    val y = center.y + kotlin.math.sin(angle).toFloat() * radius
-                    if (index == 0) gear.moveTo(x, y) else gear.lineTo(x, y)
+                    Offset(
+                        center.x + kotlin.math.cos(angle).toFloat() * radius,
+                        center.y + kotlin.math.sin(angle).toFloat() * radius,
+                    )
                 }
-                gear.close()
-                drawPath(gear, tint, style = Stroke(width = size.minDimension * 0.065f,
-                    cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                for (i in points.indices) {
+                    drawLine(tint, points[i], points[(i + 1) % points.size], strokeWidth = gearStrokeWidth, cap = StrokeCap.Round)
+                }
                 drawCircle(tint, size.minDimension * 0.16f, center, style = stroke)
             }
             EssentialSymbol.Edit -> {
-                val path = Path().apply {
-                    moveTo(size.width * 0.22f, size.height * 0.76f)
-                    lineTo(size.width * 0.28f, size.height * 0.56f)
-                    lineTo(size.width * 0.68f, size.height * 0.16f)
-                    lineTo(size.width * 0.84f, size.height * 0.32f)
-                    lineTo(size.width * 0.44f, size.height * 0.72f)
-                    close()
+                val points = listOf(
+                    Offset(size.width * 0.22f, size.height * 0.76f),
+                    Offset(size.width * 0.28f, size.height * 0.56f),
+                    Offset(size.width * 0.68f, size.height * 0.16f),
+                    Offset(size.width * 0.84f, size.height * 0.32f),
+                    Offset(size.width * 0.44f, size.height * 0.72f),
+                )
+                for (i in points.indices) {
+                    drawLine(tint, points[i], points[(i + 1) % points.size], strokeWidth = stroke.width, cap = StrokeCap.Round)
                 }
-                drawPath(path, tint, style = stroke)
                 drawLine(
                     tint,
                     Offset(size.width * 0.22f, size.height * 0.76f),
@@ -2769,18 +2858,19 @@ private fun EssentialSymbol(
                 )
             }
             EssentialSymbol.Spark -> {
-                val path = Path().apply {
-                    moveTo(center.x, size.height * 0.08f)
-                    lineTo(size.width * 0.59f, size.height * 0.40f)
-                    lineTo(size.width * 0.92f, center.y)
-                    lineTo(size.width * 0.59f, size.height * 0.60f)
-                    lineTo(center.x, size.height * 0.92f)
-                    lineTo(size.width * 0.41f, size.height * 0.60f)
-                    lineTo(size.width * 0.08f, center.y)
-                    lineTo(size.width * 0.41f, size.height * 0.40f)
-                    close()
+                val points = listOf(
+                    Offset(center.x, size.height * 0.08f),
+                    Offset(size.width * 0.59f, size.height * 0.40f),
+                    Offset(size.width * 0.92f, center.y),
+                    Offset(size.width * 0.59f, size.height * 0.60f),
+                    Offset(center.x, size.height * 0.92f),
+                    Offset(size.width * 0.41f, size.height * 0.60f),
+                    Offset(size.width * 0.08f, center.y),
+                    Offset(size.width * 0.41f, size.height * 0.40f),
+                )
+                for (i in points.indices) {
+                    drawLine(tint, points[i], points[(i + 1) % points.size], strokeWidth = stroke.width, cap = StrokeCap.Round)
                 }
-                drawPath(path, tint, style = stroke)
             }
             EssentialSymbol.Media -> {
                 drawRoundRect(
@@ -2790,14 +2880,17 @@ private fun EssentialSymbol(
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.minDimension * 0.14f),
                     style = stroke,
                 )
-                val path = Path().apply {
-                    moveTo(size.width * 0.22f, size.height * 0.70f)
-                    lineTo(size.width * 0.42f, size.height * 0.48f)
-                    lineTo(size.width * 0.56f, size.height * 0.62f)
-                    lineTo(size.width * 0.68f, size.height * 0.50f)
-                    lineTo(size.width * 0.80f, size.height * 0.70f)
+                // Stroke付きPathがネスト描画層で欠落する端末に備え、連続線分で山を描く。
+                val mountainPoints = listOf(
+                    Offset(size.width * 0.22f, size.height * 0.70f),
+                    Offset(size.width * 0.42f, size.height * 0.48f),
+                    Offset(size.width * 0.56f, size.height * 0.62f),
+                    Offset(size.width * 0.68f, size.height * 0.50f),
+                    Offset(size.width * 0.80f, size.height * 0.70f),
+                )
+                for (i in 0 until mountainPoints.lastIndex) {
+                    drawLine(tint, mountainPoints[i], mountainPoints[i + 1], strokeWidth = stroke.width, cap = StrokeCap.Round)
                 }
-                drawPath(path, tint, style = stroke)
             }
             EssentialSymbol.Device -> {
                 drawRoundRect(
@@ -2896,6 +2989,120 @@ private fun EssentialSymbol(
                 drawLine(tint, center, Offset(size.width * 0.68f, size.height * 0.60f), strokeWidth = stroke.width, cap = StrokeCap.Round)
                 drawLine(tint, Offset(size.width * 0.35f, size.height * 0.08f), Offset(size.width * 0.65f, size.height * 0.08f), strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
+            EssentialSymbol.Run -> {
+                val runStrokeWidth = size.minDimension * 0.095f
+                // 走る人物のシルエットを確実な線分と円で構成する。
+                drawCircle(tint, size.minDimension * 0.09f, Offset(size.width * 0.63f, size.height * 0.20f))
+                val armPoints = listOf(
+                    Offset(size.width * 0.24f, size.height * 0.44f),
+                    Offset(size.width * 0.36f, size.height * 0.34f),
+                    Offset(size.width * 0.54f, size.height * 0.38f),
+                    Offset(size.width * 0.70f, size.height * 0.44f),
+                    Offset(size.width * 0.82f, size.height * 0.33f),
+                )
+                for (i in 0 until armPoints.lastIndex) {
+                    drawLine(tint, armPoints[i], armPoints[i + 1], strokeWidth = runStrokeWidth, cap = StrokeCap.Round)
+                }
+                drawLine(
+                    tint,
+                    Offset(size.width * 0.56f, size.height * 0.34f),
+                    Offset(size.width * 0.45f, size.height * 0.57f),
+                    strokeWidth = runStrokeWidth,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    tint,
+                    Offset(size.width * 0.45f, size.height * 0.57f),
+                    Offset(size.width * 0.31f, size.height * 0.72f),
+                    strokeWidth = runStrokeWidth,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    tint,
+                    Offset(size.width * 0.31f, size.height * 0.72f),
+                    Offset(size.width * 0.16f, size.height * 0.72f),
+                    strokeWidth = runStrokeWidth,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    tint,
+                    Offset(size.width * 0.45f, size.height * 0.57f),
+                    Offset(size.width * 0.62f, size.height * 0.67f),
+                    strokeWidth = runStrokeWidth,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    tint,
+                    Offset(size.width * 0.62f, size.height * 0.67f),
+                    Offset(size.width * 0.57f, size.height * 0.86f),
+                    strokeWidth = runStrokeWidth,
+                    cap = StrokeCap.Round,
+                )
+            }
+            EssentialSymbol.VideoEdit -> {
+                // フィルムコマの枠と再生三角で動画編集を示す。
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(size.width * 0.10f, size.height * 0.18f),
+                    size = Size(size.width * 0.80f, size.height * 0.64f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.minDimension * 0.14f),
+                    style = stroke,
+                )
+                val railStroke = size.minDimension * 0.08f
+                drawLine(tint, Offset(size.width * 0.26f, size.height * 0.18f), Offset(size.width * 0.26f, size.height * 0.82f), strokeWidth = railStroke)
+                drawLine(tint, Offset(size.width * 0.74f, size.height * 0.18f), Offset(size.width * 0.74f, size.height * 0.82f), strokeWidth = railStroke)
+                listOf(0.40f, 0.60f).forEach { y ->
+                    drawLine(tint, Offset(size.width * 0.10f, size.height * y), Offset(size.width * 0.26f, size.height * y), strokeWidth = railStroke)
+                    drawLine(tint, Offset(size.width * 0.74f, size.height * y), Offset(size.width * 0.90f, size.height * y), strokeWidth = railStroke)
+                }
+                val play = Path().apply {
+                    moveTo(size.width * 0.44f, size.height * 0.38f)
+                    lineTo(size.width * 0.62f, center.y)
+                    lineTo(size.width * 0.44f, size.height * 0.62f)
+                    close()
+                }
+                drawPath(play, tint)
+            }
+            EssentialSymbol.PhotoEdit -> {
+                val editStroke = Stroke(width = stroke.width, cap = StrokeCap.Round)
+                // 右上を開けた写真フレームを直線と円弧で描き、山とペンを線分で描画する。
+                drawLine(tint, Offset(size.width * 0.50f, size.height * 0.22f), Offset(size.width * 0.24f, size.height * 0.22f), stroke.width, StrokeCap.Round)
+                drawArc(tint, 180f, 90f, false, Offset(size.width * 0.12f, size.height * 0.22f), Size(size.width * 0.24f, size.height * 0.24f), style = editStroke)
+                drawLine(tint, Offset(size.width * 0.12f, size.height * 0.34f), Offset(size.width * 0.12f, size.height * 0.76f), stroke.width, StrokeCap.Round)
+                drawArc(tint, 90f, 90f, false, Offset(size.width * 0.12f, size.height * 0.64f), Size(size.width * 0.24f, size.height * 0.24f), style = editStroke)
+                drawLine(tint, Offset(size.width * 0.24f, size.height * 0.88f), Offset(size.width * 0.66f, size.height * 0.88f), stroke.width, StrokeCap.Round)
+                drawArc(tint, 0f, 90f, false, Offset(size.width * 0.54f, size.height * 0.64f), Size(size.width * 0.24f, size.height * 0.24f), style = editStroke)
+                drawLine(tint, Offset(size.width * 0.78f, size.height * 0.76f), Offset(size.width * 0.78f, size.height * 0.50f), stroke.width, StrokeCap.Round)
+                val mountainPoints = listOf(
+                    Offset(size.width * 0.22f, size.height * 0.75f),
+                    Offset(size.width * 0.37f, size.height * 0.55f),
+                    Offset(size.width * 0.49f, size.height * 0.68f),
+                    Offset(size.width * 0.58f, size.height * 0.59f),
+                    Offset(size.width * 0.68f, size.height * 0.75f),
+                )
+                for (i in 0 until mountainPoints.lastIndex) {
+                    drawLine(tint, mountainPoints[i], mountainPoints[i + 1], stroke.width, StrokeCap.Round)
+                }
+                val penWidth = size.minDimension * 0.085f
+                val penPoints = listOf(
+                    Offset(size.width * 0.47f, size.height * 0.53f),
+                    Offset(size.width * 0.52f, size.height * 0.39f),
+                    Offset(size.width * 0.79f, size.height * 0.12f),
+                    Offset(size.width * 0.88f, size.height * 0.21f),
+                    Offset(size.width * 0.61f, size.height * 0.48f),
+                )
+                for (i in penPoints.indices) {
+                    drawLine(tint, penPoints[i], penPoints[(i + 1) % penPoints.size], penWidth, StrokeCap.Round)
+                }
+            }
+            EssentialSymbol.Filter -> {
+                // 重なる3つの円でカラーフィルター／光学調整を示す。
+                val filterStroke = Stroke(width = size.minDimension * 0.085f)
+                val radius = size.minDimension * 0.21f
+                drawCircle(tint, radius, Offset(center.x, size.height * 0.34f), style = filterStroke)
+                drawCircle(tint, radius, Offset(size.width * 0.34f, size.height * 0.62f), style = filterStroke)
+                drawCircle(tint, radius, Offset(size.width * 0.66f, size.height * 0.62f), style = filterStroke)
+            }
             EssentialSymbol.Arrow -> {
                 drawLine(tint, Offset(size.width * 0.16f, center.y), Offset(size.width * 0.82f, center.y), strokeWidth = stroke.width, cap = StrokeCap.Round)
                 drawLine(tint, Offset(size.width * 0.60f, size.height * 0.28f), Offset(size.width * 0.82f, center.y), strokeWidth = stroke.width, cap = StrokeCap.Round)
@@ -2915,6 +3122,10 @@ private fun EssentialSymbol(
 }
 
 private fun FeatureRoute.displayName(): String = when (this) {
+    FeatureRoute.FastEdit -> "Videodesk"
+    FeatureRoute.PhotoEdit -> "Photodesk"
+    FeatureRoute.LightEdit -> "Lightdesk"
+    FeatureRoute.Run -> "Run"
     FeatureRoute.QrCreate -> "QR Create"
     FeatureRoute.Subscriptions -> "サブスク管理"
     FeatureRoute.Tuning -> "チューニング"
@@ -2928,7 +3139,36 @@ private fun FeatureRoute.displayName(): String = when (this) {
     FeatureRoute.Routine -> "日課"
 }
 
+@Composable
+private fun cardSymbolTint(accent: Color): Color =
+    if (accent == EssentialYellow && !LocalEssentialDark.current) Color(0xFF785900) else accent
+
+private fun FeatureRoute.accentColor(): Color = when (this) {
+    FeatureRoute.Downloader -> EssentialOrange
+    FeatureRoute.Scanner -> EssentialLime
+    FeatureRoute.Schedule -> EssentialYellow
+    FeatureRoute.FastEdit -> Color(0xFFB09AF5)
+    FeatureRoute.PhotoEdit -> Color(0xFF4C9BFF)
+    FeatureRoute.LightEdit -> Color(0xFF38D4FF)
+    FeatureRoute.Run -> Color(0xFF69C9B0)
+    FeatureRoute.Files -> EssentialRed
+    FeatureRoute.MiniGame -> Color(0xFF9C6BFF)
+    FeatureRoute.Routine -> Color(0xFF27B99A)
+    FeatureRoute.Mannaka -> Color(0xFFFF90B5)
+    FeatureRoute.NotificationLog -> Color(0xFF78D9EF)
+    FeatureRoute.Subscriptions -> Color(0xFF69C9B0)
+    FeatureRoute.Tuning -> Color(0xFFB09AF5)
+    FeatureRoute.QrCreate -> EssentialLime
+}
+
+@Composable
+private fun FeatureRoute.windowIconTint(): Color = cardSymbolTint(accentColor())
+
 private fun FeatureRoute.symbol(): EssentialSymbol = when (this) {
+    FeatureRoute.FastEdit -> EssentialSymbol.VideoEdit
+    FeatureRoute.PhotoEdit -> EssentialSymbol.PhotoEdit
+    FeatureRoute.LightEdit -> EssentialSymbol.Filter
+    FeatureRoute.Run -> EssentialSymbol.Run
     FeatureRoute.QrCreate -> EssentialSymbol.Qr
     FeatureRoute.Subscriptions -> EssentialSymbol.Calendar
     FeatureRoute.Tuning -> EssentialSymbol.Media
@@ -2952,7 +3192,6 @@ private fun EssentialHomePreview() {
             HomeArtworkBackground(painterResource(R.drawable.home_hero_art)) { previewScrollState.firstVisibleItemScrollOffset.toFloat() }
             HomeScreen(
                 onOpenFeature = {},
-                onOpenAll = {},
                 onComingSoon = {},
                 shortcut = FeatureRoute.Downloader,
                 listState = previewScrollState,

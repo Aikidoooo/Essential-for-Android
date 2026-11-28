@@ -1,8 +1,8 @@
 package jp.essential.app.feature.files
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 
-import jp.essential.app.ui.fixedHeader
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.GlassFeatureTitle
 
@@ -12,14 +12,26 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.readableGlassCard
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,21 +41,25 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,11 +78,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,12 +99,25 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import jp.essential.app.ui.progressiveItem
-import jp.essential.app.ui.EssentialBubblySlider
+import jp.essential.app.ui.GlassSlider
 import jp.essential.app.ui.EssentialMediaPickerContract
 import android.widget.VideoView
 import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
 import android.view.ViewOutlineProvider
+
+private enum class FileBatchOperation(val title: String, val runnableInBatch: Boolean = true) {
+    Compress("圧縮"),
+    ImageUpscale("画像高画質化"),
+    BackgroundRemoval("背景透過"),
+    VideoExtension("拡張子を変更"),
+    DolbyVisionConversion("Dolby Vision 変換"),
+    FrameExtraction("フレーム切り取り"),
+    MakeGif("GIF化"),
+    AudioKey("キー変更"),
+    AudioTrim("音声切り取り", runnableInBatch = false),
+    AudioMixer("ボーカル・楽器ミキサー", runnableInBatch = false),
+}
 
 @Composable
 fun FileReferenceScreen(initialFile: ReferencedFile? = null, onBack: () -> Unit) {
@@ -95,12 +130,22 @@ fun FileReferenceScreen(initialFile: ReferencedFile? = null, onBack: () -> Unit)
 private fun FileReferenceContent(initialFile: ReferencedFile?, onBack: () -> Unit) {
     val context = LocalContext.current
     val engine = remember(context) { MediaFileEngine(context.applicationContext) }
+    val editor = remember(context) { MediaEditEngine(context.applicationContext) }
     val scope = rememberCoroutineScope()
     var referencedFile by remember { mutableStateOf<ReferencedFile?>(initialFile) }
     var frameEditorFile by remember { mutableStateOf<ReferencedFile?>(null) }
-    var targetMegabytes by remember { mutableIntStateOf(20) }
+    var selectedOperations by remember(referencedFile?.uri) { mutableStateOf(emptySet<FileBatchOperation>()) }
 
+    var targetMegabytes by remember { mutableIntStateOf(20) }
+    var upscaleMode by remember { mutableStateOf(UpscaleMode.entries.first()) }
+    var audioKey by remember { mutableIntStateOf(0) }
     var gifPreset by remember { mutableStateOf(GifPreset.Standard) }
+    var videoFormat by rememberSaveable { mutableStateOf(VideoContainerFormat.MP4) }
+    var frameExtractMillis by remember(referencedFile?.uri) { mutableLongStateOf(0L) }
+    LaunchedEffect(referencedFile?.uri) {
+        videoFormat = VideoContainerFormat.MP4
+        frameExtractMillis = 0L
+    }
     var processingLabel by remember { mutableStateOf<String?>(null) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
 
@@ -118,15 +163,90 @@ private fun FileReferenceContent(initialFile: ReferencedFile?, onBack: () -> Uni
         return
     }
 
-    fun process(label: String, action: suspend () -> String) {
-        if (processingLabel != null) return
+    fun toggleOperation(operation: FileBatchOperation) {
+        selectedOperations = if (operation in selectedOperations) {
+            selectedOperations - operation
+        } else {
+            selectedOperations + operation
+        }
+    }
+
+    val availableOperations = when (referencedFile?.type) {
+        ReferencedMediaType.Image -> listOf(
+            FileBatchOperation.Compress,
+            FileBatchOperation.ImageUpscale,
+            FileBatchOperation.BackgroundRemoval,
+        )
+        ReferencedMediaType.Video -> listOf(
+            FileBatchOperation.Compress,
+            FileBatchOperation.VideoExtension,
+            FileBatchOperation.DolbyVisionConversion,
+            FileBatchOperation.FrameExtraction,
+            FileBatchOperation.MakeGif,
+            FileBatchOperation.AudioTrim,
+            FileBatchOperation.AudioMixer,
+        )
+        ReferencedMediaType.Audio -> listOf(
+            FileBatchOperation.Compress,
+            FileBatchOperation.AudioKey,
+            FileBatchOperation.AudioTrim,
+            FileBatchOperation.AudioMixer,
+        )
+        null -> emptyList()
+    }
+    val mixerExclusiveActive = FileBatchOperation.AudioMixer in selectedOperations
+    val runnableSelected = if (mixerExclusiveActive) {
+        emptyList()
+    } else {
+        availableOperations.filter { it in selectedOperations && it.runnableInBatch }
+    }
+
+    fun executeSelectedBatch(file: ReferencedFile) {
+        if (processingLabel != null || runnableSelected.isEmpty()) return
+        val targets = runnableSelected
+        val snapshotMegabytes = targetMegabytes
+        val snapshotUpscale = upscaleMode
+        val snapshotFormat = videoFormat
+        val snapshotFrameMillis = frameExtractMillis
+        val snapshotGif = gifPreset
+        val snapshotKey = audioKey
         scope.launch {
-            processingLabel = label
             resultMessage = null
-            runCatching { action() }
-                .onSuccess { resultMessage = "$it をDownload/Essentialへ保存しました" }
-                .onFailure { resultMessage = it.message ?: "$label に失敗しました" }
+            val savedNames = mutableListOf<String>()
+            var failureMessage: String? = null
+            for (op in targets) {
+                processingLabel = op.title
+                val outcome = runCatching {
+                    when (op) {
+                        FileBatchOperation.Compress -> engine.compress(file, snapshotMegabytes)
+                        FileBatchOperation.ImageUpscale -> editor.upscale(file, snapshotUpscale) { stage, _ ->
+                            processingLabel = stage
+                        }
+                        FileBatchOperation.BackgroundRemoval -> engine.removeBackground(file) { value ->
+                            processingLabel = if (value == 1f) op.title else "${op.title}（準備中）"
+                        }
+                        FileBatchOperation.VideoExtension -> engine.convertVideoExtension(file, snapshotFormat)
+                        FileBatchOperation.DolbyVisionConversion -> engine.convertDolbyVisionToStandard(file, snapshotFormat)
+                        FileBatchOperation.FrameExtraction -> engine.extractFrame(file, snapshotFrameMillis)
+                        FileBatchOperation.MakeGif -> engine.makeGif(file, snapshotGif)
+                        FileBatchOperation.AudioKey -> engine.changeAudioKey(file, snapshotKey)
+                        FileBatchOperation.AudioTrim, FileBatchOperation.AudioMixer -> error("専用画面から実行してください")
+                    }
+                }
+                if (outcome.isSuccess) {
+                    savedNames += outcome.getOrThrow()
+                } else {
+                    failureMessage = outcome.exceptionOrNull()?.message ?: "${op.title} に失敗しました"
+                    break
+                }
+            }
             processingLabel = null
+            resultMessage = when {
+                failureMessage != null && savedNames.isNotEmpty() ->
+                    "${savedNames.joinToString(", ")} を保存（中断: $failureMessage）"
+                failureMessage != null -> failureMessage
+                else -> "${savedNames.joinToString(", ")} をDownload/Essentialへ保存しました"
+            }
         }
     }
 
@@ -143,110 +263,354 @@ private fun FileReferenceContent(initialFile: ReferencedFile?, onBack: () -> Uni
             catch (error: Exception) { resultMessage = error.message ?: "ファイルを参照できませんでした" }
         }
     }
-    LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 30.dp),
-        verticalArrangement = Arrangement.spacedBy(15.dp),
+    val density = LocalDensity.current
+    val topSafePadding = maxOf(32.dp, with(density) {
+        maxOf(
+            WindowInsets.safeDrawing.getTop(this),
+            WindowInsets.statusBars.getTop(this),
+            WindowInsets.displayCutout.getTop(this),
+        ).toDp()
+    })
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = topSafePadding)
+            .consumeWindowInsets(PaddingValues(top = topSafePadding)),
     ) {
-        var motionIndex = 0
-        fixedHeader { FileTopBar(onBack) }
-        referencedFile?.let { file ->
-            progressiveItem(motionIndex++) { MediaFilePreview(file) }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+                .testTag("fixed-feature-header"),
+        ) {
+            FileTopBar(onBack)
         }
-        progressiveItem(motionIndex++) {
-            Box(Modifier.fillMaxWidth().height(190.dp).liquidGlass(RoundedCornerShape(24.dp))
-                .drawWithCache {
-                    val stroke = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx())))
-                    onDrawWithContent {
-                        drawContent()
-                        drawRoundRect(Color.White.copy(alpha = .35f), cornerRadius = CornerRadius(24.dp.toPx()), style = stroke)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+        ) {
+            LazyColumn(
+                overscrollEffect = null,
+                modifier = Modifier
+                    .elasticListEdges()
+                    .fillMaxSize()
+                    .testTag("file-reference-list"),
+                contentPadding = PaddingValues(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                var motionIndex = 0
+                referencedFile?.let { file ->
+                    progressiveItem(motionIndex++) { MediaFilePreview(file) }
+                }
+        if (referencedFile == null) {
+            progressiveItem(motionIndex++) {
+                Box(Modifier.fillMaxWidth().height(176.dp).liquidGlass(RoundedCornerShape(24.dp))
+                    .drawWithCache {
+                        val stroke = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx())))
+                        onDrawWithContent {
+                            drawContent()
+                            drawRoundRect(Color.White.copy(alpha = .35f), cornerRadius = CornerRadius(24.dp.toPx()), style = stroke)
+                        }
+                    }.clickable(enabled = processingLabel == null) { picker.launch(arrayOf("image/*", "video/*", "audio/*")) }, contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.size(54.dp).liquidGlass(CircleShape), contentAlignment = Alignment.Center) { Text("↑", style = MaterialTheme.typography.headlineLarge) }
+                        Text("ファイルを参照", style = MaterialTheme.typography.titleMedium)
                     }
-                }.clickable(enabled = processingLabel == null) { picker.launch(arrayOf("image/*", "video/*", "audio/*")) }, contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(58.dp).liquidGlass(CircleShape), contentAlignment = Alignment.Center) { Text("↑", style = MaterialTheme.typography.headlineLarge) }
-                    Text(if (referencedFile == null) "ファイルを参照" else "別のファイルを参照", style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
-        referencedFile?.let { file -> progressiveItem(motionIndex++) { FileSummary(file) } }
         referencedFile?.let { file ->
-            progressiveItem(motionIndex++) { SectionTitle("圧縮", "目標以下を目指して新しいファイルを生成") }
+            val otherToolsEnabled = processingLabel == null && !mixerExclusiveActive
             progressiveItem(motionIndex++) {
-                OptionButtons(
-                    values = listOf(20, 50, 100, 500),
-                    selected = targetMegabytes,
-                    label = { "${it}MB以下" },
-                    onSelected = { targetMegabytes = it },
-                )
-            }
-            progressiveItem(motionIndex++) {
-                ToolCard {
-                    Text("自由設定　${targetMegabytes}MB以下", fontWeight = FontWeight.Bold)
-                    EssentialBubblySlider(
+                SelectableToolCard(
+                    title = FileBatchOperation.Compress.title,
+                    checked = FileBatchOperation.Compress in selectedOperations,
+                    enabled = otherToolsEnabled,
+                    dimmed = mixerExclusiveActive,
+                    tag = "file-tool-compress",
+                    onToggle = { toggleOperation(FileBatchOperation.Compress) },
+                ) {
+                    OptionButtons(
+                        values = listOf(20, 50, 100, 500),
+                        selected = targetMegabytes,
+                        label = { "${it}MB以下" },
+                        onSelected = { targetMegabytes = it },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("${targetMegabytes}MB以下", fontWeight = FontWeight.SemiBold)
+                        EditableSliderNumberField(
+                            value = targetMegabytes.toString(),
+                            unit = "MB",
+                            enabled = otherToolsEnabled,
+                            testTag = "file-compress-number-input",
+                            onCommit = { raw ->
+                                raw.toIntOrNull()?.let { targetMegabytes = it.coerceIn(1, 500) }
+                            },
+                        )
+                    }
+                    GlassSlider(
                         value = targetMegabytes.toFloat(),
                         onValueChange = { targetMegabytes = it.toInt().coerceIn(1, 500) },
                         valueRange = 1f..500f,
+                        enabled = otherToolsEnabled,
                     )
-                    ActionButton("${targetMegabytes}MB以下へ圧縮", processingLabel) {
-                        process("圧縮") { engine.compress(file, targetMegabytes) }
-                    }
                 }
             }
             when (file.type) {
-                ReferencedMediaType.Image -> item {
-                    ToolCard {
-                        SectionTitle("AI画像編集", "背景透過・3モデルの高画質化")
-                        GlassMediaButton("AI画像編集を開く", processingLabel == null) { editorMode = MediaEditorMode.Image }
+                ReferencedMediaType.Image -> {
+                    progressiveItem(motionIndex++) {
+                        SelectableToolCard(
+                            title = FileBatchOperation.ImageUpscale.title,
+                            checked = FileBatchOperation.ImageUpscale in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-upscale",
+                            onToggle = { toggleOperation(FileBatchOperation.ImageUpscale) },
+                        ) {
+                            OptionButtons(UpscaleMode.entries.toList(), upscaleMode, { it.label }) { upscaleMode = it }
+                            GlassMediaButton(
+                                label = "詳細画面を開く",
+                                enabled = otherToolsEnabled,
+                                modifier = Modifier.testTag("file-open-image-editor"),
+                            ) { editorMode = MediaEditorMode.Image }
+                        }
+                    }
+                    progressiveItem(motionIndex++) {
+                        SelectableToolCard(
+                            title = FileBatchOperation.BackgroundRemoval.title,
+                            checked = FileBatchOperation.BackgroundRemoval in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-background-removal",
+                            onToggle = { toggleOperation(FileBatchOperation.BackgroundRemoval) },
+                        )
                     }
                 }
                 ReferencedMediaType.Video -> {
                     progressiveItem(motionIndex++) {
-                        ToolCard {
-                            SectionTitle("ボーカル・楽器ミキサー", "動画の音声を6種類へ分離して合成")
-                            GlassMediaButton("ボーカル・楽器ミキサーを開く", processingLabel == null) { editorMode = MediaEditorMode.Mixer }
+                        SelectableToolCard(
+                            title = FileBatchOperation.VideoExtension.title,
+                            checked = FileBatchOperation.VideoExtension in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-video-extension",
+                            onToggle = { toggleOperation(FileBatchOperation.VideoExtension) },
+                        ) {
+                            OptionButtons(
+                                values = VideoContainerFormat.entries,
+                                selected = videoFormat,
+                                label = { it.label },
+                                columns = 4,
+                            ) { videoFormat = it }
                         }
                     }
                     progressiveItem(motionIndex++) {
-                        ToolCard {
-                            SectionTitle("フレーム切り取り", "動画を見ながら専用画面で時刻を選択")
-                            Text(
-                                "プレビュー、再生、一コマ送りを一つの画面で操作できます。",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        SelectableToolCard(
+                            title = FileBatchOperation.DolbyVisionConversion.title,
+                            checked = FileBatchOperation.DolbyVisionConversion in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-dolby-vision",
+                            onToggle = { toggleOperation(FileBatchOperation.DolbyVisionConversion) },
+                        ) {
+                            val dvTargetFormat = if (videoFormat.isAudioOnly) VideoContainerFormat.MP4 else videoFormat
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (file.isDolbyVision) "Dolby Vision 検出" else "Dolby Vision 未使用",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (file.isDolbyVision) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    dvTargetFormat.label,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    progressiveItem(motionIndex++) {
+                        SelectableToolCard(
+                            title = FileBatchOperation.FrameExtraction.title,
+                            checked = FileBatchOperation.FrameExtraction in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-frame-extraction",
+                            onToggle = { toggleOperation(FileBatchOperation.FrameExtraction) },
+                        ) {
+                            val maxMillis = file.durationMillis.coerceAtLeast(1L)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${formatTime(frameExtractMillis)} / ${formatTime(file.durationMillis)}",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                EditableSliderNumberField(
+                                    value = String.format(Locale.US, "%.2f", frameExtractMillis / 1000.0),
+                                    unit = "秒",
+                                    enabled = otherToolsEnabled && file.durationMillis > 0L,
+                                    allowDecimal = true,
+                                    testTag = "file-frame-number-input",
+                                    onCommit = { raw ->
+                                        raw.toDoubleOrNull()?.let { seconds ->
+                                            frameExtractMillis = (seconds * 1000.0).toLong().coerceIn(0L, maxMillis)
+                                        }
+                                    },
+                                )
+                            }
+                            GlassSlider(
+                                value = frameExtractMillis.toFloat(),
+                                onValueChange = { frameExtractMillis = kotlin.math.round(it).toLong().coerceIn(0L, maxMillis) },
+                                valueRange = 0f..maxMillis.toFloat(),
+                                enabled = otherToolsEnabled && file.durationMillis > 0L,
                             )
-                            ActionButton("フレーム切り取りを開く", processingLabel) {
-                                frameEditorFile = file
-                            }
+                            GlassMediaButton(
+                                label = "時刻を選ぶ",
+                                enabled = otherToolsEnabled,
+                                modifier = Modifier.testTag("file-open-frame-editor"),
+                            ) { frameEditorFile = file }
                         }
                     }
                     progressiveItem(motionIndex++) {
-                        ToolCard {
-                            SectionTitle("音声ファイル化", "動画の音声を高速にMP3へ変換")
-                            ActionButton("MP3へ変換", processingLabel) {
-                                process("MP3変換") { engine.convertVideoToMp3(file) }
-                            }
+                        SelectableToolCard(
+                            title = FileBatchOperation.MakeGif.title,
+                            checked = FileBatchOperation.MakeGif in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-make-gif",
+                            onToggle = { toggleOperation(FileBatchOperation.MakeGif) },
+                        ) {
+                            OptionButtons(GifPreset.entries, gifPreset, GifPreset::label, columns = 3) { gifPreset = it }
                         }
                     }
                     progressiveItem(motionIndex++) {
-                        ToolCard {
-                            SectionTitle("GIF化", "用途に合わせて画質と滑らかさを選択")
-                            OptionButtons(GifPreset.entries, gifPreset, GifPreset::label) { gifPreset = it }
-                            ActionButton("${gifPreset.label}GIFを作成", processingLabel) {
-                                process("GIF化") { engine.makeGif(file, gifPreset) }
-                            }
+                        SelectableToolCard(
+                            title = FileBatchOperation.AudioTrim.title,
+                            checked = FileBatchOperation.AudioTrim in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-audio-trim",
+                            onToggle = { toggleOperation(FileBatchOperation.AudioTrim) },
+                        ) {
+                            GlassMediaButton(
+                                label = "音声切り取りを開く",
+                                enabled = otherToolsEnabled,
+                                modifier = Modifier.testTag("file-open-audio-trim"),
+                            ) { editorMode = MediaEditorMode.Trim }
+                        }
+                    }
+                    progressiveItem(motionIndex++) {
+                        SelectableToolCard(
+                            title = FileBatchOperation.AudioMixer.title,
+                            checked = FileBatchOperation.AudioMixer in selectedOperations,
+                            enabled = processingLabel == null,
+                            tag = "file-tool-audio-mixer",
+                            onToggle = { toggleOperation(FileBatchOperation.AudioMixer) },
+                        ) {
+                            GlassMediaButton(
+                                label = "ミキサーを開く",
+                                enabled = processingLabel == null,
+                                modifier = Modifier.testTag("file-open-audio-mixer"),
+                            ) { editorMode = MediaEditorMode.Mixer }
                         }
                     }
                 }
-                ReferencedMediaType.Audio -> item {
-                    ToolCard {
-                        SectionTitle("音声編集", "波形で切り取り・再生しながら音量を調整")
-                        GlassMediaButton("音声切り取りを開く", processingLabel == null) { editorMode = MediaEditorMode.Trim }
-                        GlassMediaButton("ボーカル・楽器ミキサーを開く", processingLabel == null) { editorMode = MediaEditorMode.Mixer }
+                ReferencedMediaType.Audio -> {
+                    progressiveItem(motionIndex++) {
+                        SelectableToolCard(
+                            title = FileBatchOperation.AudioKey.title,
+                            checked = FileBatchOperation.AudioKey in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-audio-key",
+                            onToggle = { toggleOperation(FileBatchOperation.AudioKey) },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("カラオケキー　${if (audioKey > 0) "+$audioKey" else "$audioKey"}", fontWeight = FontWeight.SemiBold)
+                                EditableSliderNumberField(
+                                    value = audioKey.toString(),
+                                    unit = "半音",
+                                    enabled = otherToolsEnabled,
+                                    allowNegative = true,
+                                    testTag = "file-audiokey-number-input",
+                                    onCommit = { raw ->
+                                        raw.toIntOrNull()?.let { audioKey = it.coerceIn(-10, 10) }
+                                    },
+                                )
+                            }
+                            GlassSlider(
+                                value = audioKey.toFloat(),
+                                onValueChange = { audioKey = kotlin.math.round(it).toInt().coerceIn(-10, 10) },
+                                valueRange = -10f..10f,
+                                steps = 19,
+                                enabled = otherToolsEnabled,
+                            )
+                        }
                     }
+                    progressiveItem(motionIndex++) {
+                        SelectableToolCard(
+                            title = FileBatchOperation.AudioTrim.title,
+                            checked = FileBatchOperation.AudioTrim in selectedOperations,
+                            enabled = otherToolsEnabled,
+                            dimmed = mixerExclusiveActive,
+                            tag = "file-tool-audio-trim",
+                            onToggle = { toggleOperation(FileBatchOperation.AudioTrim) },
+                        ) {
+                            GlassMediaButton(
+                                label = "音声切り取りを開く",
+                                enabled = otherToolsEnabled,
+                                modifier = Modifier.testTag("file-open-audio-trim"),
+                            ) { editorMode = MediaEditorMode.Trim }
+                        }
+                    }
+                    progressiveItem(motionIndex++) {
+                        SelectableToolCard(
+                            title = FileBatchOperation.AudioMixer.title,
+                            checked = FileBatchOperation.AudioMixer in selectedOperations,
+                            enabled = processingLabel == null,
+                            tag = "file-tool-audio-mixer",
+                            onToggle = { toggleOperation(FileBatchOperation.AudioMixer) },
+                        ) {
+                            GlassMediaButton(
+                                label = "ミキサーを開く",
+                                enabled = processingLabel == null,
+                                modifier = Modifier.testTag("file-open-audio-mixer"),
+                            ) { editorMode = MediaEditorMode.Mixer }
+                        }
+                    }
+                }
+            }
+            progressiveItem(motionIndex++) {
+                GlassButton(
+                    onClick = { executeSelectedBatch(file) },
+                    enabled = processingLabel == null && runnableSelected.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().height(54.dp).testTag("file-execute-batch"),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
+                    Text(
+                        if (runnableSelected.isEmpty()) "実行" else "実行（${runnableSelected.size}件）",
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
         progressiveItem(motionIndex++) {
-            AnimatedVisibility(processingLabel != null || resultMessage != null) {
+            androidx.compose.animation.AnimatedVisibility(visible = processingLabel != null || resultMessage != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                     shape = RoundedCornerShape(20.dp),
@@ -259,6 +623,8 @@ private fun FileReferenceContent(initialFile: ReferencedFile?, onBack: () -> Uni
                         Text(processingLabel?.let { "$it を処理しています" } ?: resultMessage.orEmpty())
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -331,14 +697,46 @@ private fun FrameExtractionScreen(
     val previewShape = RoundedCornerShape(if (portraitVideo) 34.dp else 28.dp)
     val mediaShape = RoundedCornerShape(if (portraitVideo) 28.dp else 21.dp)
 
-    LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 30.dp),
-        verticalArrangement = Arrangement.spacedBy(15.dp),
+    val density = LocalDensity.current
+    val topSafePadding = maxOf(32.dp, with(density) {
+        maxOf(
+            WindowInsets.safeDrawing.getTop(this),
+            WindowInsets.statusBars.getTop(this),
+            WindowInsets.displayCutout.getTop(this),
+        ).toDp()
+    })
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = topSafePadding)
+            .consumeWindowInsets(PaddingValues(top = topSafePadding)),
     ) {
-        var motionIndex = 0
-        fixedHeader { FrameTopBar(onBack) }
-        progressiveItem(motionIndex++) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+                .testTag("fixed-feature-header"),
+        ) {
+            FrameTopBar(onBack)
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+        ) {
+            LazyColumn(
+                overscrollEffect = null,
+                modifier = Modifier
+                    .elasticListEdges()
+                    .fillMaxSize()
+                    .testTag("file-frame-extraction-list"),
+                contentPadding = PaddingValues(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(15.dp),
+            ) {
+                var motionIndex = 0
+                progressiveItem(motionIndex++) {
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -453,12 +851,30 @@ private fun FrameExtractionScreen(
                         }
                     }
                 }
-                EssentialBubblySlider(
-                    value = positionMillis.toFloat(),
-                    onValueChange = { seekTo(it.toLong()) },
-                    valueRange = 0f..durationMillis.toFloat(),
-                    enabled = controlsReady,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GlassSlider(
+                        value = positionMillis.toFloat(),
+                        onValueChange = { seekTo(it.toLong()) },
+                        valueRange = 0f..durationMillis.toFloat(),
+                        enabled = controlsReady,
+                        modifier = Modifier.weight(1f),
+                    )
+                    EditableSliderNumberField(
+                        value = String.format(Locale.US, "%.2f", positionMillis / 1000.0),
+                        unit = "秒",
+                        enabled = controlsReady,
+                        allowDecimal = true,
+                        onCommit = { raw ->
+                            raw.toDoubleOrNull()?.let { sec ->
+                                seekTo((sec * 1000.0).toLong().coerceIn(0L, durationMillis))
+                            }
+                        },
+                    )
+                }
                 AnimatedVisibility(playbackError) {
                     Text(
                         "この動画は端末の標準再生に非対応です。フレーム画像でプレビューしています。",
@@ -466,47 +882,37 @@ private fun FrameExtractionScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = { seekTo(positionMillis - frameDurationMillis) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(18.dp),
+                    GlassMediaButton(
+                        label = "−1フレーム",
                         enabled = controlsReady,
-                    ) { Text("−1フレーム") }
-                    OutlinedButton(
-                        onClick = { seekTo(positionMillis + frameDurationMillis) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(18.dp),
+                    ) { seekTo(positionMillis - frameDurationMillis) }
+                    GlassMediaButton(
+                        label = "＋1フレーム",
                         enabled = controlsReady,
-                    ) { Text("＋1フレーム") }
+                        modifier = Modifier.weight(1f),
+                    ) { seekTo(positionMillis + frameDurationMillis) }
                 }
             }
         }
         progressiveItem(motionIndex++) {
             ToolCard {
-                SectionTitle("この瞬間を保存", "選択中の時刻を高品質PNGとして書き出します")
-                Button(
-                    onClick = {
-                        if (processing) return@Button
-                        videoView?.pause()
-                        playing = false
-                        scope.launch {
-                            processing = true
-                            resultMessage = null
-                            runCatching { engine.extractFrame(file, positionMillis) }
-                                .onSuccess { resultMessage = "$it をDownload/Essentialへ保存しました" }
-                                .onFailure { resultMessage = it.message ?: "フレーム切り取りに失敗しました" }
-                            processing = false
-                        }
-                    },
+                Text("この瞬間を保存", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                GlassMediaButton(
+                    label = if (processing) "PNGを作成中" else "このフレームを写真にする",
                     enabled = controlsReady && !processing,
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                    shape = RoundedCornerShape(20.dp),
                 ) {
-                    if (processing) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
+                    if (processing) return@GlassMediaButton
+                    videoView?.pause()
+                    playing = false
+                    scope.launch {
+                        processing = true
+                        resultMessage = null
+                        runCatching { engine.extractFrame(file, positionMillis) }
+                            .onSuccess { resultMessage = "$it をDownload/Essentialへ保存しました" }
+                            .onFailure { resultMessage = it.message ?: "フレーム切り取りに失敗しました" }
+                        processing = false
                     }
-                    Text(if (processing) "PNGを作成中" else "このフレームを写真にする")
                 }
                 AnimatedVisibility(resultMessage != null) {
                     Text(
@@ -515,6 +921,8 @@ private fun FrameExtractionScreen(
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
+            }
+        }
             }
         }
     }
@@ -526,20 +934,102 @@ private fun FrameTopBar(onBack: () -> Unit) {
 }
 
 @Composable
-private fun FileSummary(file: ReferencedFile) {
-    ToolCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+private fun ToolCard(content: @Composable ColumnScope.() -> Unit) {
+    MediaGlassCard(content)
+}
+
+/** 機能名とチェック状態だけを示し、チェック時のみ下の詳細欄を滑らかに開くマルチセレクトカード。 */
+@Composable
+private fun SelectableToolCard(
+    title: String,
+    checked: Boolean,
+    enabled: Boolean,
+    dimmed: Boolean = false,
+    tag: String,
+    onToggle: () -> Unit,
+    detail: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val activeAlpha = if (dimmed) 0.36f else 1f
+    val boxBorder by animateColorAsState(
+        targetValue = if (checked) primary.copy(alpha = activeAlpha) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.36f * activeAlpha),
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = 520f),
+        label = "チェック枠色",
+    )
+    val boxFill by animateColorAsState(
+        targetValue = if (checked) primary.copy(alpha = activeAlpha) else Color.Transparent,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = 520f),
+        label = "チェック塗色",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0.88f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 540f),
+        label = "チェック拡縮",
+    )
+    val cardAlpha by animateFloatAsState(
+        targetValue = if (dimmed) 0.42f else 1f,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = 500f),
+        label = "カード透過率",
+    )
+    MediaGlassCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = cardAlpha }
+                .clip(RoundedCornerShape(14.dp))
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Checkbox,
+                    onValueChange = { onToggle() },
+                )
+                .testTag(tag)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Box(
-                modifier = Modifier.size(48.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer { scaleX = checkScale; scaleY = checkScale }
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(boxFill)
+                    .border(1.5.dp, boxBorder, RoundedCornerShape(7.dp)),
                 contentAlignment = Alignment.Center,
-            ) { Text(file.type.label.take(1), fontWeight = FontWeight.Bold) }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(file.name, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${file.type.label}・${formatBytes(file.sizeBytes)}" +
-                        if (file.durationMillis > 0) "・${formatTime(file.durationMillis)}" else "",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ) {
+                if (checked) {
+                    Canvas(Modifier.size(14.dp)) {
+                        val path = Path().apply {
+                            moveTo(size.width * 0.18f, size.height * 0.52f)
+                            lineTo(size.width * 0.42f, size.height * 0.76f)
+                            lineTo(size.width * 0.84f, size.height * 0.26f)
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color.White.copy(alpha = if (dimmed) 0.65f else 1f),
+                            style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (checked && !dimmed) 1f else if (dimmed) 0.55f else 0.9f),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (detail != null) {
+            AnimatedVisibility(
+                visible = checked && !dimmed,
+                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) + fadeIn(),
+                exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 500f)) + fadeOut(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = detail,
                 )
             }
         }
@@ -547,48 +1037,63 @@ private fun FileSummary(file: ReferencedFile) {
 }
 
 @Composable
-private fun ToolCard(content: @Composable ColumnScope.() -> Unit) {
-    MediaGlassCard(content)
-}
-
-@Composable
-private fun SectionTitle(title: String, subtitle: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun <T> OptionButtons(values: List<T>, selected: T, label: (T) -> String, onSelected: (T) -> Unit) {
+private fun <T> OptionButtons(
+    values: List<T>,
+    selected: T,
+    label: (T) -> String,
+    columns: Int = 2,
+    onSelected: (T) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        values.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        values.chunked(columns).forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 row.forEach { value ->
-                    if (value == selected) {
-                        Button(onClick = { onSelected(value) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) {
-                            Text(label(value), maxLines = 1)
-                        }
-                    } else {
-                        OutlinedButton(onClick = { onSelected(value) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) {
-                            Text(label(value), maxLines = 1)
+                    val isSelected = value == selected
+                    Surface(
+                        onClick = { onSelected(value) },
+                        modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                        },
+                        contentColor = if (isSelected) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                            },
+                        ),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label(value),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
+                repeat(columns - row.size) {
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
     }
-}
-
-@Composable
-private fun ActionButton(label: String, processingLabel: String?, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        enabled = processingLabel == null,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
-        shape = RoundedCornerShape(18.dp),
-    ) { Text(label) }
 }
 
 @Composable
@@ -596,13 +1101,4 @@ private fun FileTopBar(onBack: () -> Unit) {
     FeatureHeader("ファイル参照", onBack)
 }
 
-private fun formatTime(millis: Long): String {
-    val totalSeconds = millis.coerceAtLeast(0L) / 1000L
-    return String.format(Locale.JAPAN, "%02d:%02d.%03d", totalSeconds / 60, totalSeconds % 60, millis % 1000)
-}
-
-private fun formatBytes(bytes: Long): String = when {
-    bytes >= 1024L * 1024L * 1024L -> String.format(Locale.JAPAN, "%.2fGB", bytes / (1024.0 * 1024.0 * 1024.0))
-    bytes >= 1024L * 1024L -> String.format(Locale.JAPAN, "%.1fMB", bytes / (1024.0 * 1024.0))
-    else -> String.format(Locale.JAPAN, "%.1fKB", bytes / 1024.0)
-}
+private fun formatTime(millis: Long): String = mediaTime(millis.coerceAtLeast(0L))

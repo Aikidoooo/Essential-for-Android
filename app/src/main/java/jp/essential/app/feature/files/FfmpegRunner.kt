@@ -10,8 +10,11 @@ import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
 
 object FfmpegRunner {
+    fun usesMaintainedFfmpegKit(): Boolean =
+        Build.SUPPORTED_ABIS.firstOrNull() in setOf("arm64-v8a", "x86_64")
+
     fun execute(context: Context, arguments: List<String>) {
-        if (Build.SUPPORTED_ABIS.firstOrNull() in setOf("arm64-v8a", "x86_64")) {
+        if (usesMaintainedFfmpegKit()) {
             val session = FFmpegKit.executeWithArguments(arguments.toTypedArray())
             if (!ReturnCode.isSuccess(session.returnCode)) {
                 error("FFmpeg処理に失敗しました: ${session.allLogsAsString.takeLast(600)}")

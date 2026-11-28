@@ -149,7 +149,7 @@ class YtDlpDownloadEngine(private val context: Context) {
             val request = YoutubeDLRequest(selection.url).apply {
                 addOption("--no-playlist")
                 addOption("--no-part")
-                addOption("--restrict-filenames")
+                addOption("--write-info-json")
                 if (isTikTokUrl(selection.url)) {
                     addOption("--referer", "https://www.tiktok.com/")
                     // TikTok CDNは大きなRange要求を416で拒否することがあるため、小さく分割して取得する。
@@ -160,9 +160,7 @@ class YtDlpDownloadEngine(private val context: Context) {
                     addOption("--extractor-args", TikTokRequestPolicy.extractorArgs(context))
                 }
                 if (InstagramRequestPolicy.isInstagramUrl(selection.url)) {
-                    // InstagramのCDNは公開ページの参照元とモバイルUAが無いと動画形式を返さないことがある。
-                    addOption("--referer", InstagramRequestPolicy.REFERER)
-                    addOption("--user-agent", InstagramRequestPolicy.USER_AGENT)
+                    // 投稿ページとCDNのヘッダーはInstagram extractor側で設定する。
                     addOption("--force-overwrites")
                 }
                 val template = if (selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit()) {
@@ -189,7 +187,7 @@ class YtDlpDownloadEngine(private val context: Context) {
             }
             val completedFiles = stagedFiles
                 .orEmpty()
-                .filter { it.isFile && !it.name.endsWith(".part") && it.length() > 0L }
+                .filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".json") && it.length() > 0L }
                 .let { files ->
                     if (selection.mediaType == DownloadMediaType.Video) {
                         val expectedExtension = selection.videoFormat.extension
@@ -211,8 +209,13 @@ class YtDlpDownloadEngine(private val context: Context) {
             if (completedFiles.isEmpty()) {
                 error("yt-dlpは完了しましたが、保存できるファイルが生成されませんでした")
             }
-            onState(DownloadState.Preparing("端末のDownload/Essentialへ保存しています"))
-            val savedNames = completedFiles.map { publishFile(it, mimeTypeFor(it.extension)) }
+            onState(DownloadState.Preparing("端末のメディア領域へ保存しています"))
+            val title = stagingDirectory.listFiles().orEmpty().firstOrNull { it.name.endsWith(".info.json") }
+                ?.let { org.json.JSONObject(it.readText()).optString("title") }?.takeIf { it.isNotBlank() }
+                ?: error("動画の題名を取得できませんでした")
+            val savedNames = completedFiles.map {
+                publishFile(it, mimeTypeFor(it.extension), "Essential_$title.${it.extension}")
+            }
             onState(DownloadState.Completed(savedNames))
             return savedNames
         } finally {
@@ -292,10 +295,10 @@ class YtDlpDownloadEngine(private val context: Context) {
             return
         }
         addOption("--merge-output-format", selection.videoFormat.extension)
-        if (selection.videoFormat == VideoFormat.Mp4) {
-            addOption("--remux-video", "mp4")
-        } else {
+        if (selection.videoFormat == VideoFormat.Mov) {
             addOption("--recode-video", "mov")
+        } else {
+            addOption("--remux-video", selection.videoFormat.extension)
         }
         addOption("--no-keep-video")
         addOption("--no-keep-fragments")
@@ -319,7 +322,8 @@ class YtDlpDownloadEngine(private val context: Context) {
             addAll(listOf("-map", "0:v:0"))
             addAll(listOf("-map", if (audio != null) "1:a:0" else "0:a:0?"))
         }
-        val copyArguments = inputArguments + listOf("-c", "copy", "-movflags", "+faststart", "-y", output.absolutePath)
+        val containerArguments = if (selection.videoFormat == VideoFormat.Mkv) emptyList() else listOf("-movflags", "+faststart")
+        val copyArguments = inputArguments + listOf("-c", "copy") + containerArguments + listOf("-y", output.absolutePath)
         runCatching { FfmpegRunner.execute(context, copyArguments) }
             .getOrElse {
                 output.delete()
@@ -328,9 +332,7 @@ class YtDlpDownloadEngine(private val context: Context) {
                     inputArguments + listOf(
                         "-c:v", "mpeg4",
                         "-c:a", "aac",
-                        "-movflags", "+faststart",
-                        "-y", output.absolutePath,
-                    ),
+                    ) + containerArguments + listOf("-y", output.absolutePath),
                 )
             }
         check(output.exists() && output.length() > 0L) { "動画と音声を結合できませんでした" }
@@ -356,7 +358,7 @@ class YtDlpDownloadEngine(private val context: Context) {
     }.getOrDefault(0L)
 
     private fun usesMaintainedFfmpegKit(): Boolean =
-        Build.SUPPORTED_ABIS.firstOrNull() in setOf("arm64-v8a", "x86_64")
+        jp.essential.app.feature.files.FfmpegRunner.usesMaintainedFfmpegKit()
 
     private fun YoutubeDLRequest.addAudioOptions(selection: DownloaderSelection) {
         if (usesMaintainedFfmpegKit()) {
@@ -369,7 +371,7 @@ class YtDlpDownloadEngine(private val context: Context) {
         }
     }
 
-    private fun transcodeDownloadedAudio(
+    internal fun transcodeDownloadedAudio(
         stagingDirectory: File,
         selection: DownloaderSelection,
     ): File {
@@ -385,7 +387,7 @@ class YtDlpDownloadEngine(private val context: Context) {
         val codec = when (selection.audioFormat) {
             AudioFormat.Mp3 -> "libmp3lame"
             AudioFormat.Wav -> "pcm_s16le"
-            AudioFormat.Flac -> "flac"
+            AudioFormat.M4a -> "aac"
         }
         FfmpegRunner.execute(
             context,
@@ -451,19 +453,21 @@ class YtDlpDownloadEngine(private val context: Context) {
     }
 
     private fun downloadImageToCache(url: String, index: Int): File {
-        validatePublicUrl(url)
+        PublicUrlPolicy.validatePublicUrl(url)
         val output = File(context.cacheDir, "essential-image-${UUID.randomUUID()}-$index.source")
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 45_000
-        connection.instanceFollowRedirects = true
-        connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) Essential/1.0")
-        val host = URI(url).host.orEmpty().lowercase()
-        if (host == "tiktokcdn.com" || host.endsWith(".tiktokcdn.com")) {
-            connection.setRequestProperty("Referer", "https://www.tiktok.com/")
-        }
-        if (host == "cdninstagram.com" || host.endsWith(".cdninstagram.com")) {
-            connection.setRequestProperty("Referer", "https://www.instagram.com/")
+        val connection = PublicUrlPolicy.openVerifiedConnection(
+            initialUrl = url,
+            connectTimeoutMs = 15_000,
+            readTimeoutMs = 45_000,
+        ) { currentUrl ->
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Android) Essential/1.0")
+            val host = URI(currentUrl).host.orEmpty().lowercase()
+            if (host == "tiktokcdn.com" || host.endsWith(".tiktokcdn.com")) {
+                setRequestProperty("Referer", "https://www.tiktok.com/")
+            }
+            if (host == "cdninstagram.com" || host.endsWith(".cdninstagram.com")) {
+                setRequestProperty("Referer", "https://www.instagram.com/")
+            }
         }
         try {
             check(connection.responseCode == 200) { "画像を取得できません（HTTP ${connection.responseCode}）" }
@@ -540,11 +544,12 @@ class YtDlpDownloadEngine(private val context: Context) {
         return output
     }
 
-    internal fun publishFile(source: File, mimeType: String): String {
+    internal fun publishFile(source: File, mimeType: String, displayName: String = source.name): String {
+        check(source.isFile && source.length() > 0L) { "保存するファイルが空です" }
         val savedAt = System.currentTimeMillis()
         val datedSource = DownloadTimestamp.stamp(context, source, savedAt)
         try {
-            return publishDatedFile(datedSource, source.name, mimeType, savedAt)
+            return publishDatedFile(datedSource, displayName, mimeType, savedAt)
         } finally {
             if (datedSource != source) datedSource.delete()
         }
@@ -553,17 +558,30 @@ class YtDlpDownloadEngine(private val context: Context) {
     // 同時完了時も、旧Androidの保存名の決定と書き込みを一組として扱う。
     @Synchronized
     private fun publishDatedFile(source: File, requestedName: String, mimeType: String, savedAt: Long): String {
-        val safeName = requestedName.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(180)
+        val safeName = DownloadFileName.sanitize(requestedName)
             .ifBlank { "Essential-${System.currentTimeMillis()}.${source.extension}" }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Essential")
+                val directory = when {
+                    mimeType.startsWith("video/") -> Environment.DIRECTORY_MOVIES
+                    mimeType.startsWith("image/") -> Environment.DIRECTORY_PICTURES
+                    mimeType.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
+                    else -> Environment.DIRECTORY_DOWNLOADS
+                }
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$directory/Essential")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
                 if (mimeType.startsWith("image/") || mimeType.startsWith("video/")) put(MediaStore.MediaColumns.DATE_TAKEN, savedAt)
             }
-            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            // 動画・画像・音声は専用コレクションへ登録し、端末のギャラリーにも認識させる。
+            val collection = when {
+                mimeType.startsWith("video/") -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                mimeType.startsWith("image/") -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                mimeType.startsWith("audio/") -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                else -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val uri = context.contentResolver.insert(collection, values)
                 ?: error("MediaStoreに保存先を作成できませんでした")
             try {
                 context.contentResolver.openOutputStream(uri, "w")?.use { output ->
@@ -573,9 +591,20 @@ class YtDlpDownloadEngine(private val context: Context) {
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 // DATE_ADDED/DATE_MODIFIEDはシステム管理。撮影日時は埋め込み情報とも一致させる。
                 if (mimeType.startsWith("image/") || mimeType.startsWith("video/")) values.put(MediaStore.MediaColumns.DATE_TAKEN, savedAt)
-                context.contentResolver.update(uri, values, null, null)
+                check(context.contentResolver.update(uri, values, null, null) == 1) {
+                    "保存したファイルを公開できませんでした"
+                }
+                context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cursor ->
+                    check(cursor.moveToFirst() && cursor.getLong(0) == source.length() && cursor.getInt(1) == 0) {
+                        "保存先のサイズまたは公開状態を確認できませんでした"
+                    }
+                } ?: error("保存先を確認できませんでした")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    check(input.read() != -1) { "保存したファイルを読み取れませんでした" }
+                } ?: error("保存したファイルを開けませんでした")
             } catch (error: Throwable) {
-                context.contentResolver.delete(uri, null, null)
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                    .onFailure { error.addSuppressed(it) }
                 throw error
             }
         } else {
@@ -603,18 +632,8 @@ class YtDlpDownloadEngine(private val context: Context) {
         return candidate
     }
 
-    private fun validatePublicUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        val uri = runCatching { URI(trimmed) }.getOrNull()
-            ?: error("URLの形式が正しくありません")
-        if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) {
-            error("httpまたはhttpsの公開URLを入力してください")
-        }
-        if (uri.userInfo != null) {
-            error("認証情報を含むURLは使用できません")
-        }
-        return trimmed
-    }
+    private fun validatePublicUrl(rawUrl: String): String =
+        PublicUrlPolicy.validatePublicUrl(rawUrl)
 
     /** TikTok Liteの短縮共有URLを、yt-dlpが扱える最終公開URLへ解決する。 */
     private fun resolveTikTokShareUrl(rawUrl: String): String {
@@ -622,10 +641,11 @@ class YtDlpDownloadEngine(private val context: Context) {
         val isShortUrl = TikTokRequestPolicy.isShortShareUrl(rawUrl)
         if (!isShortUrl) return rawUrl
         return runCatching {
-            val connection = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                instanceFollowRedirects = true
+            val connection = PublicUrlPolicy.openVerifiedConnection(
+                initialUrl = rawUrl,
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 20_000,
+            ) {
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Android) Essential/1.0")
                 setRequestProperty("Accept", "text/html,application/xhtml+xml")
@@ -633,7 +653,6 @@ class YtDlpDownloadEngine(private val context: Context) {
                 setRequestProperty("Referer", "https://www.tiktok.com/")
             }
             try {
-                connection.responseCode
                 connection.url.toString().takeIf { it != rawUrl && isTikTokUrl(it) } ?: rawUrl
             } finally {
                 connection.disconnect()
@@ -680,8 +699,10 @@ class YtDlpDownloadEngine(private val context: Context) {
     private fun mimeTypeFor(extension: String): String = when (extension.lowercase()) {
         "mp4" -> "video/mp4"
         "mov" -> "video/quicktime"
+        "mkv" -> "video/x-matroska"
         "mp3" -> "audio/mpeg"
-        "aac", "m4a" -> "audio/aac"
+        "aac" -> "audio/aac"
+        "m4a" -> "audio/mp4"
         "wav" -> "audio/wav"
         "flac" -> "audio/flac"
         "png" -> "image/png"

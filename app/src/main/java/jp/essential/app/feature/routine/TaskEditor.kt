@@ -1,5 +1,8 @@
 package jp.essential.app.feature.routine
 
+import jp.essential.app.ui.GlassInput
+import jp.essential.app.ui.GlassSlider
+import jp.essential.app.ui.GlassSwitch
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -144,13 +147,13 @@ internal fun TaskEditor(existing: ScheduledTask?, initial: LocalDateTime, busy: 
                             }
                         }
                         if (repeat == TaskRepeat.Custom) {
-                            TextField(repeatDays, { repeatDays = it.filter(Char::isDigit).take(3) },
+                            GlassInput(repeatDays, { repeatDays = it.filter(Char::isDigit).take(3) },
                                 label = { Text("何日ごと") }, colors = fieldColors,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("終了日を指定", Modifier.weight(1f))
-                            Switch(checked = repeatUntil != null, onCheckedChange = {
+                            GlassSwitch(checked = repeatUntil != null, onCheckedChange = {
                                 repeatUntil = if (it) LocalDate.parse(endDate).toString() else null
                             })
                         }
@@ -167,7 +170,7 @@ internal fun TaskEditor(existing: ScheduledTask?, initial: LocalDateTime, busy: 
                     EditorGlassGroup {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("通知する", Modifier.weight(1f))
-                            Switch(checked = notify, onCheckedChange = { notify = it; if (it) onNotificationEnabled() })
+                            GlassSwitch(checked = notify, onCheckedChange = { notify = it; if (it) onNotificationEnabled() })
                         }
                     }
                     EditorGlassGroup {
@@ -184,22 +187,22 @@ internal fun TaskEditor(existing: ScheduledTask?, initial: LocalDateTime, busy: 
                     }
                     EditorGlassGroup {
                         Text("カスタム · 何分前に通知するか")
-                        TextField(customReminder, { customReminder = it.filter(Char::isDigit).take(5) },
+                        GlassInput(customReminder, { customReminder = it.filter(Char::isDigit).take(5) },
                             colors = fieldColors, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                         TaskGlassButton("決定", enabled = customReminder.toIntOrNull() in 0..10080, onClick = {
                             reminder = customReminder.toInt(); legacyTime = null; notify = true; onNotificationEnabled(); pane = null
                         })
                     }
                 } else {
-                    TextField(title, { title = it }, placeholder = { Text("題名を入力してください") },
-                        modifier = Modifier.fillMaxWidth().liquidGlass(24.dp).testTag("task-title"),
+                    GlassInput(title, { title = it }, placeholder = { Text("題名を入力してください") },
+                        modifier = Modifier.fillMaxWidth().testTag("task-title"),
                         colors = fieldColors, singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { finishInput() }))
                     EditorGlassGroup {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("終日", Modifier.weight(1f))
-                            Switch(checked = allDay, modifier = Modifier.testTag("task-all-day"),
+                            GlassSwitch(checked = allDay, modifier = Modifier.testTag("task-all-day"),
                                 onCheckedChange = { allDay = it; picker = null })
                         }
                         EditorDateRow("開始時刻", startDate, startTime, allDay,
@@ -219,15 +222,15 @@ internal fun TaskEditor(existing: ScheduledTask?, initial: LocalDateTime, busy: 
                     }
                     EditorNavigationRow("繰り返し", if (repeat == TaskRepeat.Custom) "${repeatDays}日ごと" else repeat.label) { finishInput(); pane = "repeat"; picker = null }
                     EditorNavigationRow("リマインダー", if (notify) legacyTime?.let { "毎回 $it" } ?: reminderLabel(reminder) else "通知しない") { finishInput(); pane = "reminder"; picker = null }
-                    TextField(memo, { memo = it }, placeholder = { Text("メモ") }, minLines = 3,
-                        modifier = Modifier.fillMaxWidth().liquidGlass(24.dp).testTag("task-memo"), colors = fieldColors)
+                    GlassInput(memo, { memo = it }, placeholder = { Text("メモ") }, minLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("task-memo"), colors = fieldColors)
                     EditorGlassGroup {
                         Text("獲得できるXP", fontWeight = FontWeight.Bold)
-                        TextField(xp, { xp = it.filter(Char::isDigit).take(3) }, suffix = { Text("XP") },
+                        GlassInput(xp, { xp = it.filter(Char::isDigit).take(3) }, suffix = { Text("XP") },
                             singleLine = true, colors = fieldColors, modifier = Modifier.testTag("task-xp"),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { finishInput() }))
-                        Slider(value = (xp.toIntOrNull() ?: 30).coerceIn(5, 300).toFloat(),
+                        GlassSlider(value = (xp.toIntOrNull() ?: 30).coerceIn(5, 300).toFloat(),
                             onValueChange = { xp = ((it / 5f).roundToInt() * 5).coerceIn(5, 300).toString() },
                             valueRange = 5f..300f, steps = 58)
                         Text("5〜300 XP（5XP刻み）", style = MaterialTheme.typography.bodySmall)

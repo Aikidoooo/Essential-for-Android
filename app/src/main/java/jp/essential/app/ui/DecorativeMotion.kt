@@ -16,6 +16,7 @@ internal fun rememberDecorativePhase(
     enabled: Boolean = true,
 ): State<Float> {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val motionScale = LocalSystemMotionScale.current
     var active by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     val lastValue = remember { mutableFloatStateOf(initialValue) }
     DisposableEffect(lifecycle) {
@@ -23,10 +24,10 @@ internal fun rememberDecorativePhase(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    if (!active || !enabled) return lastValue
+    if (!active || !enabled || motionScale <= 0f) return lastValue
     val transition = rememberInfiniteTransition(label = "前面の装飾")
     val phase = transition.animateFloat(initialValue, targetValue,
-        infiniteRepeatable(tween(durationMillis, easing = LinearEasing), repeatMode), label = "装飾の周期")
+        infiniteRepeatable(tween(scaledMotionDurationMillis(durationMillis, motionScale), easing = LinearEasing), repeatMode), label = "装飾の周期")
     DisposableEffect(phase) { onDispose { lastValue.floatValue = phase.value } }
     return phase
 }

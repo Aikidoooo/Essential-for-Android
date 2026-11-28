@@ -17,10 +17,17 @@ import java.security.MessageDigest
 
 internal data class AppRelease(val version: String, val notes: String, val url: String, val size: Long, val digest: String?)
 
-internal class GitHubUpdateRepository(private val context: Context) {
+internal interface AppUpdateRepository {
+    val apk: File
+    suspend fun latest(): AppRelease?
+    suspend fun installedReleaseNotes(): String
+    suspend fun download(release: AppRelease, progress: (Float) -> Unit): File
+}
+
+internal class GitHubUpdateRepository(private val context: Context) : AppUpdateRepository {
     private val directory get() = File(context.noBackupFilesDir, "app-update").apply { mkdirs() }
     private val preferences get() = context.getSharedPreferences("app_update", Context.MODE_PRIVATE)
-    val apk get() = File(directory, "update.apk")
+    override val apk get() = File(directory, "update.apk")
 
     /** 更新完了通知がプロセス終了で失われても、次回起動時に古いAPKを回収する。 */
     fun cleanupAfterAppStart(nowMillis: Long = System.currentTimeMillis()): Long {
@@ -65,7 +72,7 @@ internal class GitHubUpdateRepository(private val context: Context) {
         return bytes
     }
 
-    suspend fun latest(): AppRelease? = withContext(Dispatchers.IO) {
+    override suspend fun latest(): AppRelease? = withContext(Dispatchers.IO) {
         val repository = BuildConfig.UPDATE_REPOSITORY
         require(repository.isNotBlank()) { "配信リポジトリが未設定です" }
         val connection = connection("https://api.github.com/repos/$repository/releases/latest")
@@ -97,7 +104,7 @@ internal class GitHubUpdateRepository(private val context: Context) {
     }
 
     /** 使用中のバージョンに対応する公開Releaseの詳細を取得する。 */
-    suspend fun installedReleaseNotes(): String = withContext(Dispatchers.IO) {
+    override suspend fun installedReleaseNotes(): String = withContext(Dispatchers.IO) {
         val version = BuildConfig.VERSION_NAME.removeSuffix("-debug")
         val connection = connection("https://api.github.com/repos/${BuildConfig.UPDATE_REPOSITORY}/releases/tags/v$version")
         try {
@@ -107,7 +114,7 @@ internal class GitHubUpdateRepository(private val context: Context) {
         } finally { connection.disconnect() }
     }
 
-    suspend fun download(release: AppRelease, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+    override suspend fun download(release: AppRelease, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
         val part = File(directory, "update.part")
         try {
             discardDownloadedApk()

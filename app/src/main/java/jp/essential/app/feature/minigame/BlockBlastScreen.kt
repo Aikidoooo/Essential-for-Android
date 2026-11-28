@@ -1,5 +1,6 @@
 package jp.essential.app.feature.minigame
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.fixedHeader
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.GlassFeatureTitle
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Button
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -618,7 +618,7 @@ internal fun BlockBlastScreen(onBack: () -> Unit) {
                         Text("置ける場所がなくなりました", color = BlockBlastInk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text("$score", color = BlockBlastInk, fontSize = 64.sp, fontWeight = FontWeight.Black)
                         Text("今回のスコア", color = BlockBlastMuted, fontWeight = FontWeight.Medium)
-                        Button(
+                        GlassButton(
                             onClick = ::resetForNextGame,
                             modifier = Modifier.fillMaxWidth().height(56.dp),
                             shape = RoundedCornerShape(20.dp),

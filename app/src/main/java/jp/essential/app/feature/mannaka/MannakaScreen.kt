@@ -1,10 +1,14 @@
 package jp.essential.app.feature.mannaka
 
+import androidx.compose.material3.IconButton
+import jp.essential.app.ui.GlassFilledTonalButton
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 
 import jp.essential.app.ui.liquidGlass
 
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.GlassFeatureTitle
 
@@ -220,7 +224,7 @@ internal fun MannakaContent(onBack: () -> Unit, repository: MeetingDataSource = 
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp))
                     }
                 }
-                Button(onClick = ::search, enabled = !busy && firstMissing < 0, modifier = Modifier.fillMaxWidth().height(54.dp).liquidGlass(androidx.compose.foundation.shape.CircleShape),
+                GlassButton(onClick = ::search, enabled = !busy && firstMissing < 0, modifier = Modifier.fillMaxWidth().height(54.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), contentColor = MaterialTheme.colorScheme.onSurface, disabledContainerColor = Color.Transparent, disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                     Icon(painterResource(R.drawable.ic_mannaka_spark), null, modifier = Modifier.size(21.dp))
                     Spacer(Modifier.width(8.dp))
@@ -268,7 +272,7 @@ internal fun MannakaContent(onBack: () -> Unit, repository: MeetingDataSource = 
         }
     } else Box(Modifier.fillMaxSize().imePadding()) {
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 24.dp, end = 16.dp, bottom = if (keyboardOpen) 150.dp else 56.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -299,7 +303,7 @@ internal fun MannakaContent(onBack: () -> Unit, repository: MeetingDataSource = 
         progressiveItem(3, keyPrefix = "mannaka-input") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("参加者", fontSize = 15.sp)
-                FilledTonalButton(onClick = ::addParticipant, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(34.dp).liquidGlass(androidx.compose.foundation.shape.CircleShape),
+                GlassFilledTonalButton(onClick = ::addParticipant, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(34.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), contentColor = MaterialTheme.colorScheme.onSurface)) {
                     Icon(painterResource(R.drawable.ic_mannaka_add), null, modifier = Modifier.size(18.dp))
                     Text("追加", fontSize = 14.sp)
@@ -390,7 +394,7 @@ internal fun MannakaContent(onBack: () -> Unit, repository: MeetingDataSource = 
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, "https://www.openstreetmap.org/copyright".toUri())) }
                             .onFailure { notice = "出典ページを開けませんでした。"; closeSheet() }
                     }) { Text("OpenStreetMapの出典・ライセンス") }
-                    Button(onClick = ::closeSheet, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("閉じる") }
+                    GlassButton(onClick = ::closeSheet, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("閉じる") }
                 }
             }
                 }

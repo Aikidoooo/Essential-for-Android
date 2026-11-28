@@ -33,7 +33,7 @@ internal fun DesignVoucherOffer(value: String, storeOverride: AppDesignAccessSto
     LaunchedEffect(value) {
         val result = withContext(Dispatchers.IO) { runCatching {
             val key = modulusOverride ?: context.assets.open("design-issuer-public.txt").bufferedReader().use { it.readText() }
-            DesignVoucher.verify(value, key, AppIconManager.options.map { it.id }.toSet(), store.effectiveNow())
+            DesignVoucher.verify(value, key, AppIconManager.supportedDesignIds, store.effectiveNow())
         } }
         grant = result.getOrNull()
         message = result.fold({ "正規のデザイン配布署名を確認しました" }, { it.message ?: "署名を確認できませんでした" })
@@ -41,12 +41,12 @@ internal fun DesignVoucherOffer(value: String, storeOverride: AppDesignAccessSto
     }
     WidgetGlass(index = 0) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Essential アプリデザイン配布")
+            Text("Essential アプリ背景配布")
             Text(message)
             grant?.let { item ->
                 Text(AppIconManager.optionForId(item.designId).label)
                 Text("${date(item.startsAt)} 〜 ${date(item.endsAt)}")
-                Text("受け取り後、プロフィールの設定 → アプリデザインから選べます。")
+                Text("受け取り後、プロフィールの設定 → アプリ背景から選べます。")
                 if (!finished) WidgetButton(text = if (busy) "受取中…" else "デザインを受け取る", enabled = !busy, onClick = {
                     if (!busy) {
                         busy = true

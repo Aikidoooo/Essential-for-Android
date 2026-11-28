@@ -2,7 +2,6 @@ package jp.essential.app.profile
 
 import android.content.Context
 import android.net.Uri
-import jp.essential.app.R
 import java.io.File
 import kotlin.math.floor
 import kotlin.math.round
@@ -20,7 +19,6 @@ data class AppReward(
     val level: Int,
     val title: String,
     val description: String,
-    val imageRes: Int,
 )
 
 /** 条件達成時のおしらせと、端末に保存された既読状態。 */
@@ -38,15 +36,15 @@ data class AppNotice(
 )
 
 val appRewards = listOf(
-    AppReward(16, "Anemo Essential", "アネモカラーのアプリアイコン", R.drawable.routine_reward_lv16),
-    AppReward(20, "Geo Essential", "ジオカラーのアプリアイコン", R.drawable.routine_reward_lv20),
-    AppReward(25, "Electro Essential", "エレクトロカラーのアプリアイコン", R.drawable.routine_reward_lv25),
-    AppReward(30, "Dendro Essential", "デンドロカラーのアプリアイコン", R.drawable.routine_reward_lv30),
-    AppReward(35, "Hydro Essential", "ハイドロカラーのアプリアイコン", R.drawable.routine_reward_lv35),
-    AppReward(40, "Pyro Essential", "パイロカラーのアプリアイコン", R.drawable.routine_reward_lv40),
-    AppReward(50, "Lunar Essential", "月夜と青空のアプリアイコン", R.drawable.routine_reward_lv50),
-    AppReward(55, "Cryo Essential", "クライオカラーのアプリアイコン", R.drawable.routine_reward_lv55),
-    AppReward(60, "アイコン変更権", "ローズカラーのアプリアイコンと変更権", R.drawable.routine_reward_lv60),
+    AppReward(16, "Anemo Essential", "アネモカラーの背景"),
+    AppReward(20, "Geo Essential", "ジオカラーの背景"),
+    AppReward(25, "Electro Essential", "エレクトロカラーの背景"),
+    AppReward(30, "Dendro Essential", "デンドロカラーの背景"),
+    AppReward(35, "Hydro Essential", "ハイドロカラーの背景"),
+    AppReward(40, "Pyro Essential", "パイロカラーの背景"),
+    AppReward(50, "Lunar Essential", "月夜と青空の背景"),
+    AppReward(55, "Cryo Essential", "クライオカラーの背景"),
+    AppReward(60, "Ruler of Death", "死の執政の背景"),
 )
 
 /** Block Blastの最終スコアをアプリXPへ変換する。小数点以下は四捨五入する。 */
@@ -134,6 +132,10 @@ class AppProgressStore(context: Context) {
         val previous = preferences.getInt(KEY_UPDATE_VERSION, -1)
         val reward = if (previous < 0) updatedInstallation else currentVersion > previous
         val nextVersion = maxOf(previous, currentVersion)
+        val needsVersionWrite = nextVersion != previous
+        if (!reward && !needsVersionWrite) {
+            return@synchronized false
+        }
         val editor = preferences.edit().putInt(KEY_UPDATE_VERSION, nextVersion)
         // 次回更新のキャンペーンは更新報酬と同時保存し、再起動や後続更新で延長しない。
         if (reward && currentVersion >= 30 && previous < 30 && !preferences.contains("design_update_trial_start_v30")) {
@@ -157,9 +159,10 @@ class AppProgressStore(context: Context) {
     }
 
     /** 使用済みIDとXPを同一コミットで保存し、連打や同時受取で二重加算しない。 */
-    fun redeemQrXp(value: String): Boolean = synchronized(updateRewardLock) {
+    fun redeemQrXp(value: String, now: Long = System.currentTimeMillis() / 1000): Boolean = synchronized(updateRewardLock) {
         val modulus = applicationContext.assets.open("xp-issuer-public.txt").bufferedReader().use { it.readText() }
-        val grant = jp.essential.app.feature.qr.XpVoucher.verify(value, modulus)
+        val monotonicNow = jp.essential.app.design.AppDesignAccessStore(applicationContext).effectiveNow(now)
+        val grant = jp.essential.app.feature.qr.XpVoucher.verify(value, modulus, now = monotonicNow)
         val claimed = preferences.getStringSet("xp_qr_claimed_v1", emptySet()).orEmpty().toSet()
         if (grant.id in claimed) return@synchronized false
         // 使用済みIDは期限切れ後も削除せず、端末日時を戻した再使用を防ぐ。
@@ -184,7 +187,7 @@ class AppProgressStore(context: Context) {
     fun loadNotices(): List<AppNotice> {
         val rewards = loadRewardNotices().map {
             AppNotice("reward:${it.reward.level}", "${it.reward.title}を獲得しました",
-                "LV ${it.reward.level} 達成\n${it.reward.description}", it.read, imageRes = it.reward.imageRes)
+                "LV ${it.reward.level} 達成\n${it.reward.description}", it.read)
         }
         val read = preferences.getStringSet(KEY_XP_NOTICE_READ, emptySet()).orEmpty()
         val entries = org.json.JSONArray(preferences.getString(KEY_XP_NOTICES, "[]"))
@@ -257,12 +260,6 @@ class AppProgressStore(context: Context) {
         .mapNotNull(String::toIntOrNull)
         .toSet()
 
-    fun claimReward(level: Int): Set<Int> {
-        val next = loadClaimedRewards() + level
-        preferences.edit().putStringSet(KEY_CLAIMED_REWARDS, next.map(Int::toString).toSet()).apply()
-        return next
-    }
-
     private fun migrateRoutineProgress() {
         if (preferences.getBoolean(KEY_ROUTINE_MIGRATED, false)) return
         val routinePreferences = applicationContext.getSharedPreferences("routine", Context.MODE_PRIVATE)
@@ -312,29 +309,6 @@ class ProfileStore(context: Context) {
         return preferences.getString(KEY_IMAGE_PATH, null)?.takeIf { File(it).isFile }
     }
 
-    /** 選択画像をアプリ専用領域へコピーし、元の参照元を変更せずに保持する。 */
-    fun saveImage(uri: Uri): String? {
-        val directory = File(appContext.filesDir, PROFILE_DIRECTORY).apply { mkdirs() }
-        val destination = File(directory, "profile_icon_${System.currentTimeMillis()}.img")
-        val temporary = File(directory, "${destination.name}.part")
-        val input = appContext.contentResolver.openInputStream(uri) ?: return null
-        return runCatching {
-            input.use { source ->
-                temporary.outputStream().use { output -> copyProfileMedia(source, output) }
-            }
-            if (!temporary.renameTo(destination)) {
-                temporary.copyTo(destination, overwrite = true)
-                temporary.delete()
-            }
-            loadImagePath()?.let { File(it).delete() }
-            preferences.edit().putString(KEY_IMAGE_PATH, destination.absolutePath).apply()
-            destination.absolutePath
-        }.getOrElse {
-            temporary.delete()
-            null
-        }
-    }
-
     /** 編集を確定した画像だけを保存し、成功後に以前の画像を置き換える。 */
     fun saveCroppedImage(bitmap: android.graphics.Bitmap, banner: Boolean, homeBackground: Boolean = false): String? {
         val directory = File(appContext.filesDir, PROFILE_DIRECTORY).apply { mkdirs() }
@@ -377,43 +351,9 @@ class ProfileStore(context: Context) {
 
     fun loadBannerPath(): String? = preferences.getString(KEY_BANNER_PATH, null)?.takeIf { File(it).isFile }
 
-    /** 静止画またはGIFの背景をアプリ専用領域へ保存する。 */
-    fun saveBanner(uri: Uri): String? {
-        val directory = File(appContext.filesDir, PROFILE_DIRECTORY).apply { mkdirs() }
-        val destination = File(directory, "profile_banner_${System.currentTimeMillis()}.img")
-        val temporary = File(directory, "${destination.name}.part")
-        val input = appContext.contentResolver.openInputStream(uri) ?: return null
-        return runCatching {
-            input.use { source -> temporary.outputStream().use { output -> copyProfileMedia(source, output) } }
-            if (!temporary.renameTo(destination)) {
-                temporary.copyTo(destination, overwrite = true)
-                temporary.delete()
-            }
-            loadBannerPath()?.let { File(it).delete() }
-            preferences.edit().putString(KEY_BANNER_PATH, destination.absolutePath).apply()
-            destination.absolutePath
-        }.getOrElse {
-            temporary.delete()
-            null
-        }
-    }
-
     fun clearBanner() {
         loadBannerPath()?.let { File(it).delete() }
         preferences.edit().remove(KEY_BANNER_PATH).apply()
-    }
-
-    /** 巨大な画像やGIFでストレージを使い切らないよう、両方の保存経路に上限を設ける。 */
-    private fun copyProfileMedia(input: java.io.InputStream, output: java.io.OutputStream) {
-        val buffer = ByteArray(8192)
-        var total = 0L
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            total += count
-            require(total <= 64L * 1024 * 1024) { "プロフィール画像は64MB以下を選択してください" }
-            output.write(buffer, 0, count)
-        }
     }
 
     private companion object {

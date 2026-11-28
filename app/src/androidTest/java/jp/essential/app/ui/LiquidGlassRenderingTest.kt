@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.*
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import jp.essential.app.MainActivity
+import jp.essential.app.ui.theme.EssentialTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +34,33 @@ import org.junit.Test
 /** 背景の輪郭だけが柔らかくなり、前景は鮮明なままであることを実描画で確認する。 */
 class LiquidGlassRenderingTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun glassPressReflectsAtContactAndSettlesAfterRelease() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                val interaction = remember { MutableInteractionSource() }
+                Box(Modifier.fillMaxSize().background(Color(0xFF222222)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(160.dp, 72.dp)
+                        .glassPressHighlight(interaction)
+                        .clickable(interactionSource = interaction, indication = null) {}
+                        .testTag("glass-contact-test"))
+                }
+            } }
+            val control = compose.onNodeWithTag("glass-contact-test")
+            control.performTouchInput { down(Offset(width * .22f, height * .5f)) }
+            compose.mainClock.advanceTimeBy(220)
+            val held = control.captureToImage().toPixelMap()
+            val x = (held.width * .22f).toInt()
+            val y = held.height / 2
+            val far = (held.width * .78f).toInt()
+            assertTrue("反射は押下位置で最も明るい", held[x, y].red > held[far, y].red + .10f)
+            control.performTouchInput { up() }
+            compose.mainClock.advanceTimeBy(400)
+            val released = control.captureToImage().toPixelMap()
+            assertTrue("離した後に反射が収束する", released[x, y].red < held[x, y].red - .10f)
+        }
+    }
 
     @Test fun bottomPullKeepsGlassBackdropFixed() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -136,11 +166,14 @@ class LiquidGlassRenderingTest {
                     count++
                 }
             }
-            assertTrue("伸縮中もガラス内の背景が画面に固定される: ${difference / count}", difference / count < .035f)
+            // 軽量描画では背面が鮮明なため、カード上の光沢の移動が画素差へ出やすい。
+            val tolerance = if (lightweightGlass) .05f else .035f
+            assertTrue("伸縮中もガラス内の背景が画面に固定される: ${difference / count}",
+                count > 0 && difference / count < tolerance)
         } finally { scenario.close() }
     }
 
-    @Test fun backdropIsBlurredWhileForegroundStaysSharp() {
+    @Test fun foregroundStaysSharpInCurrentGlassMode() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val scenario = ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
         try {
@@ -169,12 +202,45 @@ class LiquidGlassRenderingTest {
             val band = image.width / 16f
             val y = image.height / 3
             val values = (3..12).map { index -> pixels[((index + 0.12f) * band).toInt(), y].red }
-            assertTrue("背景の白黒の輪郭がぼかされる: $values", values.min() > 0.12f && values.max() - values.min() < 0.85f)
+            if (lightweightGlass || android.os.Build.VERSION.SDK_INT < 31) {
+                assertTrue("軽量描画は背景の白黒を保つ: $values", values.max() - values.min() > 0.55f)
+            } else {
+                assertTrue("背景の白黒の輪郭がぼかされる: $values", values.min() > 0.12f && values.max() - values.min() < 0.85f)
+            }
             val bitmap = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
             java.io.File(context.getExternalFilesDir(null), "liquid-glass-rendering.png").outputStream().use {
                 bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
             }
             bitmap.recycle()
+        } finally { scenario.close() }
+    }
+
+    @Test fun darkLiquidGlassUsesSubtleLightGrayTint() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val scenario = ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
+        try {
+            fun sampleCenter(dark: Boolean): Color {
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        EssentialTheme(darkTheme = dark) {
+                            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                                Box(Modifier.align(Alignment.Center).size(120.dp).liquidGlass(20.dp).testTag("tint-sample"))
+                            }
+                        }
+                    }
+                }
+                compose.mainClock.advanceTimeBy(700)
+                compose.waitForIdle()
+                val map = compose.onNodeWithTag("tint-sample").captureToImage().toPixelMap()
+                return map[map.width / 2, map.height / 2]
+            }
+            val lightSample = sampleCenter(false)
+            val darkSample = sampleCenter(true)
+            assertTrue("ダーク時は無彩色の薄い灰色になる: $darkSample",
+                kotlin.math.abs(darkSample.red - darkSample.green) < 0.02f &&
+                    kotlin.math.abs(darkSample.green - darkSample.blue) < 0.02f)
+            assertTrue("ダーク時はライト時の白ガラスよりわずかに落ち着いた明度になる: dark=$darkSample light=$lightSample",
+                darkSample.red in 0.10f..lightSample.red - 0.01f)
         } finally { scenario.close() }
     }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,9 +24,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import jp.essential.app.R
+import jp.essential.app.ui.CalendarGridPlate
+import jp.essential.app.ui.CalendarWeekdayHeader
+import jp.essential.app.ui.calendarDayTextColor
 import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.readableGlassCard
+import jp.essential.app.ui.theme.LocalEssentialDark
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -58,58 +65,75 @@ internal fun TaskGlassButton(label: String, modifier: Modifier = Modifier, icon:
 internal fun TaskCalendar(month: YearMonth, selected: LocalDate?, highlighted: Map<LocalDate, TaskStatus> = emptyMap(),
     onMonthChange: (YearMonth) -> Unit, onDate: (LocalDate) -> Unit) {
     Column(Modifier.fillMaxWidth().animateContentSize(TaskMotion.layout),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TaskGlassButton("前の月", icon = R.drawable.ic_mannaka_arrow_back, iconOnly = true,
                 modifier = Modifier.size(44.dp), onClick = { onMonthChange(month.minusMonths(1)) })
-            Text("${month.year}年 ${month.monthValue}月", Modifier.weight(1f).padding(horizontal = 12.dp),
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                text = "${month.year}年 ${month.monthValue}月",
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
             TaskGlassButton("次の月", icon = R.drawable.ic_mannaka_chevron_right, iconOnly = true,
                 modifier = Modifier.size(44.dp), onClick = { onMonthChange(month.plusMonths(1)) })
         }
-        Row { listOf("月", "火", "水", "木", "金", "土", "日").forEach {
-            Box(Modifier.weight(1f).height(30.dp), contentAlignment = Alignment.Center) {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } }
-        val offset = month.atDay(1).dayOfWeek.value - 1
-        repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                repeat(7) { column ->
-                    val day = week * 7 + column - offset + 1
-                    if (day !in 1..month.lengthOfMonth()) Spacer(Modifier.weight(1f).height(44.dp))
-                    else {
-                        val date = month.atDay(day)
-                        val interaction = remember { MutableInteractionSource() }
-                        val pressed by interaction.collectIsPressedAsState()
-                        val scale by animateFloatAsState(if (pressed) TaskMotion.pressedScale else 1f,
-                            TaskMotion.feedback, label = "日付の押下")
-                        val isToday = date == LocalDate.now()
-                        val status = highlighted[date]
-                        val base = when (status) {
-                            TaskStatus.Pending -> MaterialTheme.colorScheme.primary
-                            TaskStatus.Completed -> Color(0xFF39B98A)
-                            TaskStatus.Expired -> Color(0xFFE7A453)
-                            null -> Color.Transparent
-                        }
-                        val color by animateColorAsState(if (date == selected) MaterialTheme.colorScheme.primary
-                            else if (isToday && status == null) MaterialTheme.colorScheme.primary.copy(alpha = .22f)
-                            else base.copy(alpha = if (status == null) 0f else .28f),
-                            TaskMotion.calendarColor, label = "タスクのある日")
-                        Box(Modifier.weight(1f).height(44.dp).graphicsLayer { scaleX = scale; scaleY = scale }
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(color)
-                            .then(if (isToday) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)) else Modifier)
-                            .clickable(interactionSource = interaction, indication = null) { onDate(date) }
-                            .testTag("task-date-$date")
-                            .semantics { contentDescription = "$date ${if (isToday) "今日 " else ""}${status?.label ?: "予定なし"}" },
-                            contentAlignment = Alignment.Center) {
-                            Text(day.toString(), fontWeight = if (isToday || status != null) FontWeight.Bold else FontWeight.Normal,
-                                color = when {
-                                    date == selected -> MaterialTheme.colorScheme.onPrimary
-                                    isToday -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                })
+        CalendarGridPlate {
+            CalendarWeekdayHeader()
+            val offset = month.atDay(1).dayOfWeek.value - 1
+            repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    repeat(7) { column ->
+                        val day = week * 7 + column - offset + 1
+                        if (day !in 1..month.lengthOfMonth()) Spacer(Modifier.weight(1f).height(48.dp))
+                        else {
+                            val date = month.atDay(day)
+                            val interaction = remember { MutableInteractionSource() }
+                            val pressed by interaction.collectIsPressedAsState()
+                            val scale by animateFloatAsState(if (pressed) TaskMotion.pressedScale else 1f,
+                                TaskMotion.feedback, label = "日付の押下")
+                            val isToday = date == LocalDate.now()
+                            val isSelected = date == selected
+                            val status = highlighted[date]
+                            val statusColor = when (status) {
+                                TaskStatus.Pending -> MaterialTheme.colorScheme.primary
+                                TaskStatus.Completed -> Color(0xFF39B98A)
+                                TaskStatus.Expired -> Color(0xFFE7A453)
+                                null -> Color.Transparent
+                            }
+                            val cellColor by animateColorAsState(
+                                when {
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    status != null -> statusColor.copy(alpha = 0.20f)
+                                    isToday -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else -> Color.Transparent
+                                },
+                                TaskMotion.calendarColor, label = "タスクのある日",
+                            )
+                            val cellShape = RoundedCornerShape(14.dp)
+                            Box(Modifier.weight(1f).height(48.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+                                .clip(cellShape)
+                                .background(cellColor)
+                                .then(if (isToday) Modifier.border(1.8.dp, if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.primary, cellShape) else Modifier)
+                                .clickable(interactionSource = interaction, indication = null) { onDate(date) }
+                                .testTag("task-date-$date")
+                                .semantics { contentDescription = "$date ${if (isToday) "今日 " else ""}${status?.label ?: "予定なし"}" },
+                                contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                    Text(
+                                        text = day.toString(),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = if (isSelected || isToday || status != null) FontWeight.Bold else FontWeight.Medium,
+                                        color = calendarDayTextColor(date.dayOfWeek, isSelected, isToday),
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Box(
+                                        Modifier.size(6.dp).clip(CircleShape)
+                                            .background(if (status == null) Color.Transparent else if (isSelected) MaterialTheme.colorScheme.onPrimary else statusColor),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -135,7 +159,9 @@ internal fun TaskStatusFilters(statuses: Set<TaskStatus>, onChange: (Set<TaskSta
 internal fun ScheduledTaskCard(occurrence: TaskOccurrence, now: LocalDateTime, enabled: Boolean,
     onEdit: () -> Unit, onComplete: () -> Unit) {
     val status = occurrence.status(now)
-    Row(Modifier.fillMaxWidth().liquidGlass(24.dp).padding(16.dp),
+    val dark = LocalEssentialDark.current
+    val expiredColor = if (dark) Color(0xFFE7A453) else Color(0xFFA85700)
+    Row(Modifier.fillMaxWidth().readableGlassCard(24.dp).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Checkbox(checked = status == TaskStatus.Completed,
             onCheckedChange = { if (it) onComplete() }, enabled = enabled && status != TaskStatus.Completed,
@@ -150,7 +176,7 @@ internal fun ScheduledTaskCard(occurrence: TaskOccurrence, now: LocalDateTime, e
             Text("${status.label} · ${occurrence.task.xp} XP" +
                 if (occurrence.task.repeat != TaskRepeat.None) " · ${occurrence.task.repeat.label}" else "",
                 style = MaterialTheme.typography.labelMedium,
-                color = if (status == TaskStatus.Expired) Color(0xFFE7A453) else MaterialTheme.colorScheme.primary)
+                color = if (status == TaskStatus.Expired) expiredColor else MaterialTheme.colorScheme.primary)
         }
     }
 }

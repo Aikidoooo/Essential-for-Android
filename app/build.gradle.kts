@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -8,6 +10,9 @@ val updateRepository = providers.gradleProperty("UPDATE_REPOSITORY").orElse("").
 // HyperOS向けの検証・配布はarm64に限定する。
 val hyperOsPackage = providers.gradleProperty("HYPEROS_PACKAGE").orElse("false").get().toBooleanStrict()
 val supportedAbis = if (hyperOsPackage) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+val filmSherpaRelease = providers.gradleProperty("filmSherpaRelease").orNull == "true"
+val filmSherpaReleaseAcceptance = providers.gradleProperty("filmSherpaReleaseAcceptance").orNull == "true"
+require(!filmSherpaReleaseAcceptance || filmSherpaRelease) { "字幕のRelease受入には filmSherpaRelease=true が必要です。" }
 require(updateRepository.isEmpty() || updateRepository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
 
 android {
@@ -18,8 +23,8 @@ android {
         applicationId = "jp.essential.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.7.0"
+        versionCode = 31
+        versionName = "0.7.1"
         buildConfigField("boolean", "IS_XIAOMI_PACKAGE", hyperOsPackage.toString())
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
 
@@ -50,21 +55,38 @@ android {
     }
     buildTypes {
         debug {
+            val editorAcceptance = providers.gradleProperty("editorAcceptance").orNull == "true"
             // 配布署名済みアプリを消さず、Android Studioから共存実行できるようにする。
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = if (editorAcceptance) {
+                ".editoracceptance"
+            } else {
+                ".debug"
+            }
             versionNameSuffix = "-debug"
+            // 分離検証版がランチャー上で通常Debugと重複表示されないようにする。
+            resValue("string", "app_name", if (editorAcceptance) "Essential Acceptance" else "Essential Debug")
         }
         release {
-            if (System.getenv("RELEASE_STORE_FILE") != null) signingConfig = signingConfigs.getByName("distribution")
-            // 配布版だけコードを縮小し、画像や同梱リソースは削除しない。
+            if (filmSherpaReleaseAcceptance) {
+                // 端末の配布版とデータを分けたまま、同じR8処理のReleaseを検証する。
+                applicationIdSuffix = ".editorreleaseacceptance"
+                signingConfig = signingConfigs.getByName("debug")
+                proguardFiles("film-sherpa-acceptance.pro")
+                testProguardFiles("film-sherpa-acceptance-test.pro")
+            } else if (System.getenv("RELEASE_STORE_FILE") != null) {
+                signingConfig = signingConfigs.getByName("distribution")
+            }
+            // 配布版ではコードと未使用リソースの両方を縮小してAPKサイズを抑える。
             isMinifyEnabled = true
-            isShrinkResources = false
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
         }
     }
+
+    if (filmSherpaReleaseAcceptance) testBuildType = "release"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -99,7 +121,77 @@ android {
 
 }
 
+providers.gradleProperty("filmCutoutModelFile").orNull?.let { path ->
+    val model = rootProject.file(path)
+    require(model.isFile && model.length() == 4_574_861L) { "U²-Netpの検証モデルを指定してください。" }
+    val assetDirectory = layout.buildDirectory.dir("generated/filmCutoutModelAssets")
+    val modelAssets = tasks.register<Sync>("prepareFilmCutoutModelAsset") {
+        doFirst {
+            // APKへ取り込む前に、端末で検証した重みと同一であることを確認する。
+            val digest = MessageDigest.getInstance("SHA-256").digest(model.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            require(digest == "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8") {
+                "U²-Netpの検証モデルのSHA-256が一致しません。"
+            }
+        }
+        from(model) {
+            into("film-cutout-model")
+            rename { "u2netp.onnx.bin" }
+        }
+        into(assetDirectory)
+    }
+    android.sourceSets.getByName("debug").assets.srcDir(assetDirectory)
+    tasks.matching { it.name == "mergeDebugAssets" }.configureEach { dependsOn(modelAssets) }
+}
+
 dependencies {
+    val sherpaAar = layout.buildDirectory.file("sherpa-onnx-2.0.1-private-ort.aar").get().asFile
+    val jniDirectory = layout.buildDirectory.dir("film-sherpa-jni").get().asFile
+    val availableAbis = supportedAbis.filter {
+        jniDirectory.resolve("$it/libfilm_sherpa_segments.so").let { lib -> lib.isFile && lib.length() > 0 }
+    }
+    val modelDirectory = layout.buildDirectory.dir("sherpa-onnx-whisper-tiny").get().asFile
+    val modelNames = setOf("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt")
+    val modelFiles = modelDirectory.listFiles().orEmpty()
+    val modelsReady = modelFiles.map { it.name }.toSet() == modelNames &&
+        modelFiles.all { it.isFile && it.length() > 0 }
+    val validationFlag = providers.gradleProperty("filmSherpaValidation").orNull
+    // 準備済みの作業環境では通常Debugでも区間時刻付き字幕を有効にする。
+    val autoDebugSpeech = validationFlag == null &&
+        sherpaAar.isFile && sherpaAar.length() > 0 && availableAbis == supportedAbis && modelsReady
+    val filmSherpaBuildTypes = buildList {
+        if (autoDebugSpeech || validationFlag == "true") add("debug")
+        if (filmSherpaRelease) add("release")
+    }
+    if (filmSherpaBuildTypes.isNotEmpty()) {
+        require(sherpaAar.isFile && sherpaAar.length() > 0) { "先に scripts/prepare-film-sherpa-aar.ps1 を実行してください。" }
+        for (buildType in filmSherpaBuildTypes) {
+            add("${buildType}Implementation", files(sherpaAar))
+            android.sourceSets.getByName(buildType).java.srcDir("src/filmSherpaValidation/java")
+        }
+        if (autoDebugSpeech || filmSherpaRelease || providers.gradleProperty("filmSherpaSegments").orNull == "true") {
+            require(if (filmSherpaRelease) availableAbis == supportedAbis else availableAbis.isNotEmpty()) {
+                "先に scripts/build-film-sherpa-segments.ps1 を実行してください。"
+            }
+            for (buildType in filmSherpaBuildTypes) {
+                android.sourceSets.getByName(buildType).jniLibs.srcDir(jniDirectory)
+            }
+        }
+        if (autoDebugSpeech || filmSherpaRelease || providers.gradleProperty("filmSherpaModelAssets").orNull == "true") {
+            require(modelsReady) {
+                "検証用のWhisper tinyモデル3ファイルを用意してください。"
+            }
+            val modelAssets = tasks.register<Sync>("prepareFilmSherpaModelAssets") {
+                from(modelDirectory)
+                into(layout.buildDirectory.dir("generated/filmSherpaModelAssets"))
+                // ONNXの共通除外規則を維持し、字幕用モデルだけを収録する。
+                rename { name -> if (name.endsWith(".onnx")) "$name.bin" else name }
+            }
+            for (buildType in filmSherpaBuildTypes) {
+                android.sourceSets.getByName(buildType).assets.srcDir(files(modelAssets))
+            }
+        }
+    }
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.compose.ui:ui:1.7.6")
@@ -119,6 +211,7 @@ dependencies {
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
 
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")

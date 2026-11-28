@@ -1,10 +1,13 @@
 package jp.essential.app.feature.mannaka
 
+import jp.essential.app.ui.GlassOutlinedButton
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 
 import jp.essential.app.ui.liquidGlass
 
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.GlassFeatureTitle
 
@@ -64,7 +67,7 @@ internal fun MeetingResults(participants: List<MeetingParticipant>, stations: Li
     fun maximum(point: MeetingPoint) = origins.maxOfOrNull { MeetingGeometry.distance(it, point) } ?: 0.0
     val distances = participants.map { it.selected?.let { origin -> MeetingGeometry.distance(origin, selected) } ?: 0.0 }
     val longest = distances.indices.maxByOrNull { distances[it] }
-    LazyColumn(overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize().testTag("mannaka-results"),
+    LazyColumn(overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize().testTag("mannaka-results"),
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         fixedHeader { FeatureHeader("まんなか候補", onBack, backDescription = "駅入力に戻る") }
         progressiveItem(1, keyPrefix = "mannaka-candidates") {
@@ -100,7 +103,7 @@ internal fun MeetingResults(participants: List<MeetingParticipant>, stations: Li
                     Text(" km", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 24.sp, modifier = Modifier.padding(bottom = 9.dp))
                 }
                 Text("直線距離の目安です。電車の所要時間は経路で確認できます。", fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = { onSelect(selected) }, enabled = !busy,
+                GlassButton(onClick = { onSelect(selected) }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("mannaka-select-station")) {
                     Text("この駅で集まる")
                 }
@@ -129,7 +132,7 @@ internal fun MeetingResults(participants: List<MeetingParticipant>, stations: Li
                 }
             }
         progressiveItem(6, keyPrefix = "mannaka-candidates") {
-            OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth().height(50.dp), border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))) { Text("この結果を共有する", fontSize = 16.sp) }
+            GlassOutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth().height(50.dp), border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))) { Text("この結果を共有する", fontSize = 16.sp) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 TextButton(onClick = onCopy) { Text("予定をコピー") }
                 TextButton(onClick = onFavorite) { Text("お気に入りに保存") }

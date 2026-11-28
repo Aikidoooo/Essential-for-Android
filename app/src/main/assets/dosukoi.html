@@ -3820,7 +3820,9 @@ window.showAlert = showCustomAlert;
             this.isConnected = false;
 
             // Generate ID
-            this.peerId = 'user_' + Math.random().toString(36).substring(2, 10);
+            const idBytes = new Uint8Array(8);
+            window.crypto.getRandomValues(idBytes);
+            this.peerId = 'user_' + Array.from(idBytes, b => b.toString(36)).join('').substring(0, 8);
         }
 
         async initialize() {
@@ -3872,7 +3874,10 @@ window.showAlert = showCustomAlert;
                 playerIcon = profile.emoji || profile.icon || '👤';
             }
 
-            const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+            const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+            const randBytes = new Uint8Array(6);
+            window.crypto.getRandomValues(randBytes);
+            const code = Array.from(randBytes, b => alphabet[b % alphabet.length]).join('');
             this.roomId = code;
             this.isHost = true;
 

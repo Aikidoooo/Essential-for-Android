@@ -63,6 +63,13 @@ class RulerOfDeathBackgroundTest {
                 compose.mainClock.advanceTimeBy(2000)
                 val second = compose.onNodeWithTag("ruler-background").captureToImage().asAndroidBitmap()
                 assertFalse("人物の動きで描画が変化する", first.sameAs(second))
+                var eyeChangedPixels = 0
+                for (y in (first.height * .08f).toInt() until (first.height * .26f).toInt() step 2) {
+                    for (x in (first.width * .28f).toInt() until (first.width * .72f).toInt() step 2) {
+                        if (first.getPixel(x, y) != second.getPixel(x, y)) eyeChangedPixels++
+                    }
+                }
+                assertTrue("上部の眼も視線・呼吸で変化する ($eyeChangedPixels)", eyeChangedPixels > 50)
                 java.io.File(context.getExternalFilesDir(null), "ruler-${if (mode) "dark" else "light"}.png")
                     .outputStream().use { second.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                 compose.runOnIdle { enabled.value = false }

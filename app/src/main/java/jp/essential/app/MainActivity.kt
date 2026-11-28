@@ -2,6 +2,7 @@ package jp.essential.app
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Bundle
 import android.service.quicksettings.TileService
 import androidx.activity.ComponentActivity
@@ -11,17 +12,21 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import java.security.KeyStore
 import jp.essential.app.ui.EssentialRoot
 import jp.essential.app.storage.StorageMaintenance
 import jp.essential.app.update.GitHubUpdateRepository
+import jp.essential.app.feature.fastedit.sharedPhotoUriFromIntent
 
 class MainActivity : ComponentActivity() {
     private val sharedUrl = mutableStateOf<String?>(null)
+    private val sharedPhotoUri = mutableStateOf<String?>(null)
+    private val sharedPhotoRevision = mutableIntStateOf(0)
     private val requestedFeature = mutableStateOf<String?>(null)
     private val motionFps = mutableStateOf(120)
     private val homeShortcut = mutableStateOf(FEATURE_DOWNLOADER)
-    private var appIconOption: AppIconOption = AppIconManager.defaultLight
+    private var appIconOption: AppIconOption = AppIconManager.defaultBackground
 
     private val powerReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) { applyAutomaticMotionRate() }
@@ -45,6 +50,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyDarkAppearance(dark: Boolean) {
         getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("dark_theme", dark).apply()
+        AppIconManager.syncLauncherAppearance(this, dark)
         val savedOption = AppIconManager.load(this)
         appIconOption = savedOption
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -98,7 +104,9 @@ class MainActivity : ComponentActivity() {
         val initialDark = preferences.getBoolean("dark_theme", resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         // 初回Compose描画とクロスフェードの下地を、保存済みテーマに合わせる。
         appIconOption = AppIconManager.load(this)
-        AppIconManager.apply(this, appIconOption)
+        lifecycleScope.launch(Dispatchers.IO) {
+            AppIconManager.syncLauncherAppearance(applicationContext, initialDark)
+        }
         applyWindowBackground(appIconOption)
         preferences.edit().remove("motion_fps").apply()
         androidx.core.content.ContextCompat.registerReceiver(this, powerReceiver,
@@ -116,6 +124,9 @@ class MainActivity : ComponentActivity() {
             EssentialRoot(
                 sharedUrl = sharedUrl.value,
                 requestedFeature = requestedFeature.value,
+                sharedPhotoUri = sharedPhotoUri.value,
+                sharedPhotoRevision = sharedPhotoRevision.intValue,
+                onSharedPhotoConsumed = { sharedPhotoUri.value = null },
                 initialDarkTheme = initialDark,
                 onDarkThemeApplied = ::applyDarkAppearance,
                 initialAppIconId = appIconOption.id,
@@ -163,6 +174,18 @@ class MainActivity : ComponentActivity() {
                 requestedFeature.value = FEATURE_DOWNLOADER
             }
         }
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            @Suppress("DEPRECATION")
+            val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            val photoUri = sharedPhotoUriFromIntent(intent.action, intent.type, streamUri?.toString())
+            if (photoUri != null) {
+                sharedUrl.value = null
+                sharedPhotoUri.value = photoUri
+                sharedPhotoRevision.intValue++
+                requestedFeature.value = FEATURE_PHOTO_EDIT
+            }
+        }
     }
 
     private fun extractFirstHttpUrl(text: String): String? =
@@ -189,8 +212,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_FEATURE = "open_feature"
         const val FEATURE_DOWNLOADER = "downloader"
         const val FEATURE_QR_SCANNER = "scanner"
-        const val FEATURE_SCHEDULE = "schedule"
-        const val FEATURE_FILES = "files"
+        const val FEATURE_PHOTO_EDIT = "photo_edit"
 
         private const val KEY_APP_STARTED = "app_started_once"
         private val URL_PATTERN = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE)

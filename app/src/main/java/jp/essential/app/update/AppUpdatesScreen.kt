@@ -1,13 +1,18 @@
 package jp.essential.app.update
 
+import jp.essential.app.ui.GlassSwitch
 import jp.essential.app.ui.elasticListEdges
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -27,16 +32,18 @@ import jp.essential.app.ui.SettingsGradientBackground
 /** アプリ本体と内蔵ソフトの更新を一か所で確認する。 */
 @Composable
 internal fun AppUpdatesScreen(onBack: () -> Unit, bottomPadding: Dp, model: AppUpdateModel = viewModel()) {
+    BackHandler(onBack = onBack)
     val context = LocalContext.current
     DisposableEffect(model) {
         model.detailOpen = true
         model.showDialog = false
         onDispose { model.detailOpen = false }
     }
-    LaunchedEffect(model) { model.check(showPrompt = false) }
+    LaunchedEffect(model) { if (model.release == null && !model.busy) model.check(showPrompt = false) }
     val release = model.release
     val title = if (BuildConfig.IS_XIAOMI_PACKAGE) "Essential Xiaomi" else "Essential Universal"
-    GlassBackdropScope(Modifier.fillMaxSize().testTag("app-updates-screen"), background = { SettingsGradientBackground() }) {
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+    GlassBackdropScope(Modifier.fillMaxSize().testTag("app-updates-screen"), background = { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) }) {
         LazyColumn(overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(), contentPadding = PaddingValues(start = 24.dp, end = 24.dp,
             top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + 88.dp,
             bottom = bottomPadding + if (release != null) 106.dp else 32.dp),
@@ -45,7 +52,7 @@ internal fun AppUpdatesScreen(onBack: () -> Unit, bottomPadding: Dp, model: AppU
                 Column(Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 50.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     Text(title, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text(release?.version ?: BuildConfig.VERSION_NAME, style = MaterialTheme.typography.titleMedium,
+                    Text(release?.let { "${it.version}  |  ${String.format(java.util.Locale.JAPAN, "%.1f MB", it.size / 1_000_000.0)}" } ?: BuildConfig.VERSION_NAME, style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(if (release != null) "新しいアップデート" else "現在のバージョン", color = MaterialTheme.colorScheme.primary)
                 }
@@ -63,11 +70,11 @@ internal fun AppUpdatesScreen(onBack: () -> Unit, bottomPadding: Dp, model: AppU
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("起動時に更新を確認", Modifier.weight(1f))
-                    Switch(model.startupCheck, model::changeStartupCheck)
+                    GlassSwitch(model.startupCheck, model::changeStartupCheck)
                 }
                 TextButton(onClick = { model.check(showPrompt = false) }, enabled = !model.busy) { Text("アップデートを再確認") }
                 if (model.message.isNotBlank()) Text(model.message, style = MaterialTheme.typography.bodyMedium)
-                if (model.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (model.busy && !model.downloading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             item {
                 Text("使用ソフトのアップデート", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -81,22 +88,29 @@ internal fun AppUpdatesScreen(onBack: () -> Unit, bottomPadding: Dp, model: AppU
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Row(Modifier.align(Alignment.TopStart).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-            .padding(start = 20.dp, end = 20.dp, top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(MaterialTheme.colorScheme.background.copy(alpha = .97f)).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassBackButton(onClick = onBack, modifier = Modifier.testTag("updates-back").semantics { contentDescription = "設定に戻る" })
             Spacer(Modifier.width(16.dp))
             Text("アップデート", style = MaterialTheme.typography.titleMedium)
         }
         if (release != null) {
-            Button(onClick = {
-                if (model.downloaded && model.beginInstallation()) context.startActivity(Intent(context, UpdateInstallActivity::class.java))
-                else model.download()
-            }, enabled = !model.busy, modifier = Modifier.align(Alignment.BottomCenter).padding(start = 24.dp, end = 24.dp,
-                bottom = bottomPadding + WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding() + 16.dp)
-                .fillMaxWidth().height(56.dp).testTag("app-update-action")) {
-                Text(if (model.downloaded) "インストールへ進む" else "更新する", fontWeight = FontWeight.Bold)
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)))
+                .padding(start = 24.dp, end = 24.dp,
+                    bottom = bottomPadding + WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding() + 16.dp, top = 16.dp)) {
+            AppUpdateDownloadButton(
+                busy = model.busy, downloading = model.downloading, progress = model.progress,
+                downloaded = model.downloaded, failed = model.downloadFailed,
+                onClick = {
+                    if (model.downloaded && model.beginInstallation()) context.startActivity(Intent(context, UpdateInstallActivity::class.java))
+                    else model.download()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
             }
         }
+    }
     }
 }
 

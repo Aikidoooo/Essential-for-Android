@@ -1,5 +1,6 @@
 package jp.essential.app.update
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 
 import androidx.compose.animation.animateContentSize
@@ -144,7 +145,7 @@ internal fun UpdateAvailableCard(
                         modifier = Modifier.heightIn(max = 100.dp).elasticListEdges().verticalScroll(rememberScrollState(), overscrollEffect = null).semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
-                Button(
+                GlassButton(
                     onClick = onUpdate, enabled = !busy, interactionSource = interaction,
                     modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = buttonScale; scaleY = buttonScale },
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),

@@ -34,7 +34,7 @@ fun GlassBackButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
+        targetValue = if (pressed) 0.97f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
         label = "戻るボタンの押下反応",
     )
@@ -43,12 +43,13 @@ fun GlassBackButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp
             .size(size)
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .liquidGlass(CircleShape)
+            .glassPressHighlight(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button,
                 onClickLabel = "戻る", onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(19.dp, 24.dp)) {
-            val color = if (dark) Color.White.copy(alpha = 0.96f) else Color(0xFF626975)
+            val color = if (dark) Color.White.copy(alpha = 0.96f) else Color(0xFF20242B)
             val centerX = this.size.width * 0.57f
             val centerY = this.size.height * 0.5f
             val leftX = this.size.width * 0.19f

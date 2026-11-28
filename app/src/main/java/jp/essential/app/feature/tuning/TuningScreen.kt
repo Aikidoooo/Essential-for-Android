@@ -1,5 +1,6 @@
 package jp.essential.app.feature.tuning
 
+import jp.essential.app.ui.GlassInput
 import jp.essential.app.ui.elasticListEdges
 
 import android.Manifest
@@ -26,6 +27,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import jp.essential.app.feature.subscriptions.SubscriptionGlass
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import kotlinx.coroutines.*
 import kotlin.math.abs
 
@@ -107,7 +109,7 @@ fun TuningScreen(onBack: () -> Unit) {
         frequency = null
         preferences.edit().putInt("preset", index).apply()
     }
-    LazyColumn(overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(), contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 36.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(), contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 36.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         fixedHeader { FeatureHeader("チューニング", onBack) }
         item {
             TuningPanel(preset, presetIndex, targetNote, manualNote, frequency, reference ?: 440, running, reference != null,
@@ -130,7 +132,7 @@ fun TuningScreen(onBack: () -> Unit) {
         }
         item { TextButton(onClick = { settingsOpen = !settingsOpen }) { Text(if (settingsOpen) "詳細設定を閉じる" else "詳細設定・その他のプリセット") } }
         if (settingsOpen) item { SubscriptionGlass {
-            OutlinedTextField(referenceText, { value ->
+            GlassInput(referenceText, { value ->
                 referenceText = value
                 value.toIntOrNull()?.takeIf { it in 400..480 }?.let { preferences.edit().putInt("reference", it).apply() }
             }, label = { Text("基準音 A4（400〜480 Hz）") }, singleLine = true,

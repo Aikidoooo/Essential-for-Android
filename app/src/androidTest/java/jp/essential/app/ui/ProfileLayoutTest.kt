@@ -101,6 +101,7 @@ class ProfileLayoutTest {
             compose.onNodeWithText(levelLabel).assertIsDisplayed()
             compose.onNodeWithText("プロフィール編集").performClick()
             compose.onNodeWithText("表示名").assertExists()
+            capture(context, "profile-editor-verify.png")
             assertEquals("表示と画面移動で保存XPを変更しない", totalXp, AppProgressStore(context).loadXp())
         }
     }

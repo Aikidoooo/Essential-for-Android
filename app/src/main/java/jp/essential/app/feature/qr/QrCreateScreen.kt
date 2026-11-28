@@ -1,5 +1,7 @@
 package jp.essential.app.feature.qr
 
+import jp.essential.app.ui.GlassIconButton
+import jp.essential.app.ui.GlassInput
 import jp.essential.app.ui.elasticListEdges
 
 import android.content.ClipData
@@ -33,6 +35,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.feature.widgets.WidgetGlass
 import jp.essential.app.feature.widgets.WidgetButton
 import kotlinx.coroutines.Dispatchers
@@ -103,16 +106,16 @@ fun QrCreateScreen(onBack: () -> Unit) {
             finally { busy = false }
         }
     }
-    LazyColumn(overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize().imePadding(), contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 36.dp),
+    LazyColumn(overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize().imePadding(), contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 36.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         fixedHeader { FeatureHeader("QR Create", onBack) }
         item { WidgetGlass(0) {
             Text("URLをQRコードに", style = MaterialTheme.typography.headlineSmall)
-            OutlinedTextField(input, { input = it; message = null }, label = { Text("https://example.com") },
+            GlassInput(input, { input = it; message = null }, label = { Text("https://example.com") },
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
                 maxLines = 4, isError = input.isNotBlank() && !validQrUrl(input),
                 trailingIcon = {
-                    IconButton(onClick = {
+                    GlassIconButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         input = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
                             ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()

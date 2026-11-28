@@ -23,6 +23,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import jp.essential.app.AppIconManager
 import jp.essential.app.MainActivity
 import jp.essential.app.R
+import jp.essential.app.test.R as TestR
 import jp.essential.app.ui.theme.EssentialTheme
 import org.junit.Rule
 import org.junit.Test
@@ -62,7 +63,10 @@ class ThemeMotifPreviewTest {
     /** 採用した原本の各人物が空白にならず、下部の脚・裾まで描かれていることを確認する。 */
     @Test fun originalFullBodyCellsContainLowerDetails() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val bitmap = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.theme_character_original_v4)
+        val bitmap = android.graphics.BitmapFactory.decodeResource(
+            InstrumentationRegistry.getInstrumentation().context.resources,
+            TestR.drawable.theme_character_original_v4,
+        )
         try {
             val cellWidth = bitmap.width / 4
             val cellHeight = bitmap.height / 2

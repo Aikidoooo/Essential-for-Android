@@ -30,4 +30,18 @@ class RadialGestureTest {
         assertTrue(isRadialCircle(smallCircle, 720, 1080f / 20))
         assertFalse(isRadialCircle(circle().map { CirclePoint(it.x * .01f, it.y * .01f) }, 720, 1080f / 20))
     }
+
+    @Test fun suppressionGateReferenceCountsCorrectly() {
+        val gate = RadialGestureGate()
+        assertFalse(gate.isSuppressed)
+        gate.acquireSuppression()
+        assertTrue(gate.isSuppressed)
+        gate.acquireSuppression()
+        gate.releaseSuppression()
+        assertTrue(gate.isSuppressed)
+        gate.releaseSuppression()
+        assertFalse(gate.isSuppressed)
+        gate.releaseSuppression()
+        assertFalse(gate.isSuppressed)
+    }
 }

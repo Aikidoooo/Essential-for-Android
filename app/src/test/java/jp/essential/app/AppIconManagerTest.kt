@@ -1,10 +1,20 @@
 package jp.essential.app
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class AppIconManagerTest {
+    @Test
+    fun legacyDefaultsResolveToOneSolidWhiteLightBackground() {
+        val default = AppIconManager.defaultBackground
+        assertEquals(listOf(default), AppIconManager.options.filter { it.unlockLevel == 0 })
+        assertEquals(default, AppIconManager.optionForId("default_light"))
+        assertEquals(default, AppIconManager.optionForId("default_dark"))
+        assertArrayEquals(intArrayOf(-1, -1), default.backgroundColors(dark = false))
+    }
+
     @Test
     fun launcherClassNameUsesManifestNamespace() {
         assertEquals(

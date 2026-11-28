@@ -1,12 +1,15 @@
 package jp.essential.app.feature.minigame
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.elasticListEdges
 import jp.essential.app.ui.liquidGlass
 import jp.essential.app.ui.theme.LocalEssentialDark
 import androidx.compose.ui.platform.testTag
 
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.ui.FeatureHeader
+import jp.essential.app.ui.readableGlassCard
 import jp.essential.app.ui.GlassFeatureTitle
 
 import android.annotation.SuppressLint
@@ -42,18 +45,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,7 +84,10 @@ import jp.essential.app.profile.AppProgressStore
 import jp.essential.app.profile.ProfileStore
 import jp.essential.app.profile.minesweeperXp
 import jp.essential.app.ui.progressiveItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** ミニゲームの入口。ゲーム選択と各ゲーム画面を一つの戻る階層で管理する。 */
@@ -87,7 +97,7 @@ internal fun MiniGameScreen(
     onDosukoiVisibilityChange: (Boolean) -> Unit,
     motionFps: Int = 60,
 ) {
-    var selectedGame by remember { mutableStateOf(GameSelection.Menu) }
+    var selectedGame by rememberSaveable { mutableStateOf(GameSelection.Menu) }
     DisposableEffect(selectedGame) {
         onDosukoiVisibilityChange(selectedGame == GameSelection.Dosukoi)
         onDispose {
@@ -105,6 +115,7 @@ internal fun MiniGameScreen(
             onBlockBlast = { selectedGame = GameSelection.BlockBlast },
             onWordDistance = { selectedGame = GameSelection.WordDistance },
             onSnake = { selectedGame = GameSelection.Snake },
+            onPocketTetris = { selectedGame = GameSelection.PocketTetris },
         )
         GameSelection.Dosukoi -> DosukoiWebViewScreen(
             onBack = { selectedGame = GameSelection.Menu },
@@ -114,10 +125,11 @@ internal fun MiniGameScreen(
         GameSelection.BlockBlast -> BlockBlastScreen(onBack = { selectedGame = GameSelection.Menu })
         GameSelection.WordDistance -> WordDistanceScreen(onBack = { selectedGame = GameSelection.Menu })
         GameSelection.Snake -> SnakeGameScreen(onBack = { selectedGame = GameSelection.Menu })
+        GameSelection.PocketTetris -> PocketTetrisScreen(onBack = { selectedGame = GameSelection.Menu })
     }
 }
 
-private enum class GameSelection { Menu, Dosukoi, Minesweeper, BlockBlast, WordDistance, Snake }
+private enum class GameSelection { Menu, Dosukoi, Minesweeper, BlockBlast, WordDistance, Snake, PocketTetris }
 
 @Composable
 private fun MiniGameMenu(
@@ -127,14 +139,18 @@ private fun MiniGameMenu(
     onBlockBlast: () -> Unit,
     onWordDistance: () -> Unit,
     onSnake: () -> Unit,
+    onPocketTetris: () -> Unit,
 ) {
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, top = 22.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         fixedHeader {
     FeatureHeader("ミニゲーム", onBack)
+        }
+        progressiveItem(0) {
+            GameMenuCard("Pocket Tetris", "回して、狙って、投げるテトリス", "🟦", Color(0xFF21CDE0), onPocketTetris)
         }
         progressiveItem(1) {
             GameMenuCard(
@@ -202,7 +218,7 @@ private fun GameMenuCard(
         modifier = Modifier
             .fillMaxWidth()
             .height(132.dp)
-            .liquidGlass(shape)
+            .readableGlassCard(shape)
             .testTag("game-menu-card-$title")
             .combinedClickable(onClick = onClick)
             .padding(18.dp),
@@ -266,7 +282,7 @@ private fun MinesweeperSizeScreen(
 ) {
     BackHandler(onBack = onBack)
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, top = 22.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -347,7 +363,7 @@ private fun MinesweeperScreen(difficulty: MineDifficulty, onBack: () -> Unit) {
     }
 
     LazyColumn(
-        overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize(),
+        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, top = 22.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -376,7 +392,7 @@ private fun MinesweeperScreen(difficulty: MineDifficulty, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
+                    GlassButton(
                         modifier = Modifier.weight(1f),
                         onClick = { flagMode = !flagMode },
                         colors = ButtonDefaults.buttonColors(
@@ -386,7 +402,7 @@ private fun MinesweeperScreen(difficulty: MineDifficulty, onBack: () -> Unit) {
                     ) {
                         Text(if (flagMode) "旗モード ON" else "旗モード OFF")
                     }
-                    Button(
+                    GlassButton(
                         modifier = Modifier.weight(1f),
                         onClick = ::restart,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -520,18 +536,24 @@ private fun DosukoiWebViewScreen(onBack: () -> Unit, motionFps: Int) {
     val darkGlass = LocalEssentialDark.current
     val context = LocalContext.current
     val activity = context as? Activity
+    val assetScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var connectionState by remember { mutableStateOf("Firebase連携を初期化中…") }
     var pageVisible by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
+    var appliedDarkGlass by remember { mutableStateOf<Boolean?>(null) }
+    var appliedMotionFps by remember { mutableStateOf<Int?>(null) }
     GamePlayXp("dosukoi", pageVisible && playing, 90)
-    LaunchedEffect(pageVisible, webViewRef) {
+    LaunchedEffect(pageVisible, webViewRef, lifecycleOwner) {
         if (!pageVisible) return@LaunchedEffect
-        while (true) {
-            webViewRef?.evaluateJavascript("typeof gameState !== 'undefined' && ['dosukoi','number','word'].includes(gameState.phase)") {
-                playing = it == "true"
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                webViewRef?.evaluateJavascript("typeof gameState !== 'undefined' && ['dosukoi','number','word'].includes(gameState.phase)") {
+                    playing = it == "true"
+                }
+                delay(500)
             }
-            delay(500)
         }
     }
     BackHandler {
@@ -583,7 +605,6 @@ private fun DosukoiWebViewScreen(onBack: () -> Unit, motionFps: Int) {
                 val assetLoader = WebViewAssetLoader.Builder()
                     .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
                     .build()
-                val html = context.assets.open("dosukoi.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
                 var fallbackLoaded = false
                 var pageFinished = false
                 var loadBundledPage: ((WebView) -> Unit)? = null
@@ -606,9 +627,10 @@ private fun DosukoiWebViewScreen(onBack: () -> Unit, motionFps: Int) {
                     settings.builtInZoomControls = false
                     settings.displayZoomControls = false
                     settings.setSupportMultipleWindows(false)
-                    // 同梱アセットはHTTPSのWebViewAssetLoaderだけで提供し、不要なファイル経路を閉じる。
+                    // 同梱アセットはHTTPSのWebViewAssetLoaderだけで提供し、不要なファイル経路と混在コンテンツを閉じる。
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     if (Build.VERSION.SDK_INT >= 35) requestedFrameRate = motionFps.toFloat()
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                         // 外部フレームからプロフィールを書き換えられないよう、送信元と本文を検証する。
@@ -624,7 +646,7 @@ private fun DosukoiWebViewScreen(onBack: () -> Unit, motionFps: Int) {
                                 }
                             }
                         }
-                        // アプリ内HTTPSオリジンのメインフレームだけに、貼り付け要求を許可する。
+                        // アプリ内HTTPSオリジンのメインフレームだけに、ルームコード相当の短い英数字貼り付けを許可する。
                         WebViewCompat.addWebMessageListener(
                             this,
                             "essentialClipboard",
@@ -636,26 +658,34 @@ private fun DosukoiWebViewScreen(onBack: () -> Unit, motionFps: Int) {
                                 message.data == "paste-room-code"
                             ) {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val text = clipboard.primaryClip
+                                val rawText = clipboard.primaryClip
                                     ?.takeIf { it.itemCount > 0 }
                                     ?.getItemAt(0)
                                     ?.coerceToText(context)
                                     ?.toString()
                                     .orEmpty()
-                                replyProxy.postMessage(text)
+                                val roomCode = rawText.trim().filter { it.isLetterOrDigit() }.take(12)
+                                replyProxy.postMessage(roomCode)
                             }
                         }
                     }
                     loadBundledPage = { view: WebView ->
                         if (!fallbackLoaded) {
                             fallbackLoaded = true
-                            view.loadDataWithBaseURL(
-                                "https://appassets.androidplatform.net/assets/",
-                                html,
-                                "text/html",
-                                "UTF-8",
-                                null,
-                            )
+                            assetScope.launch {
+                                val html = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        context.assets.open("dosukoi.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                    }.getOrNull()
+                                } ?: return@launch
+                                view.loadDataWithBaseURL(
+                                    "https://appassets.androidplatform.net/assets/",
+                                    html,
+                                    "text/html",
+                                    "UTF-8",
+                                    null,
+                                )
+                            }
                         }
                     }
                     webViewClient = object : WebViewClient() {
@@ -763,13 +793,20 @@ private fun DosukoiWebViewScreen(onBack: () -> Unit, motionFps: Int) {
                 }
                 },
                 update = { view ->
-                    view.evaluateJavascript(homeGlassWebScript(darkGlass), null)
-                    // Android 15以降はWebView自身へ希望fpsを伝え、DOSUKOIのCSSモーションを同じ描画レートへ揃える。
-                    if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = motionFps.toFloat()
-                    view.evaluateJavascript(
-                        "(function(){document.documentElement.dataset.motionFps='${motionFps.coerceIn(30, 120)}';document.documentElement.style.setProperty('--essential-motion-fps','${motionFps.coerceIn(30, 120)}');})();",
-                        null,
-                    )
+                    if (appliedDarkGlass != darkGlass) {
+                        appliedDarkGlass = darkGlass
+                        view.evaluateJavascript(homeGlassWebScript(darkGlass), null)
+                    }
+                    val targetFps = motionFps.coerceIn(30, 120)
+                    if (appliedMotionFps != targetFps) {
+                        appliedMotionFps = targetFps
+                        // Android 15以降はWebView自身へ希望fpsを伝え、DOSUKOIのCSSモーションを同じ描画レートへ揃える。
+                        if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = targetFps.toFloat()
+                        view.evaluateJavascript(
+                            "(function(){document.documentElement.dataset.motionFps='$targetFps';document.documentElement.style.setProperty('--essential-motion-fps','$targetFps');})();",
+                            null,
+                        )
+                    }
                 },
             )
             if (!pageVisible) {

@@ -1,5 +1,6 @@
 package jp.essential.app.feature.notificationlog
 
+import jp.essential.app.ui.GlassInput
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,7 +92,7 @@ internal fun NotificationAppSettings(store: NotificationLogStore, selectedPackag
             Text("選択したアプリの新着通知だけを記録します。対象を削除しても保存済みのログは残ります。",
                 style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
-            OutlinedTextField(search, { search = it }, label = { Text("アプリを検索") }, singleLine = true,
+            GlassInput(search, { search = it }, label = { Text("アプリを検索") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
                 modifier = Modifier.fillMaxWidth().testTag("notification-app-search"))

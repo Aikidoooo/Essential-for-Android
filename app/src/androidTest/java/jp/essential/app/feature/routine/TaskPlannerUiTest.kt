@@ -57,7 +57,7 @@ class TaskPlannerUiTest {
                     EssentialTheme(darkTheme = true) {
                         Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
                         GlassBackdropScope(Modifier.fillMaxSize(), background = {
-                            AnimatedBackdrop(AppIconManager.defaultDark, motionEnabled = false)
+                            AnimatedBackdrop(AppIconManager.defaultBackground, motionEnabled = false)
                         }) { RoutineScreen {} }
                         }
                     }

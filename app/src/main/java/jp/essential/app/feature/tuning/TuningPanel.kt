@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import jp.essential.app.feature.subscriptions.SubscriptionGlass
 import jp.essential.app.ui.GlassModeSelector
+import jp.essential.app.ui.theme.LocalEssentialDark
 import kotlin.math.*
 import java.util.Locale
 
@@ -38,8 +39,9 @@ internal fun TuningPanel(preset: TuningPreset, presetIndex: Int, targetNote: Int
     onPreset: (Int) -> Unit, onNote: (Int?) -> Unit, onToggle: () -> Unit,
     clockwiseToRaise: (Int) -> Boolean? = { null }, onDirectionChange: (Int, Boolean) -> Unit = { _, _ -> }) {
     val colors = MaterialTheme.colorScheme
+    val dark = LocalEssentialDark.current
     val accent = Color(0xFF87D5F0)
-    val glow = Color(0xFF7AF0C5)
+    val glow = if (dark) Color(0xFF7AF0C5) else Color(0xFF0A7A54)
     val displayed = targetNote ?: preset.midiNotes.first()
     val cents = frequency?.let { centsFrom(it, noteFrequency(displayed, reference)) }
     val aligned = running && isStringInTune(frequency, targetNote, reference)
@@ -67,13 +69,13 @@ internal fun TuningPanel(preset: TuningPreset, presetIndex: Int, targetNote: Int
                 Row(Modifier.fillMaxWidth().graphicsLayer { translationX = needle / 50f * noteTravel },
                     verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Text(noteLabel(displayed - 1).dropLast(1), fontSize = 30.sp, color = colors.onSurface.copy(alpha = .35f))
+                    Text(noteLabel(displayed - 1).dropLast(1), fontSize = 30.sp, color = colors.onSurface.copy(alpha = .60f))
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     Text(noteLabel(displayed).dropLast(1), fontSize = 64.sp, fontWeight = FontWeight.Bold, color = noteColor)
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Text(noteLabel(displayed + 1).dropLast(1), fontSize = 30.sp, color = colors.onSurface.copy(alpha = .35f))
+                    Text(noteLabel(displayed + 1).dropLast(1), fontSize = 30.sp, color = colors.onSurface.copy(alpha = .60f))
                 }
             }
             }
@@ -94,9 +96,9 @@ internal fun TuningPanel(preset: TuningPreset, presetIndex: Int, targetNote: Int
                     val p = point(value.toFloat())
                     if (value == -50) arc.moveTo(p.x, p.y) else arc.lineTo(p.x, p.y)
                 }
-                drawPath(arc, colors.onSurface.copy(alpha = .38f), style = Stroke(2.dp.toPx()))
+                drawPath(arc, colors.onSurface.copy(alpha = .52f), style = Stroke(2.dp.toPx()))
                 val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = colors.onSurface.copy(alpha = .55f).toArgb()
+                    color = colors.onSurface.copy(alpha = .80f).toArgb()
                     textSize = with(density) { 11.sp.toPx() }
                     textAlign = android.graphics.Paint.Align.CENTER
                 }

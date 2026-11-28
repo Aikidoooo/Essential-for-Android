@@ -21,16 +21,29 @@ import androidx.compose.ui.unit.dp
 
 /** ホームと通知ログ画面で共通のベルロゴを描く。 */
 internal fun DrawScope.drawNotificationLogLogo(tint: Color, stroke: Stroke) {
-    val bell = Path().apply {
-        moveTo(size.width * 0.20f, size.height * 0.72f)
-        lineTo(size.width * 0.28f, size.height * 0.60f)
-        lineTo(size.width * 0.28f, size.height * 0.38f)
-        cubicTo(size.width * 0.28f, size.height * 0.08f, size.width * 0.72f, size.height * 0.08f, size.width * 0.72f, size.height * 0.38f)
-        lineTo(size.width * 0.72f, size.height * 0.60f)
-        lineTo(size.width * 0.80f, size.height * 0.72f)
-        close()
+    val cap = StrokeCap.Round
+    // ベル上部のドームを半円弧で描く。
+    drawArc(
+        color = tint,
+        startAngle = 180f,
+        sweepAngle = 180f,
+        useCenter = false,
+        topLeft = Offset(size.width * 0.28f, size.height * 0.14f),
+        size = androidx.compose.ui.geometry.Size(size.width * 0.44f, size.height * 0.48f),
+        style = stroke,
+    )
+    // 左右の側面から裾への広がりと底辺を線分で描く（Stroke付きPath欠落の回避）。
+    val points = listOf(
+        Offset(size.width * 0.28f, size.height * 0.38f),
+        Offset(size.width * 0.28f, size.height * 0.60f),
+        Offset(size.width * 0.20f, size.height * 0.72f),
+        Offset(size.width * 0.80f, size.height * 0.72f),
+        Offset(size.width * 0.72f, size.height * 0.60f),
+        Offset(size.width * 0.72f, size.height * 0.38f),
+    )
+    for (i in 0 until points.lastIndex) {
+        drawLine(tint, points[i], points[i + 1], strokeWidth = stroke.width, cap = cap)
     }
-    drawPath(bell, tint, style = stroke)
     drawCircle(tint, size.minDimension * 0.055f, Offset(center.x, size.height * 0.84f))
 }
 

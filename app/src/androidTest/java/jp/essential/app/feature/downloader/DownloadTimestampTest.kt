@@ -64,11 +64,36 @@ class DownloadTimestampTest {
         }
     }
 
+    @Test fun publishedVideoIsVisibleAndReadableInMovies() {
+        assumeTrue(Build.VERSION.SDK_INT >= 29)
+        val source = File(context.cacheDir, "...essential-publish-${System.nanoTime()}.mp4")
+        val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        try {
+            FfmpegRunner.execute(context, listOf("-f", "lavfi", "-i", "testsrc2=s=160x120:r=15", "-t", "1", "-c:v", "mpeg4", "-y", source.absolutePath))
+            YtDlpDownloadEngine(context).publishFile(source, "video/mp4")
+            context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns.RELATIVE_PATH), "${MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(DownloadFileName.sanitize(source.name)), null)!!.use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(cursor.getLong(1) > 0)
+                assertEquals(0, cursor.getInt(2))
+                assertEquals("Movies/Essential/", cursor.getString(3))
+                val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
+                context.contentResolver.openInputStream(uri)!!.use { assertTrue(it.read() >= 0) }
+                withMetadataRetriever { retriever ->
+                    retriever.setDataSource(context, uri)
+                    assertEquals("yes", retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
+                }
+            }
+        } finally {
+            source.delete()
+            context.contentResolver.delete(collection, "${MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(DownloadFileName.sanitize(source.name)))
+        }
+    }
+
     @Test fun publishedImageIsIndexedAtDownloadTime() {
         assumeTrue(Build.VERSION.SDK_INT >= 29)
         val name = "essential-timestamp-test-${System.nanoTime()}.jpg"
         val source = File(context.cacheDir, name)
-        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val before = System.currentTimeMillis()
         try {
             image(source, false)

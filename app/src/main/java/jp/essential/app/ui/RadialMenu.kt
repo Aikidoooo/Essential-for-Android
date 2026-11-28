@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -50,11 +51,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
-/** 持ち上げ済みのウィジェット操作だけを、一筆の終了まで除外する。 */
+/** 持ち上げ済みのウィジェット操作や、文字スキャン範囲選択中の一筆からアプリドロワー発火を抑止する。 */
 internal class RadialGestureGate {
     var widgetHeld = false
     var movedBeforeHold = false
+    var suppressCount: Int = 0
+        private set
+    val isSuppressed: Boolean get() = suppressCount > 0
     fun blockWidgetGesture() { if (!movedBeforeHold) widgetHeld = true }
+    fun acquireSuppression() { suppressCount++ }
+    fun releaseSuppression() { if (suppressCount > 0) suppressCount-- }
 }
 internal val LocalRadialGestureGate = staticCompositionLocalOf<RadialGestureGate?> { null }
 
@@ -89,7 +95,7 @@ internal fun Modifier.radialCircleGesture(gate: RadialGestureGate, enabled: Bool
             val event = awaitPointerEvent(PointerEventPass.Final)
             val change = event.changes.firstOrNull { it.id == down.id }
             if (event.changes.size != 1 || change == null) rejected = true
-            if (gate.widgetHeld) rejected = true
+            if (gate.widgetHeld || gate.isSuppressed) rejected = true
             if (change != null) {
                 endTime = change.uptimeMillis
                 // 小さな円を描いている最中に長押し時間が来ても、ウィジェットを持ち上げない。
@@ -102,8 +108,8 @@ internal fun Modifier.radialCircleGesture(gate: RadialGestureGate, enabled: Bool
             }
             if (endTime - down.uptimeMillis > 1100) rejected = true
         } while (event.changes.any { it.pressed })
-        val accepted = !rejected && !gate.widgetHeld && isRadialCircle(points, endTime - down.uptimeMillis, minimumDiameter)
-        if (jp.essential.app.BuildConfig.DEBUG) android.util.Log.d("RadialGesture", "入力=${down.type} 時間=${endTime - down.uptimeMillis} 点数=${points.size} 保持=${gate.widgetHeld} 円=$accepted")
+        val accepted = !rejected && !gate.widgetHeld && !gate.isSuppressed && isRadialCircle(points, endTime - down.uptimeMillis, minimumDiameter)
+        if (jp.essential.app.BuildConfig.DEBUG) android.util.Log.d("RadialGesture", "入力=${down.type} 時間=${endTime - down.uptimeMillis} 点数=${points.size} 保持=${gate.widgetHeld} 抑止=${gate.isSuppressed} 円=$accepted")
         if (accepted) onCircle()
     }
 }
@@ -114,7 +120,7 @@ internal fun RadialMenuHost(content: @Composable () -> Unit) {
     val gate = remember { RadialGestureGate() }
     val open = remember { { visible = true } }
     CompositionLocalProvider(LocalRadialGestureGate provides gate) {
-    GlassBackdropScope(Modifier.fillMaxSize().testTag("radial-gesture-host").radialCircleGesture(gate, !visible, open), enabled = visible,
+    GlassBackdropScope(Modifier.fillMaxSize().testTag("radial-gesture-host").radialCircleGesture(gate, !visible && !gate.isSuppressed, open), enabled = visible,
         background = { CompositionLocalProvider(LocalGlassBackdrop provides null) { content() } }) {
         AnimatedVisibility(visible, enter = fadeIn() + scaleIn(animationSpec = spring(dampingRatio = 1f, stiffness = 380f), initialScale = .92f),
             exit = fadeOut() + scaleOut(targetScale = .96f)) {
@@ -304,8 +310,9 @@ internal fun RadialMenu(onClose: () -> Unit) {
                     }
                 }
             }
-            Box(Modifier.size(52.dp).liquidGlass(CircleShape)
-                .clickable {
+            val addInteraction = remember { MutableInteractionSource() }
+            Box(Modifier.size(52.dp).liquidGlass(CircleShape).glassPressHighlight(addInteraction)
+                .clickable(interactionSource = addInteraction, indication = null) {
                     if (editing) editing = false
                     else if (shortcuts.size >= RadialShortcutStore.MAX_SHORTCUTS) editing = true
                     else { search = ""; picking = true }
@@ -326,19 +333,22 @@ internal fun RadialMenu(onClose: () -> Unit) {
                 Column(Modifier.padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("アプリを追加", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                        TextButton(onClick = { picking = false }, modifier = Modifier.liquidGlass(CircleShape)) { Text("戻る") }
+                        GlassBackButton(onClick = { picking = false })
                     }
-                    TextField(search, { search = it }, placeholder = { Text("アプリを検索") }, singleLine = true,
+                    GlassInput(search, { search = it }, placeholder = { Text("アプリを検索") }, singleLine = true,
                         shape = RoundedCornerShape(18.dp),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent),
-                        modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(18.dp)))
+                        modifier = Modifier.fillMaxWidth())
                     if (catalog == null) CircularProgressIndicator(Modifier.padding(24.dp))
                     else LazyColumn {
                         items(catalog.orEmpty().filter { app -> shortcuts.none { it.packageName == app.shortcut.packageName } && app.shortcut.label.contains(search, true) }, key = { it.shortcut.packageName }) { app ->
-                            Row(Modifier.fillMaxWidth().clickable {
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .glassPressHighlight(rowInteraction)
+                                .clickable(interactionSource = rowInteraction, indication = null) {
                                 if (shortcuts.size < RadialShortcutStore.MAX_SHORTCUTS) update(shortcuts + app.shortcut)
                                 picking = false
                             }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {

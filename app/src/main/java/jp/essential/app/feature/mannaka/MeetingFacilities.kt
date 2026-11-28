@@ -1,10 +1,12 @@
 package jp.essential.app.feature.mannaka
 
+import jp.essential.app.ui.GlassOutlinedButton
 import jp.essential.app.ui.elasticListEdges
 
 import jp.essential.app.ui.liquidGlass
 
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.GlassFeatureTitle
 
@@ -33,7 +35,7 @@ internal fun MeetingFacilities(station: MeetingPoint, categories: List<String>, 
     onRetry: () -> Unit, onMap: (MeetingPoint, String) -> Unit,
     onShare: () -> Unit, onCopy: () -> Unit, onFavorite: () -> Unit) {
     val searches = (categories + listOf(custom).filter { it.isNotBlank() }).ifEmpty { meetingCategories }
-    LazyColumn(overscrollEffect = null, modifier = Modifier.elasticListEdges().fillMaxSize().imePadding()
+    LazyColumn(overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize().imePadding()
         .testTag("mannaka-facilities"), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 40.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         fixedHeader { FeatureHeader(if (choosingActivity) "集まって何する？" else "付近の施設", onBack,
@@ -78,7 +80,7 @@ internal fun MeetingFacilities(station: MeetingPoint, categories: List<String>, 
                 }
             }
             progressiveItem(7, keyPrefix = "mannaka-facilities") {
-                OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("この結果を共有する") }
+                GlassOutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("この結果を共有する") }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     TextButton(onClick = onCopy) { Text("予定をコピー") }
                     TextButton(onClick = onFavorite) { Text("お気に入りに保存") }

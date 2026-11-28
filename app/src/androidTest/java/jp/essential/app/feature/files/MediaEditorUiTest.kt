@@ -51,14 +51,17 @@ class MediaEditorUiTest {
         source.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
         val file = ReferencedFile(Uri.fromFile(source), source.name, "image/png", ReferencedMediaType.Image, source.length())
         launch { FileReferenceScreen(initialFile = file, onBack = {}) }
-        compose.onNodeWithText("別のファイルを参照").assertIsDisplayed()
+        compose.onNodeWithTag("media-preview-summary").assertIsDisplayed()
+        compose.onNodeWithText("画像・", substring = true).assertIsDisplayed()
+        compose.onAllNodesWithText("別のファイルを参照").assertCountEquals(0)
         capture("files-glass-reference.png")
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("AI画像編集を開く"))
-        compose.onNodeWithText("AI画像編集を開く").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("file-tool-upscale"))
+        compose.onNodeWithTag("file-tool-upscale").performClick()
+        compose.onNodeWithTag("file-open-image-editor").performScrollTo().performClick()
         compose.onNodeWithTag("media-editor").assertIsDisplayed()
         val header = compose.onNodeWithTag("fixed-feature-header").fetchSemanticsNode().boundsInRoot
         assertTrue("編集ヘッダーが時計領域に重ならない", header.top > 100f)
-        compose.onNodeWithText("高画質化").assertIsDisplayed()
+        compose.onNodeWithText("AI画像高画質化").assertIsDisplayed()
         capture("files-image-editor.png")
         source.delete()
     }
@@ -88,6 +91,16 @@ class MediaEditorUiTest {
         val file = ReferencedFile(Uri.fromFile(source), source.name, "audio/wav", ReferencedMediaType.Audio, source.length(), 3000)
         launch { MediaEditorScreen(file, MediaEditorMode.Trim, onBack = {}) }
         compose.waitUntil(10000) { compose.onAllNodes(hasText("再生") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("trim-start-number-input").assertIsDisplayed()
+        compose.onNodeWithTag("trim-end-number-input").assertIsDisplayed()
+        compose.onNodeWithTag("media-position-number-input").assertIsDisplayed()
+        compose.onNodeWithTag("trim-start-number-input").performTextReplacement("0.60")
+        compose.onNodeWithTag("trim-start-number-input").performImeAction()
+        compose.onNodeWithTag("trim-end-number-input").performTextReplacement("2.40")
+        compose.onNodeWithTag("trim-end-number-input").performImeAction()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("00:00.6", substring = true).onFirst().assertIsDisplayed()
+        compose.onAllNodesWithText("00:02.4", substring = true).onFirst().assertIsDisplayed()
         compose.onNodeWithTag("waveform-timeline").performTouchInput {
             down(Offset(2f, height / 2f)); moveTo(Offset(width * .15f, height / 2f), 150); up()
         }

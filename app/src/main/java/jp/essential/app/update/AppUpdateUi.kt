@@ -1,5 +1,7 @@
 package jp.essential.app.update
 
+import jp.essential.app.ui.GlassSwitch
+import jp.essential.app.ui.GlassButton
 import android.app.Application
 import android.content.Intent
 import androidx.compose.foundation.layout.*
@@ -17,17 +19,21 @@ import jp.essential.app.ui.EssentialBubblyProgressBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal class AppUpdateModel(application: Application) : AndroidViewModel(application) {
+internal class AppUpdateModel @JvmOverloads constructor(
+    application: Application,
+    private val repository: AppUpdateRepository = GitHubUpdateRepository(application),
+) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences("app_update", 0)
-    private val repository = GitHubUpdateRepository(application)
     var startupCheck by mutableStateOf(preferences.getBoolean("startup_check", true)); private set
     var busy by mutableStateOf(false); private set
     var progress by mutableStateOf<Float?>(null); private set
     var message by mutableStateOf(""); private set
-    var release by mutableStateOf<AppRelease?>(null); private set
+    var release by mutableStateOf(PendingAppRelease.load(preferences)); private set
     var showDialog by mutableStateOf(false)
     var downloaded by mutableStateOf(false); private set
     var downloadFailed by mutableStateOf(false); private set
+    var showUpdatePage by mutableStateOf(false)
+    var downloading by mutableStateOf(false); private set
     var detailOpen = false
     var installedNotes by mutableStateOf(preferences.getString("notes_${BuildConfig.VERSION_NAME.removeSuffix("-debug")}", "").orEmpty()); private set
     var notesMessage by mutableStateOf(""); private set
@@ -48,9 +54,13 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
         message = "更新を確認しています"
         viewModelScope.launch {
             try {
-                release = repository.latest()
-                downloaded = false
-                downloadFailed = false
+                val latest = repository.latest()
+                if (latest?.version != release?.version || latest?.url != release?.url) {
+                    downloaded = false
+                    downloadFailed = false
+                }
+                release = latest
+                PendingAppRelease.save(preferences, latest)
                 message = if (release == null) "最新版を使用しています" else "新しいバージョンがあります"
                 showDialog = showPrompt && release != null && !detailOpen
                 if (release == null && detailOpen) {
@@ -69,11 +79,18 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             } finally { busy = false }
         }
     }
+    fun openUpdatePage(startDownload: Boolean = false) {
+        showDialog = false
+        showUpdatePage = true
+        if (startDownload && !downloaded) download()
+    }
+
     fun download() {
         val target = release ?: return
         if (busy) return
         busy = true
         downloadFailed = false
+        downloading = true
         progress = 0f
         message = "APKをダウンロードしています"
         viewModelScope.launch {
@@ -93,7 +110,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                 if (error is CancellationException) throw error
                 downloadFailed = true
                 message = error.message ?: "ダウンロードに失敗しました。再試行してください"
-            } finally { busy = false; progress = null }
+            } finally { busy = false; downloading = false; progress = null }
         }
     }
 
@@ -126,28 +143,18 @@ internal fun AppUpdateHost(model: AppUpdateModel = viewModel()) {
             message = model.message,
             onDismiss = { model.showDialog = false },
             onUpdate = {
+                model.openUpdatePage()
                 if (model.downloaded && model.beginInstallation()) context.startActivity(Intent(context, UpdateInstallActivity::class.java))
                 else model.download()
             },
         )
     }
-}
-
-@Composable
-internal fun AppUpdateSettingsCard(model: AppUpdateModel = viewModel()) {
-    Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("アプリのアップデート", style = MaterialTheme.typography.titleLarge)
-            Text("現在 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
-            Text(if (BuildConfig.UPDATE_REPOSITORY.isBlank()) "GitHub配信先は未設定です" else "GitHub: ${BuildConfig.UPDATE_REPOSITORY}")
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("起動時にアップデートを確認", modifier = Modifier.weight(1f))
-                Switch(checked = model.startupCheck, onCheckedChange = model::changeStartupCheck)
-            }
-            Button(enabled = !model.busy, onClick = { model.check() }, modifier = Modifier.fillMaxWidth()) { Text("アップデートを確認") }
-            if (model.busy) EssentialBubblyProgressBar(modifier = Modifier.fillMaxWidth())
-            if (model.message.isNotBlank()) Text(model.message, style = MaterialTheme.typography.bodyMedium)
-            Text("ダウンロードとインストールは確認後に開始します", style = MaterialTheme.typography.bodySmall)
+    if (model.showUpdatePage) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { model.showUpdatePage = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            AppUpdatesScreen(onBack = { model.showUpdatePage = false }, bottomPadding = 0.dp, model = model)
         }
     }
 }

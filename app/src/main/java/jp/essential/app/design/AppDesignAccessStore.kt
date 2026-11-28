@@ -41,7 +41,7 @@ internal class AppDesignAccessStore(private val context: Context, private val mo
     fun redeem(value: String, now: Long = System.currentTimeMillis() / 1000): Boolean = synchronized(lock) {
         val current = effectiveNow(now)
         val modulus = modulusOverride ?: context.assets.open("design-issuer-public.txt").bufferedReader().use { it.readText() }
-        val grant = DesignVoucher.verify(value, modulus, AppIconManager.options.map { it.id }.toSet(), current)
+        val grant = DesignVoucher.verify(value, modulus, AppIconManager.supportedDesignIds, current)
         val ids = preferences.getStringSet("received_ids", emptySet()).orEmpty().toSet()
         if (grant.id in ids) return@synchronized false
         check(ids.size < 100_000) { "利用権の保存上限に達しました" }

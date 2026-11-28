@@ -12,15 +12,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import jp.essential.app.ui.LiquidGlassStyle
 import jp.essential.app.ui.ProgressiveWidget
 import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.theme.LocalEssentialDark
 
 /** 共通のガラスと入場モーションを新しい機能でも維持する。 */
 @Composable
 internal fun WidgetGlass(index: Int, content: @Composable ColumnScope.() -> Unit) {
     ProgressiveWidget(index) {
         val shape = RoundedCornerShape(26.dp)
-        Surface(Modifier.fillMaxWidth().liquidGlass(shape), shape = shape, color = Color.Transparent) {
+        Surface(
+            Modifier.fillMaxWidth().liquidGlass(shape),
+            shape = shape,
+            color = LiquidGlassStyle.contentGlassScrim(LocalEssentialDark.current),
+        ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         }
     }

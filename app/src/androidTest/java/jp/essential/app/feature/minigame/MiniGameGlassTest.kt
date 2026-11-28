@@ -21,7 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import jp.essential.app.MainActivity
 import jp.essential.app.ui.GlassBackdropScope
 import jp.essential.app.ui.LiquidGlassStyle
-import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.readableGlassCard
 import jp.essential.app.ui.theme.EssentialTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -43,7 +43,7 @@ class MiniGameGlassTest {
                             }) {
                                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                                     Box(Modifier.weight(1f)) { key(dark) { MiniGameScreen({}, {}) } }
-                                    Box(Modifier.fillMaxWidth().height(70.dp).liquidGlass(30.dp).testTag("home-glass-reference"))
+                                    Box(Modifier.fillMaxWidth().height(70.dp).readableGlassCard(30.dp).testTag("home-glass-reference"))
                                 }
                             }
                         }
@@ -65,7 +65,9 @@ class MiniGameGlassTest {
                 screenshot(context, "mini-game-mine-${if (dark) "dark" else "light"}.png")
                 androidx.test.espresso.Espresso.pressBack()
                 androidx.test.espresso.Espresso.pressBack()
-                compose.onNodeWithText("ヘビゲーム").performScrollTo().performClick()
+                val snakeCard = hasTestTag("game-menu-card-ヘビゲーム")
+                compose.onNode(hasScrollAction()).performScrollToNode(snakeCard)
+                compose.onNode(snakeCard).performClick()
                 compose.onNodeWithText("移動スティック").assertExists()
                 screenshot(context, "mini-game-snake-${if (dark) "dark" else "light"}.png")
             }
@@ -98,11 +100,11 @@ class MiniGameGlassTest {
             }
             render(true)
             compose.onNodeWithText("どすこい", substring = false).performClick()
-            waitForStyle("dark", LiquidGlassStyle.darkTint.first().alpha.toString())
-            org.junit.Assert.assertTrue("背景の計算結果：${computed.get()}", computed.get().contains("rgba(46, 46, 46"))
+            waitForStyle("dark", LiquidGlassStyle.frostTint(true).first().alpha.toString())
+            org.junit.Assert.assertTrue("背景の計算結果：${computed.get()}", computed.get().contains("rgba(185, 185, 185"))
             screenshot(context, "mini-game-dosukoi-dark.png")
             render(false)
-            waitForStyle("light", LiquidGlassStyle.tint.first().alpha.toString())
+            waitForStyle("light", LiquidGlassStyle.frostTint(false).first().alpha.toString())
             org.junit.Assert.assertTrue("背景の計算結果：${computed.get()}", computed.get().contains("rgba(255, 255, 255"))
             screenshot(context, "mini-game-dosukoi-light.png")
         }

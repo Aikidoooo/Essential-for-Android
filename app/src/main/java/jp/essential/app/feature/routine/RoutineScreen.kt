@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -34,7 +36,9 @@ import jp.essential.app.R
 import jp.essential.app.ui.FeatureHeader
 import jp.essential.app.ui.elasticListEdges
 import jp.essential.app.ui.fixedHeader
+import jp.essential.app.ui.fixedHeaderMask
 import jp.essential.app.ui.liquidGlass
+import jp.essential.app.ui.readableGlassCard
 import jp.essential.app.ui.progressiveItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -145,28 +149,40 @@ internal fun RoutineScreen(onBack: () -> Unit) {
             .togetherWith(fadeOut(TaskMotion.fade) + slideOutHorizontally(TaskMotion.navigation) { -it / 12 })
     }) { day ->
         if (day == null) {
-            LazyColumn(modifier = Modifier.fillMaxSize().elasticListEdges().testTag("task-home"),
+            LazyColumn(modifier = Modifier.fixedHeaderMask().fillMaxSize().elasticListEdges().testTag("task-home"),
                 state = homeListState, overscrollEffect = null, contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 36.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 fixedHeader { FeatureHeader("日課", onBack) }
                 progressiveItem(0, keyPrefix = "tasks") {
-                    Column(Modifier.fillMaxWidth().liquidGlass(28.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(Modifier.fillMaxWidth().readableGlassCard(28.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("カレンダー", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             TaskGlassButton("Multi-select", modifier = Modifier.testTag("calendar-multi-select"), onClick = { filterTarget = "calendar" })
                         }
                         TaskCalendar(month, null, highlights,
                             onMonthChange = { monthValue = it.toString() }, onDate = { dayValue = it.toString() })
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("● 未完了", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                            Text("● 完了", color = Color(0xFF39B98A), style = MaterialTheme.typography.labelSmall)
-                            Text("● 期限切れ", color = Color(0xFFE7A453), style = MaterialTheme.typography.labelSmall)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                listOf(
+                                    "未完了" to MaterialTheme.colorScheme.primary,
+                                    "完了" to Color(0xFF1F9A6E),
+                                    "期限切れ" to Color(0xFFC46D00),
+                                ).forEach { (label, dotColor) ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                                        Text(label, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                            TaskGlassButton("今日", onClick = { monthValue = YearMonth.now().toString() })
                         }
-                        TaskGlassButton("今日", modifier = Modifier.align(Alignment.End), onClick = { monthValue = YearMonth.now().toString() })
                     }
                 }
                 progressiveItem(1, keyPrefix = "tasks") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().readableGlassCard(24.dp).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("タスク一覧", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -182,7 +198,7 @@ internal fun RoutineScreen(onBack: () -> Unit) {
                     }
                 }
                 if (loaded && ordered.isEmpty()) item {
-                    Box(Modifier.fillMaxWidth().liquidGlass(24.dp).padding(24.dp)) {
+                    Box(Modifier.fillMaxWidth().readableGlassCard(24.dp).padding(24.dp)) {
                         Text(if (tasks.isEmpty()) "＋から最初のタスクを追加" else "選択した状態のタスクはありません")
                     }
                 }
@@ -249,7 +265,7 @@ private fun TaskDayTable(date: LocalDate, tasks: List<ScheduledTask>, filter: Se
         }
     }
     val occurrences = data.orEmpty()
-    LazyColumn(Modifier.fillMaxSize().elasticListEdges().testTag("task-day-table"), overscrollEffect = null,
+    LazyColumn(Modifier.fixedHeaderMask().fillMaxSize().elasticListEdges().testTag("task-day-table"), overscrollEffect = null,
         contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 36.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         fixedHeader { FeatureHeader(date.format(DateTimeFormatter.ofPattern("M月d日")), onBack) }
         item {
@@ -279,7 +295,7 @@ private fun TaskDayTable(date: LocalDate, tasks: List<ScheduledTask>, filter: Se
                 Text("${hour.toString().padStart(2, '0')}:00", Modifier.width(48.dp).padding(top = 14.dp),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (entries.isEmpty()) {
-                    Box(Modifier.weight(1f).height(72.dp).liquidGlass(20.dp).clickable(enabled = enabled) { onAdd(start) }
+                    Box(Modifier.weight(1f).height(72.dp).readableGlassCard(20.dp).clickable(enabled = enabled) { onAdd(start) }
                         .testTag("task-hour-$hour"), contentAlignment = Alignment.CenterStart) {
                         Text("＋ 予定を追加", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall)

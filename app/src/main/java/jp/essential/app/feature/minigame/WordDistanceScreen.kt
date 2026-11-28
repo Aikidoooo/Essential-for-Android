@@ -1,5 +1,6 @@
 package jp.essential.app.feature.minigame
 
+import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.liquidGlass
 
 import jp.essential.app.ui.fixedHeader
@@ -44,7 +45,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -288,7 +288,14 @@ internal fun WordDistanceScreen(onBack: () -> Unit) {
                         }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                return request.url.scheme !in setOf("http", "https")
+                                val uri = request.url
+                                if (!uri.scheme.equals("https", ignoreCase = true)) return true
+                                val host = uri.host?.lowercase().orEmpty()
+                                val allowed = host == "unityroom.com" ||
+                                    host.endsWith(".unityroom.com") ||
+                                    host == "play.unityroom.com" ||
+                                    host.endsWith(".play.unityroom.com")
+                                return !allowed
                             }
 
                             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
@@ -391,7 +398,7 @@ internal fun WordDistanceScreen(onBack: () -> Unit) {
                         Spacer(Modifier.height(8.dp))
                         Text("通信状態を確認して、もう一度お試しください。", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(16.dp))
-                        Button(
+                        GlassButton(
                             onClick = ::loadGame,
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF34455E)),
                             shape = RoundedCornerShape(18.dp),

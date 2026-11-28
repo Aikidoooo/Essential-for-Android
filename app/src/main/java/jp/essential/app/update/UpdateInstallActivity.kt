@@ -1,5 +1,6 @@
 package jp.essential.app.update
 
+import jp.essential.app.ui.GlassButton
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -38,7 +39,7 @@ class UpdateInstallActivity : ComponentActivity() {
                         Spacer(Modifier.height(20.dp))
                         Text(message)
                         Spacer(Modifier.height(20.dp))
-                        Button(onClick = { begin() }, enabled = !preparing) { Text("続ける・再試行") }
+                        GlassButton(onClick = { begin() }, enabled = !preparing) { Text("続ける・再試行") }
                         TextButton(onClick = { finish() }) { Text("閉じる") }
                     }
                 }

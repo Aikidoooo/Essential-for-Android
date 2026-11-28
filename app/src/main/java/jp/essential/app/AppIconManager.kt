@@ -3,21 +3,19 @@ package jp.essential.app
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import androidx.annotation.DrawableRes
 
-/** ランチャーアイコンと、アイコンに合わせたアプリ背景を管理する。 */
+/** レベルや期間限定QRで解放する背景の設定。 */
 internal data class AppIconOption(
     val id: String,
     val label: String,
     val description: String,
-    @DrawableRes val iconRes: Int,
     val backgroundStart: Int,
     val backgroundEnd: Int,
     val unlockLevel: Int,
-    val aliasName: String,
 ) {
-    /** 各アイコンの色相を共有し、表示モードに合わせた背景の明るさを返す。 */
+    /** 各背景の色相を保ち、表示モードに合わせた背景の明るさを返す。 */
     fun backgroundColors(dark: Boolean): IntArray {
+        if (id == "default" && !dark) return intArrayOf(-1, -1)
         val base = if (dark) 0xFF0D1018.toInt() else 0xFFFFFCF7.toInt()
         val intensity = if (dark) 0.32f else 0.22f
         val fullGradient = id in setOf("mint", "sunset", "violet", "forest", "ocean", "ruby", "sky", "rose")
@@ -45,43 +43,32 @@ internal object AppIconManager {
     private const val PREFERENCES = "appearance"
     private const val SELECTED_ICON_KEY = "app_icon_style"
     private const val LAUNCHER_COMPONENT_NAMESPACE = "jp.essential.app"
+    private val retiredLauncherLevels = listOf(16, 20, 25, 30, 35, 40, 50, 55, 60)
 
     val options: List<AppIconOption> = listOf(
         AppIconOption(
-            id = "default_light",
-            label = "Essential Light",
-            description = "標準ライトアイコン",
-            iconRes = R.drawable.essential_icon,
-            backgroundStart = 0xFFB5D52A.toInt(),
-            backgroundEnd = 0xFFFF6508.toInt(),
-            unlockLevel = 0,
-            aliasName = ".LightLauncher",
-        ),
-        AppIconOption(
-            id = "default_dark",
-            label = "Essential Dark",
-            description = "標準ダークアイコン",
-            iconRes = R.drawable.essential_icon_dark,
+            id = "default",
+            label = "Essential Default",
+            description = "標準背景",
             backgroundStart = 0xFF53545C.toInt(),
             backgroundEnd = 0xFF090A0E.toInt(),
             unlockLevel = 0,
-            aliasName = ".DarkLauncher",
         ),
-        rewardOption("mint", "Anemo Essential", "LV16報酬・アネモ", R.drawable.routine_reward_lv16, 16, ".RewardLv16Launcher", 0xFFDDFCF5.toInt(), 0xFF00AF91.toInt()),
-        rewardOption("sunset", "Geo Essential", "LV20報酬・ジオ", R.drawable.routine_reward_lv20, 20, ".RewardLv20Launcher", 0xFFFFE83C.toInt(), 0xFFFF6507.toInt()),
-        rewardOption("violet", "Electro Essential", "LV25報酬・エレクトロ", R.drawable.routine_reward_lv25, 25, ".RewardLv25Launcher", 0xFFC45AFF.toInt(), 0xFF3000B9.toInt()),
-        rewardOption("forest", "Dendro Essential", "LV30報酬・デンドロ", R.drawable.routine_reward_lv30, 30, ".RewardLv30Launcher", 0xFFB2F42B.toInt(), 0xFF00732E.toInt()),
-        rewardOption("ocean", "Hydro Essential", "LV35報酬・ハイドロ", R.drawable.routine_reward_lv35, 35, ".RewardLv35Launcher", 0xFF2ABEFF.toInt(), 0xFF0814BC.toInt()),
-        rewardOption("ruby", "Pyro Essential", "LV40報酬・パイロ", R.drawable.routine_reward_lv40, 40, ".RewardLv40Launcher", 0xFFECE9F0.toInt(), 0xFFD00021.toInt()),
-        rewardOption("sky", "Lunar Essential", "LV50報酬・ルナ", R.drawable.routine_reward_lv50, 50, ".RewardLv50Launcher", 0xFF858DDD.toInt(), 0xFFDCE6FC.toInt()),
-        rewardOption("rose", "Cryo Essential", "LV55報酬・クライオ", R.drawable.routine_reward_lv55, 55, ".RewardLv55Launcher", 0xFFE3F8FF.toInt(), 0xFF009DFF.toInt()),
-        rewardOption("reference", "Ruler of Death", "LV60報酬・死の執政", R.drawable.routine_reward_lv60, 60, ".RewardLv60Launcher", 0xFFFFF0F7.toInt(), 0xFFFF28AB.toInt()),
+        rewardOption("mint", "Anemo Essential", "LV16報酬・アネモ", 16, 0xFFDDFCF5.toInt(), 0xFF00AF91.toInt()),
+        rewardOption("sunset", "Geo Essential", "LV20報酬・ジオ", 20, 0xFFFFE83C.toInt(), 0xFFFF6507.toInt()),
+        rewardOption("violet", "Electro Essential", "LV25報酬・エレクトロ", 25, 0xFFC45AFF.toInt(), 0xFF3000B9.toInt()),
+        rewardOption("forest", "Dendro Essential", "LV30報酬・デンドロ", 30, 0xFFB2F42B.toInt(), 0xFF00732E.toInt()),
+        rewardOption("ocean", "Hydro Essential", "LV35報酬・ハイドロ", 35, 0xFF2ABEFF.toInt(), 0xFF0814BC.toInt()),
+        rewardOption("ruby", "Pyro Essential", "LV40報酬・パイロ", 40, 0xFFECE9F0.toInt(), 0xFFD00021.toInt()),
+        rewardOption("sky", "Lunar Essential", "LV50報酬・ルナ", 50, 0xFF858DDD.toInt(), 0xFFDCE6FC.toInt()),
+        rewardOption("rose", "Cryo Essential", "LV55報酬・クライオ", 55, 0xFFE3F8FF.toInt(), 0xFF009DFF.toInt()),
+        rewardOption("reference", "Ruler of Death", "LV60報酬・死の執政", 60, 0xFFFFF0F7.toInt(), 0xFFFF28AB.toInt()),
     )
 
-    val defaultLight: AppIconOption = options.first()
-    val defaultDark: AppIconOption = options[1]
+    val defaultBackground: AppIconOption = options.first()
+    val supportedDesignIds = options.map { it.id }.toSet() + setOf("default_light", "default_dark")
 
-    fun optionForId(id: String?): AppIconOption = options.firstOrNull { it.id == id } ?: defaultLight
+    fun optionForId(id: String?): AppIconOption = options.firstOrNull { it.id == id } ?: defaultBackground
 
     fun permanentlyAvailable(context: Context, option: AppIconOption): Boolean = option.unlockLevel == 0 ||
         jp.essential.app.profile.calculateAppLevel(jp.essential.app.profile.AppProgressStore(context).loadXp()).level >= option.unlockLevel
@@ -96,7 +83,7 @@ internal object AppIconManager {
         if (saved != null && available(context, selected)) return selected
         val fallback = optionForId(preferences.getString("app_design_normal", null))
         if (preferences.contains("app_design_normal") && permanentlyAvailable(context, fallback)) return fallback
-        return if (preferences.getBoolean("dark_theme", false)) defaultDark else defaultLight
+        return defaultBackground
     }
 
     fun save(context: Context, option: AppIconOption) {
@@ -110,31 +97,41 @@ internal object AppIconManager {
         editor.putString(SELECTED_ICON_KEY, option.id).apply()
     }
 
-    /** 選択した別名を有効化し、同時に他のランチャー入口を無効化する。 */
     fun apply(context: Context, requested: AppIconOption) {
-        val option = if (available(context, requested)) requested else load(context)
+        save(context, if (available(context, requested)) requested else load(context))
+    }
+
+    /** 表示モードをランチャーに反映し、更新前に選ばれた報酬用ランチャーを無効化する。 */
+    fun syncLauncherAppearance(context: Context, dark: Boolean) {
         val manager = context.packageManager
-        // R8でこのクラス名が変更されても、Manifestのactivity-alias名は変わらない。
-        val components = options.map { ComponentName(context, launcherClassName(it.aliasName)) }
-        val target = ComponentName(context, launcherClassName(option.aliasName))
+        val targetAlias = if (dark) ".DarkLauncher" else ".LightLauncher"
+        val target = ComponentName(context, launcherClassName(targetAlias))
+        val aliases = listOf(".LightLauncher", ".DarkLauncher") +
+            retiredLauncherLevels.map { ".RewardLv${it}Launcher" }
+        val settings = aliases.mapNotNull { alias ->
+            val component = ComponentName(context, launcherClassName(alias))
+            val current = manager.getComponentEnabledSetting(component)
+            val enabled = current == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                (current == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && alias == ".LightLauncher")
+            val shouldEnable = component == target
+            if (enabled == shouldEnable) return@mapNotNull null
+            val state = if (shouldEnable) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            component to state
+        }
+        if (settings.isEmpty()) return
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             manager.setComponentEnabledSettings(
-                components.map { component ->
-                    PackageManager.ComponentEnabledSetting(
-                        component,
-                        if (component == target) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                        else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                        PackageManager.DONT_KILL_APP,
-                    )
+                settings.map { (component, state) ->
+                    PackageManager.ComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
                 },
             )
         } else {
-            manager.setComponentEnabledSetting(target, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
-            components.filterNot { it == target }.forEach { component ->
-                manager.setComponentEnabledSetting(component, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+            // 古いAndroidでは、新しい入口を有効化してから旧入口を無効化する。
+            settings.sortedBy { (component, _) -> component != target }.forEach { (component, state) ->
+                manager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
             }
         }
-        save(context, option)
     }
 
     /** Manifestへ登録したランチャー別名の完全修飾名を返す。 */
@@ -147,10 +144,8 @@ internal object AppIconManager {
         id: String,
         label: String,
         description: String,
-        @DrawableRes iconRes: Int,
         unlockLevel: Int,
-        aliasName: String,
         backgroundStart: Int,
         backgroundEnd: Int,
-    ) = AppIconOption(id, label, description, iconRes, backgroundStart, backgroundEnd, unlockLevel, aliasName)
+    ) = AppIconOption(id, label, description, backgroundStart, backgroundEnd, unlockLevel)
 }

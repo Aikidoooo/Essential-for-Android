@@ -37,7 +37,7 @@ import java.util.concurrent.Executors
 class AppDesignQrTest {
     @get:Rule val compose = createEmptyComposeRule()
     private val base get() = ApplicationProvider.getApplicationContext<Context>()
-    private val ids get() = AppIconManager.options.map { it.id }.toSet()
+    private val ids get() = AppIconManager.supportedDesignIds
     private fun signed(id: String = UUID.randomUUID().toString(), design: String = "mint", issued: Long,
         start: Long, end: Long, domain: String = "app-design"): String {
         val payload = "1|jp.essential.app|$domain|$id|$design|$issued|$start|$end".toByteArray(Charsets.US_ASCII)
@@ -100,7 +100,7 @@ class AppDesignQrTest {
         val now = System.currentTimeMillis() / 1000
         val store = AppDesignAccessStore(context, modulus)
         try {
-            AppIconManager.save(context, AppIconManager.defaultDark)
+            AppIconManager.save(context, AppIconManager.defaultBackground)
             val token = signed(issued = now, start = now + 1, end = now + 60)
             assertTrue(store.redeem(token, now))
             assertNull(store.activeUntil("mint", now))
@@ -113,29 +113,28 @@ class AppDesignQrTest {
             store.refresh(now + 60)
             assertNull(store.activeUntil("mint", now + 60))
             assertNull(store.activeUntil("mint", now))
-            assertEquals("default_dark", AppIconManager.load(context).id)
+            assertEquals("default", AppIconManager.load(context).id)
             assertTrue(runCatching { store.redeem(token, now) }.isFailure)
             assertEquals(0, AppProgressStore(context).loadXp())
         } finally { context.clean() }
     }
     private class IsolatedView(base: Context) : ContextWrapper(base) { override fun getApplicationContext(): Context = this }
 
-    @Test fun expiryReconcilesActualLauncherThenRestoresOriginal() {
+    @Test fun expiryRestoresBackgroundWithoutChangingLauncher() {
         val context = Isolated(base)
-        val original = AppIconManager.load(base)
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(base.packageName)
+        val originalLauncher = base.packageManager.resolveActivity(launcherIntent, 0)?.activityInfo?.name
         val now = System.currentTimeMillis() / 1000
         try {
             val store = AppDesignAccessStore(context, modulus)
-            AppIconManager.save(context, AppIconManager.defaultDark)
+            AppIconManager.save(context, AppIconManager.defaultBackground)
             store.redeem(signed(issued = now, start = now, end = now + 60), now)
             AppIconManager.apply(context, AppIconManager.optionForId("mint"))
             store.refresh(now + 60)
             AppDesignExpiry.reconcile(context)
-            assertEquals("default_dark", AppIconManager.load(context).id)
-            val component = android.content.ComponentName(base, AppIconManager.launcherClassName(AppIconManager.defaultDark.aliasName))
-            assertEquals(android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED, base.packageManager.getComponentEnabledSetting(component))
+            assertEquals("default", AppIconManager.load(context).id)
+            assertEquals(originalLauncher, base.packageManager.resolveActivity(launcherIntent, 0)?.activityInfo?.name)
         } finally {
-            AppIconManager.apply(base, original)
             AppDesignExpiry.reconcile(base)
             context.clean()
         }
@@ -149,7 +148,7 @@ class AppDesignQrTest {
         try {
             scenario.onActivity { activity ->
                 val isolated = Isolated(activity).also { context = it }
-                AppIconManager.save(isolated, AppIconManager.defaultDark)
+                AppIconManager.save(isolated, AppIconManager.defaultBackground)
                 val store = AppDesignAccessStore(isolated, modulus)
                 activity.setContent {
                     CompositionLocalProvider(LocalContext provides isolated) {
@@ -157,7 +156,7 @@ class AppDesignQrTest {
                             Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onSurface) {
                                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                                     DesignVoucherOffer(token, store, modulus)
-                                    var selected by remember { mutableStateOf(AppIconManager.defaultDark) }
+                                    var selected by remember { mutableStateOf(AppIconManager.defaultBackground) }
                                     AppDesignSettingsCard(selected, 0) { selected = it; AppIconManager.save(isolated, it) }
                                 }
                             }
@@ -168,14 +167,14 @@ class AppDesignQrTest {
             compose.waitUntil(10000) { compose.onAllNodesWithText("デザインを受け取る").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("デザインを受け取る").performClick()
             compose.waitUntil(10000) { compose.onAllNodesWithText("期間限定デザインを受け取りました").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("アプリデザイン", substring = false).performClick()
-            compose.onNodeWithTag("app-icon-mint").assertIsEnabled().performClick()
-            compose.onNodeWithTag("app-icon-sunset").assertIsNotEnabled()
+            compose.onNodeWithText("アプリ背景", substring = false).performClick()
+            compose.onNodeWithTag("app-background-mint").assertIsEnabled().performClick()
+            compose.onNodeWithTag("app-background-sunset").assertIsNotEnabled()
             assertEquals("mint", AppIconManager.load(context!!).id)
             screenshot("app-design-qr-settings.png")
             AppDesignAccessStore(context!!, modulus).refresh(now + 120)
-            compose.waitUntil(5000) { runCatching { compose.onNodeWithTag("app-icon-mint").assertIsNotEnabled() }.isSuccess }
-            assertEquals("default_dark", AppIconManager.load(context!!).id)
+            compose.waitUntil(5000) { runCatching { compose.onNodeWithTag("app-background-mint").assertIsNotEnabled() }.isSuccess }
+            assertEquals("default", AppIconManager.load(context!!).id)
         } finally { scenario.close(); context?.clean() }
     }
 

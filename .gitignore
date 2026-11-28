@@ -37,3 +37,6 @@ keystore.properties
 
 # デザイン配布の秘密鍵と発行済みQRは公開しない。
 /Essential-デザイン発行者/
+# 一時作業ディレクトリとローカルAndroid SDK/エミュレータ状態は除外する。
+/.tmp/
+/.android/

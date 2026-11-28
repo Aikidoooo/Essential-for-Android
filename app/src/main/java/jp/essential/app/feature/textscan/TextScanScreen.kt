@@ -1,5 +1,6 @@
 package jp.essential.app.feature.textscan
 
+import jp.essential.app.ui.GlassIconButton
 import jp.essential.app.ui.elasticListEdges
 
 import androidx.compose.ui.platform.testTag
@@ -382,7 +383,7 @@ fun TextScanScreen(modePosition: Float = 1f, transitionFrame: android.graphics.B
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         GlassBackButton(onClick = { result = null })
-                        GlassFeatureTitle("読み取り結果", Modifier.weight(1f))
+                        GlassFeatureTitle("読み取り結果", Modifier.weight(1f, fill = false))
                     }
                     if (qrUrls.isNotEmpty()) {
                         Surface(shape = RoundedCornerShape(20.dp), color = Color.White.copy(alpha = 0.1f)) {
@@ -410,7 +411,7 @@ fun TextScanScreen(modePosition: Float = 1f, transitionFrame: android.graphics.B
                                 modifier = Modifier.widthIn(min = 260.dp),
                             )
                             }
-                            IconButton(
+                            GlassIconButton(
                                 onClick = {
                                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                                         .setPrimaryClip(ClipData.newPlainText("コードブロック", textAsCodeBlock(result.orEmpty())))

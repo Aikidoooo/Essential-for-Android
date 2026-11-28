@@ -1,6 +1,5 @@
 package jp.essential.app.ui
 
-import android.animation.ValueAnimator
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -13,7 +12,6 @@ import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -62,20 +60,13 @@ internal fun SiriEdgeGlow(
     val density = LocalDensity.current.density
     val alpha = remember { Animatable(0f) }
     val time = remember { mutableFloatStateOf(0f) }
-    var reduced by remember { mutableStateOf(!ValueAnimator.areAnimatorsEnabled()) }
-    DisposableEffect(view) {
-        val resolver = view.context.contentResolver
-        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { reduced = !ValueAnimator.areAnimatorsEnabled() }
-        }
-        resolver.registerContentObserver(android.provider.Settings.Global.getUriFor(android.provider.Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
-        onDispose { resolver.unregisterContentObserver(observer) }
+    val motionScale = LocalSystemMotionScale.current
+    LaunchedEffect(active, motionScale, style.enterMillis, style.exitMillis) {
+        val duration = if (active) style.enterMillis else style.exitMillis
+        alpha.animateTo(if (active) 1f else 0f, tween(scaledMotionDurationMillis(duration, motionScale)))
     }
-    LaunchedEffect(active, reduced, style.enterMillis, style.exitMillis) {
-        alpha.animateTo(if (active) 1f else 0f, tween(if (reduced) 0 else if (active) style.enterMillis else style.exitMillis))
-    }
-    LaunchedEffect(active, reduced, lifecycle) {
-        if (reduced) return@LaunchedEffect
+    LaunchedEffect(active, motionScale, lifecycle) {
+        if (motionScale <= 0f) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var previous = 0L
             while (active || alpha.value > 0f) {
@@ -255,7 +246,7 @@ internal fun EdgeGlowPreview() {
     Box(Modifier.fillMaxSize().background(Color(0xFF0C1022))) {
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Essential Universal", color = Color.White)
-            Button(onClick = { active = !active }, modifier = Modifier.testTag("edge-glow-toggle")) {
+            GlassButton(onClick = { active = !active }, modifier = Modifier.testTag("edge-glow-toggle")) {
                 Text(if (active) "光を停止" else "光を起動")
             }
         }

@@ -18,13 +18,24 @@ class InstagramRequestPolicyTest {
         assertFalse(InstagramRequestPolicy.isInstagramUrl("https://example.com/reel/ABC123/"))
     }
 
-    @Test fun 公開制限エラーは更新再試行しない() {
+    @Test fun 旧版の汎用エラーは更新再試行する() {
         val message = "Requested content is not available, rate-limit reached or login required"
-        assertFalse(InstagramRequestPolicy.isRecoverableExtractorFailure(message))
+        assertTrue(InstagramRequestPolicy.isRecoverableExtractorFailure(message))
         assertEquals(
-            "Instagramの動画を取得できませんでした。公開状態・ログイン要求・アクセス制限を確認してください。ログイン必須や非公開の投稿には対応していません",
+            "Instagramの動画を取得できませんでした。ブラウザーでログインせずに投稿が開けるか確認してください",
             InstagramRequestPolicy.userFacingFailure(message),
         )
+    }
+
+    @Test fun 明示的なアクセス制限は更新再試行しない() {
+        for (message in listOf(
+            "Login required",
+            "The webpage request was redirected to the login page",
+            "Unable to download webpage: HTTP Error 429",
+            "Requested content is not available, rate-limit reached or login required\nHTTP Error 403",
+        )) {
+            assertFalse(message, InstagramRequestPolicy.isRecoverableExtractorFailure(message))
+        }
     }
 
     @Test fun extractor仕様変更らしいエラーは更新再試行する() {
@@ -34,5 +45,11 @@ class InstagramRequestPolicyTest {
             "Instagramの動画情報を取得できませんでした。yt-dlpを更新してから、もう一度試してください",
             InstagramRequestPolicy.userFacingFailure("Unable to extract video data"),
         )
+    }
+
+    @Test fun 動画情報が空の場合はInstagram公式の保存方法を案内する() {
+        val message = InstagramRequestPolicy.userFacingFailure("Instagram sent an empty media response")
+        assertTrue(message.orEmpty().contains("ブラウザーで再生できる投稿でも"))
+        assertTrue(message.orEmpty().contains("共有メニューに「ダウンロード」があれば"))
     }
 }

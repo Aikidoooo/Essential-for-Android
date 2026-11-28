@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="app_progress.xml" />
+        <exclude domain="sharedpref" path="app_design_access.xml" />
+        <exclude domain="sharedpref" path="subscriptions.xml" />
+        <exclude domain="sharedpref" path="profile.xml" />
+        <exclude domain="sharedpref" path="app_update.xml" />
+        <exclude domain="sharedpref" path="downloader_runtime.xml" />
+        <exclude domain="sharedpref" path="storage_maintenance.xml" />
+        <exclude domain="database" path="notification-log.db" />
+        <exclude domain="database" path="notification-log.db-wal" />
+        <exclude domain="database" path="notification-log.db-shm" />
+        <exclude domain="file" path="fast-edit-projects" />
+        <exclude domain="file" path="profile" />
+        <exclude domain="file" path="film-fonts" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="app_progress.xml" />
+        <exclude domain="sharedpref" path="app_design_access.xml" />
+        <exclude domain="sharedpref" path="subscriptions.xml" />
+        <exclude domain="sharedpref" path="profile.xml" />
+        <exclude domain="sharedpref" path="app_update.xml" />
+        <exclude domain="sharedpref" path="downloader_runtime.xml" />
+        <exclude domain="sharedpref" path="storage_maintenance.xml" />
+        <exclude domain="database" path="notification-log.db" />
+        <exclude domain="database" path="notification-log.db-wal" />
+        <exclude domain="database" path="notification-log.db-shm" />
+        <exclude domain="file" path="fast-edit-projects" />
+        <exclude domain="file" path="profile" />
+        <exclude domain="file" path="film-fonts" />
+    </device-transfer>
+</data-extraction-rules>

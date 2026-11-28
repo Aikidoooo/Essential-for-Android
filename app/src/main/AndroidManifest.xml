@@ -9,6 +9,8 @@
     </queries>
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -25,6 +27,9 @@
 
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@drawable/essential_icon"
         android:label="@string/app_name"
         android:requestLegacyExternalStorage="true"
@@ -64,6 +69,13 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
             <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
 
                 <category android:name="android.intent.category.DEFAULT" />
@@ -92,72 +104,72 @@
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv16Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv16"
-            android:roundIcon="@drawable/routine_reward_lv16" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv20Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv20"
-            android:roundIcon="@drawable/routine_reward_lv20" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv25Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv25"
-            android:roundIcon="@drawable/routine_reward_lv25" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv30Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv30"
-            android:roundIcon="@drawable/routine_reward_lv30" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv35Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv35"
-            android:roundIcon="@drawable/routine_reward_lv35" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv40Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv40"
-            android:roundIcon="@drawable/routine_reward_lv40" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv50Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv50"
-            android:roundIcon="@drawable/routine_reward_lv50" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv55Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv55"
-            android:roundIcon="@drawable/routine_reward_lv55" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".RewardLv60Launcher" android:targetActivity=".LauncherActivity"
-            android:enabled="false" android:exported="true" android:icon="@drawable/routine_reward_lv60"
-            android:roundIcon="@drawable/routine_reward_lv60" android:label="@string/app_name">
+            android:enabled="false" android:exported="true" android:icon="@drawable/essential_icon"
+            android:roundIcon="@drawable/essential_icon" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

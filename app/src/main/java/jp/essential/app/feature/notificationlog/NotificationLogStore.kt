@@ -26,6 +26,11 @@ internal class NotificationLogStore(context: Context, databaseName: String = "no
     val revision = updates.asStateFlow()
     private var nextPruneAt = 0L
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, package_name TEXT NOT NULL, app_name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, received_at INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX logs_expiry ON logs(kept, received_at)")
@@ -95,8 +100,10 @@ internal class NotificationLogStore(context: Context, databaseName: String = "no
 
     @Synchronized
     fun list(keptOnly: Boolean, limit: Int, now: Long = System.currentTimeMillis()): List<NotificationLogEntry> {
-        prune(now)
-        return readableDatabase.query("logs", null, if (keptOnly) "kept=1" else null, null,
+        pruneIfDue(writableDatabase, now)
+        val selection = if (keptOnly) "kept=1" else "(kept=1 OR received_at>?)"
+        val args = if (keptOnly) null else arrayOf((now - LOG_RETENTION_MILLIS).toString())
+        return readableDatabase.query("logs", null, selection, args,
             null, null, "received_at DESC, id DESC", (limit.coerceAtLeast(1) + 1).toString()).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
