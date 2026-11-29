@@ -11379,3 +11379,18 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - **フルビルド (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin :app:assembleRelease --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 13s`・124 tasks、`lintDebug` エラー 0 件、`lintVitalRelease` 通過、R8 縮小済み Release APK 生成確認：`arm64-v8a = 82.85 MB`, `armeabi-v7a = 93.63 MB`, `x86 = 104.58 MB`, `x86_64 = 86.51 MB`）。
   - **全 JVM 単体テスト (`JUnitCore`)**: **495 tests OK / 0 failures**（`2.505s`）。
   - **端末 Debug APK (`jp.essential.app.debug` / `0.7.2-debug`) SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `emulator-5554` 上 `base.apk` の SHA-256 が `5F7E90BEE3990DFDE2520CCE5EA2FBEFB976EDB0814FBCFB406E8FD6DD72F83A` で一致。
+## 2026-11-29 JST (追補11) — GitHub Release v0.7.2 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `10b371e` (`main`)
+  - タグ: `v0.7.2`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `46241834652`): **success**（`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース作成すべて完了）
+  - 公開 Release: `Essential v0.7.2`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.7.2`、`isDraft = false`, `isPrerelease = false`）
+  - 添付アセット:
+    - `Essential-0.7.2-FIRST-INSTALL-ANDROID.apk` (`86,891,288 bytes`)
+    - `Essential-0.7.2-FIRST-INSTALL-XIAOMI.apk` (`86,891,256 bytes`)
+    - `Essential-0.7.2-UPDATE-ANDROID-arm64-v8a.apk` (`86,891,288 bytes`)
+    - `Essential-0.7.2-UPDATE-ANDROID-armeabi-v7a.apk` (`98,192,124 bytes`)
+    - `Essential-0.7.2-UPDATE-ANDROID-x86.apk` (`109,674,192 bytes`)
+    - `Essential-0.7.2-UPDATE-ANDROID-x86_64.apk` (`90,730,044 bytes`)
+    - `Essential-0.7.2-UPDATE-XIAOMI-arm64-v8a.apk` (`86,891,256 bytes`)
+    - `SHA256SUMS.txt` / `SIZE_REPORT.json`
