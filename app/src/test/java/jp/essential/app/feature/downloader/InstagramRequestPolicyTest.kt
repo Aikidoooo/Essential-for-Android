@@ -52,4 +52,12 @@ class InstagramRequestPolicyTest {
         assertTrue(message.orEmpty().contains("ブラウザーで再生できる投稿でも"))
         assertTrue(message.orEmpty().contains("共有メニューに「ダウンロード」があれば"))
     }
+
+    @Test fun 非InstagramURLでは403エラーをInstagramメッセージへ変換しない() {
+        val result = InstagramRequestPolicy.userFacingFailure(
+            url = "https://youtu.be/dJIYm9ad49Q?si=vo9MGHrSIfyBTc5q",
+            rawMessage = "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+        )
+        org.junit.Assert.assertNull(result)
+    }
 }

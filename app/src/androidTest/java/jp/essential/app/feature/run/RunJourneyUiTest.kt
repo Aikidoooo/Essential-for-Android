@@ -50,6 +50,7 @@ class RunJourneyUiTest {
             }
         }
         compose.onNodeWithText("2214").assertIsDisplayed()
+        compose.onNodeWithText("28%").assertIsDisplayed()
         compose.onNodeWithText("19").assertIsDisplayed()
         compose.onNodeWithText("62.0%").assertIsDisplayed()
         compose.onNodeWithText("神奈川県 →").assertDoesNotExist()
@@ -122,5 +123,25 @@ class RunJourneyUiTest {
             restored.saveJourney(selected)
             assertEquals(selected, RunStore(isolated).journey(prefectures))
         } finally { context.deleteSharedPreferences(name) }
+    }
+
+    @Test fun twoThousandStepsShowsQuarterOf8000Goal() {
+        val sample = RunRecord("2026-11-29", activeMillis = 20 * 60_000L)
+            .addSteps(2000L, strideCm = 70.0, weightKg = 60.0)
+        compose.setContent {
+            EssentialTheme(darkTheme = false) {
+                Surface {
+                    Box(Modifier.fillMaxWidth().padding(16.dp)) {
+                        RunDashboard(sample)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("2000").assertIsDisplayed()
+        compose.onNodeWithText("25%").assertIsDisplayed()
+        compose.onNodeWithText("20").assertIsDisplayed()
+        compose.onNodeWithText("42").assertIsDisplayed()
+        compose.onNodeWithText("1400").assertIsDisplayed()
+        compose.onNodeWithContentDescription("2000 steps、目標8000歩").assertIsDisplayed()
     }
 }

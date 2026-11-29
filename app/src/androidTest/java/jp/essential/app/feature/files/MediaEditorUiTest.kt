@@ -54,6 +54,7 @@ class MediaEditorUiTest {
         compose.onNodeWithTag("media-preview-summary").assertIsDisplayed()
         compose.onNodeWithText("画像・", substring = true).assertIsDisplayed()
         compose.onAllNodesWithText("別のファイルを参照").assertCountEquals(0)
+        compose.onNodeWithTag("file-change-button").assertIsDisplayed().assertIsEnabled()
         capture("files-glass-reference.png")
         compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("file-tool-upscale"))
         compose.onNodeWithTag("file-tool-upscale").performClick()

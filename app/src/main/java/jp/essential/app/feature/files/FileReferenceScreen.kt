@@ -283,7 +283,12 @@ private fun FileReferenceContent(initialFile: ReferencedFile?, onBack: () -> Uni
                 .padding(horizontal = 20.dp, vertical = 6.dp)
                 .testTag("fixed-feature-header"),
         ) {
-            FileTopBar(onBack)
+            FileTopBar(
+                onBack = onBack,
+                canChangeFile = referencedFile != null,
+                changeEnabled = processingLabel == null,
+                onChangeFile = { picker.launch(arrayOf("image/*", "video/*", "audio/*")) },
+            )
         }
         Box(
             modifier = Modifier
@@ -1097,8 +1102,71 @@ private fun <T> OptionButtons(
 }
 
 @Composable
-private fun FileTopBar(onBack: () -> Unit) {
-    FeatureHeader("ファイル参照", onBack)
+private fun FileTopBar(
+    onBack: () -> Unit,
+    canChangeFile: Boolean = false,
+    changeEnabled: Boolean = true,
+    onChangeFile: () -> Unit = {},
+) {
+    FeatureHeader(
+        title = "ファイル参照",
+        onBack = onBack,
+        actions = {
+            if (canChangeFile) {
+                CompactFileChangeButton(
+                    enabled = changeEnabled,
+                    onClick = onChangeFile,
+                )
+            }
+        },
+    )
+}
+
+/** 参照済みファイルをワンタップで差し替えるヘッダー内のコンパクトなガラスボタン。 */
+@Composable
+private fun CompactFileChangeButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    val contentColor = if (jp.essential.app.ui.theme.LocalEssentialDark.current) {
+        Color.White
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Row(
+        modifier = Modifier
+            .height(40.dp)
+            .clip(shape)
+            .liquidGlass(shape)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp)
+            .testTag("file-change-button")
+            .semantics { contentDescription = "参照ファイルを変更" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Canvas(Modifier.size(14.dp)) {
+            val u = size.minDimension / 24f
+            val strokeWidth = 2.1f * u
+            // 差し替えを表す上下逆向きのコンパクト矢印を線分で描画する。
+            drawLine(contentColor, androidx.compose.ui.geometry.Offset(5f * u, 8f * u), androidx.compose.ui.geometry.Offset(19f * u, 8f * u), strokeWidth, StrokeCap.Round)
+            drawLine(contentColor, androidx.compose.ui.geometry.Offset(15f * u, 4f * u), androidx.compose.ui.geometry.Offset(19f * u, 8f * u), strokeWidth, StrokeCap.Round)
+            drawLine(contentColor, androidx.compose.ui.geometry.Offset(15f * u, 12f * u), androidx.compose.ui.geometry.Offset(19f * u, 8f * u), strokeWidth, StrokeCap.Round)
+            drawLine(contentColor, androidx.compose.ui.geometry.Offset(19f * u, 16f * u), androidx.compose.ui.geometry.Offset(5f * u, 16f * u), strokeWidth, StrokeCap.Round)
+            drawLine(contentColor, androidx.compose.ui.geometry.Offset(9f * u, 12f * u), androidx.compose.ui.geometry.Offset(5f * u, 16f * u), strokeWidth, StrokeCap.Round)
+            drawLine(contentColor, androidx.compose.ui.geometry.Offset(9f * u, 20f * u), androidx.compose.ui.geometry.Offset(5f * u, 16f * u), strokeWidth, StrokeCap.Round)
+        }
+        Text(
+            text = "変更",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 private fun formatTime(millis: Long): String = mediaTime(millis.coerceAtLeast(0L))

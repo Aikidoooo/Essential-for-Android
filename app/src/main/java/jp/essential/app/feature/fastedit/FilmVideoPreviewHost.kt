@@ -128,22 +128,45 @@ internal class FilmVideoPreviewHost(private val scope:CoroutineScope) {
     }
 
     fun holdPrimaryFrameFor(clipId: String) {
-        val clipView = clipTextures[clipId]?.takeIf { clipHasFrame[clipId] == true }
-        val targetPrimaryView = primaryTexture?.takeIf { primaryHasFrame && primaryClipId == clipId }
+        holdTransitionFrameFor(targetClipId = clipId, outgoingClipId = null, fallbackThumbnail = null)
+    }
+
+    /**
+     * クリップ切替や再配置の前に、対象クリップ自身の有効フレーム、対象サムネイル、
+     * または直前まで表示していた有効フレームのいずれかを保持し、暗転を防ぐ。
+     */
+    fun holdTransitionFrameFor(
+        targetClipId: String,
+        outgoingClipId: String? = null,
+        fallbackThumbnail: Bitmap? = null,
+    ) {
+        val outgoingView = outgoingClipId?.let { clipTextures[it]?.takeIf { _ -> clipHasFrame[it] == true } }
+            ?: primaryTexture?.takeIf { primaryHasFrame }
+        val outgoingCaptured = outgoingView?.let(::captureTextureFrame)?.also { captured ->
+            val ownerId = outgoingClipId ?: primaryClipId
+            if (ownerId != null) lastValidClipFrames[ownerId] = captured
+            lastValidPrimaryFrame = captured
+        }
+        val clipView = clipTextures[targetClipId]?.takeIf { clipHasFrame[targetClipId] == true }
+        val targetPrimaryView = primaryTexture?.takeIf { primaryHasFrame && primaryClipId == targetClipId }
         val fresh = (clipView ?: targetPrimaryView)?.let(::captureTextureFrame)
         if (fresh != null) {
-            lastValidClipFrames[clipId] = fresh
-            if (primaryClipId == clipId || targetPrimaryView != null) {
+            lastValidClipFrames[targetClipId] = fresh
+            if (primaryClipId == targetClipId || targetPrimaryView != null) {
                 lastValidPrimaryFrame = fresh
             }
         }
-        val previousTargetSame = holdTarget == clipId
-        holdTarget = clipId
-        // 別クリップの過去フレームを誤表示せず、該当クリップの有効フレームまたは最終保持のみを維持する。
+        val previousTargetSame = holdTarget == targetClipId
+        holdTarget = targetClipId
+        val validFallback = fallbackThumbnail?.takeUnless { it.isRecycled }
+        // 対象クリップの実フレームを最優先し、未描画の初見クリップ切替ではサムネまたは直前表示フレームで繋ぐ。
         heldFrame = fresh
             ?: (if (previousTargetSame) heldFrame else null)
-            ?: lastValidClipFrames[clipId]
-            ?: (if (primaryClipId == clipId || primaryClipId == null) lastValidPrimaryFrame else null)
+            ?: lastValidClipFrames[targetClipId]
+            ?: validFallback
+            ?: outgoingCaptured
+            ?: (if (outgoingClipId != null) lastValidClipFrames[outgoingClipId] else null)
+            ?: lastValidPrimaryFrame
     }
 
     fun heldFrameFor(clipId: String?): Bitmap? =

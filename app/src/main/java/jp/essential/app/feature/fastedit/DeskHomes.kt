@@ -275,13 +275,13 @@ internal fun DeskHomeScreen(
             DeskStaggeredItem(0) {
                 val importTitle = when {
                     hasFile -> "別のファイルを参照"
-                    launchMode == FastEditLaunchMode.Photoshop -> "画像を開く"
+                    launchMode == FastEditLaunchMode.Photoshop || launchMode == FastEditLaunchMode.Lightroom -> "画像を開く"
                     else -> "ファイルを参照"
                 }
                 val tokens = when (launchMode) {
                     FastEditLaunchMode.Premiere -> listOf("MP4", "MOV", "IMG")
                     FastEditLaunchMode.Photoshop -> listOf("PNG", "JPEG", "WEBP")
-                    FastEditLaunchMode.Lightroom -> listOf("DNG", "JPEG", "MP4")
+                    FastEditLaunchMode.Lightroom -> listOf("DNG", "JPEG", "WEBP")
                     FastEditLaunchMode.All -> listOf("VIDEO", "IMAGE", "AUDIO")
                 }
                 DeskImportGlassCard(
@@ -348,7 +348,7 @@ internal fun DeskHomeScreen(
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                             Row(
-                                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 DeskActionTile(
@@ -872,8 +872,7 @@ internal fun RowScope.DeskActionTile(
     Column(
         modifier = Modifier
             .weight(1f)
-            .fillMaxHeight()
-            .heightIn(min = 86.dp)
+            .heightIn(min = 96.dp)
             .then(if (testTagName != null) Modifier.testTag(testTagName) else Modifier)
             .then(if (semanticsLabel != null) Modifier.semantics { contentDescription = semanticsLabel } else Modifier)
             .editorPressMotion(interaction, enabled, pressedScale = 0.97f, label = label)
@@ -1330,8 +1329,8 @@ internal suspend fun scanDeviceImportablePhotos(context: Context): List<File> = 
         add(File(context.cacheDir, "photo-canvases"))
     }
     dirs.asSequence()
-        .filter { it.exists() && it.isDirectory }
-        .flatMap { scanImportablePhotos(it, maxCount = 60).asSequence() }
+        .filter { runCatching { it.exists() && it.isDirectory }.getOrDefault(false) }
+        .flatMap { runCatching { scanImportablePhotos(it, maxCount = 60) }.getOrDefault(emptyList()).asSequence() }
         .distinctBy { it.absolutePath }
         .sortedByDescending { it.lastModified() }
         .take(80)

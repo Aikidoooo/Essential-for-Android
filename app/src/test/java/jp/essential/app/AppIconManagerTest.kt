@@ -29,4 +29,10 @@ class AppIconManagerTest {
             AppIconManager.launcherClassName("LightLauncher")
         }
     }
+
+    @Test
+    fun taskDescriptionIconResMatchesAppearanceMode() {
+        assertEquals(R.drawable.essential_icon, AppIconManager.taskDescriptionIconRes(dark = false))
+        assertEquals(R.drawable.essential_icon_dark, AppIconManager.taskDescriptionIconRes(dark = true))
+    }
 }

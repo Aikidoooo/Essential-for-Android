@@ -50,6 +50,12 @@ internal object InstagramRequestPolicy {
         ).any(message::contains)
     }
 
+    /** Instagram URL の場合のみ、公開動画取得エラーを日本語メッセージへ変換する。 */
+    internal fun userFacingFailure(url: String, rawMessage: String): String? {
+        if (!isInstagramUrl(url)) return null
+        return userFacingFailure(rawMessage)
+    }
+
     /** Instagramが公開動画を返さないときに、ユーザーが確認すべき状態を説明する。 */
     internal fun userFacingFailure(rawMessage: String): String? {
         val message = rawMessage.lowercase()

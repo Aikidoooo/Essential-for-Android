@@ -102,11 +102,11 @@ class YtDlpDownloadEngine(private val context: Context) {
         selection: DownloaderSelection,
         onState: (DownloadState) -> Unit,
     ): Result<List<String>> = withContext(Dispatchers.IO) {
+        var resolvedTargetUrl = selection.url
         try {
             val safeUrl = validatePublicUrl(selection.url)
-            val effectiveSelection = selection.copy(
-                url = InstagramRequestPolicy.canonicalUrl(resolveTikTokShareUrl(safeUrl)),
-            )
+            resolvedTargetUrl = InstagramRequestPolicy.canonicalUrl(resolveTikTokShareUrl(safeUrl))
+            val effectiveSelection = selection.copy(url = resolvedTargetUrl)
             Result.success(when (effectiveSelection.mediaType) {
                 DownloadMediaType.Image -> downloadImages(effectiveSelection, onState)
                 DownloadMediaType.Video,
@@ -119,7 +119,8 @@ class YtDlpDownloadEngine(private val context: Context) {
                 append(error.message.orEmpty())
                 error.cause?.message?.let { append('\n').append(it) }
             }
-            val message = InstagramRequestPolicy.userFacingFailure(rawMessage)
+            val message = InstagramRequestPolicy.userFacingFailure(resolvedTargetUrl, rawMessage)
+                ?: YouTubeRequestPolicy.userFacingFailure(resolvedTargetUrl, rawMessage)
                 ?: error.message
                 ?: "ダウンロードに失敗しました"
             onState(DownloadState.Failed(message))
@@ -146,37 +147,42 @@ class YtDlpDownloadEngine(private val context: Context) {
         }
         try {
             onState(DownloadState.Preparing("yt-dlpとFFmpegを準備しています"))
-            val request = YoutubeDLRequest(selection.url).apply {
-                addOption("--no-playlist")
-                addOption("--no-part")
-                addOption("--write-info-json")
-                if (isTikTokUrl(selection.url)) {
-                    addOption("--referer", "https://www.tiktok.com/")
-                    // TikTok CDNは大きなRange要求を416で拒否することがあるため、小さく分割して取得する。
-                    addOption("--http-chunk-size", "1M")
-                    // 既存の一時ファイルを全長まで取得済みと誤認して416になる再開を防ぐ。
-                    addOption("--force-overwrites")
-                    // TikTokのWebページ抽出は仕様変更で不安定なため、モバイルAPIを使う。
-                    addOption("--extractor-args", TikTokRequestPolicy.extractorArgs(context))
-                }
-                if (InstagramRequestPolicy.isInstagramUrl(selection.url)) {
-                    // 投稿ページとCDNのヘッダーはInstagram extractor側で設定する。
-                    addOption("--force-overwrites")
-                }
-                val template = if (selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit()) {
-                    "%(title).140B-%(id)s-%(format_id)s.%(ext)s"
-                } else {
-                    "%(title).160B-%(id)s.%(ext)s"
-                }
-                addOption("-o", File(stagingDirectory, template).absolutePath)
-                when (selection.mediaType) {
-                    DownloadMediaType.Video -> addVideoOptions(selection)
-                    DownloadMediaType.Audio -> addAudioOptions(selection)
-                    DownloadMediaType.Image -> Unit
-                }
-            }
             val processId = "essential-${UUID.randomUUID()}"
-            executeWithExtractorRecovery(request, processId, selection, onState)
+            fun buildRequest(extraYouTubeExtractorArgs: String? = null): YoutubeDLRequest =
+                YoutubeDLRequest(selection.url).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-part")
+                    addOption("--write-info-json")
+                    if (isTikTokUrl(selection.url)) {
+                        addOption("--referer", "https://www.tiktok.com/")
+                        // TikTok CDNは大きなRange要求を416で拒否することがあるため、小さく分割して取得する。
+                        addOption("--http-chunk-size", "1M")
+                        // 既存の一時ファイルを全長まで取得済みと誤認して416になる再開を防ぐ。
+                        addOption("--force-overwrites")
+                        // TikTokのWebページ抽出は仕様変更で不安定なため、モバイルAPIを使う。
+                        addOption("--extractor-args", TikTokRequestPolicy.extractorArgs(context))
+                    }
+                    if (InstagramRequestPolicy.isInstagramUrl(selection.url)) {
+                        // 投稿ページとCDNのヘッダーはInstagram extractor側で設定する。
+                        addOption("--force-overwrites")
+                    }
+                    if (extraYouTubeExtractorArgs != null) {
+                        addOption("--force-overwrites")
+                        addOption("--extractor-args", extraYouTubeExtractorArgs)
+                    }
+                    val template = if (selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit()) {
+                        "%(title).140B-%(id)s-%(format_id)s.%(ext)s"
+                    } else {
+                        "%(title).160B-%(id)s.%(ext)s"
+                    }
+                    addOption("-o", File(stagingDirectory, template).absolutePath)
+                    when (selection.mediaType) {
+                        DownloadMediaType.Video -> addVideoOptions(selection)
+                        DownloadMediaType.Audio -> addAudioOptions(selection)
+                        DownloadMediaType.Image -> Unit
+                    }
+                }
+            executeWithExtractorRecovery(stagingDirectory, ::buildRequest, processId, selection, onState)
 
             val stagedFiles = when {
                 selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit() ->
@@ -223,16 +229,17 @@ class YtDlpDownloadEngine(private val context: Context) {
         }
     }
 
-    /** 対象サイトのextractor仕様変更が疑われるときだけyt-dlpを更新して再試行する。 */
+    /** 対象サイトのextractor仕様変更・403制限が疑われるときだけyt-dlp更新や代替クライアントで再試行する。 */
     private suspend fun executeWithExtractorRecovery(
-        request: YoutubeDLRequest,
+        stagingDirectory: File,
+        buildRequest: (extraYouTubeExtractorArgs: String?) -> YoutubeDLRequest,
         processId: String,
         selection: DownloaderSelection,
         onState: (DownloadState) -> Unit,
     ) {
-        fun executeRequest() {
+        fun executeRequest(extraYouTubeExtractorArgs: String? = null) {
             YoutubeDL.getInstance().execute(
-                request,
+                buildRequest(extraYouTubeExtractorArgs),
                 processId,
                 { progress: Float, etaSeconds: Long, _: String ->
                     val safeProgress = progress.takeIf { it in 0f..100f }
@@ -242,12 +249,17 @@ class YtDlpDownloadEngine(private val context: Context) {
             )
         }
 
+        fun clearStaging() {
+            stagingDirectory.listFiles()?.forEach { it.deleteRecursively() }
+        }
+
         try {
             executeRequest()
         } catch (error: Exception) {
             val target = when {
                 isTikTokUrl(selection.url) -> "TikTok"
                 InstagramRequestPolicy.isInstagramUrl(selection.url) -> "Instagram"
+                YouTubeRequestPolicy.isYouTubeUrl(selection.url) -> "YouTube"
                 else -> null
             }
             val rawMessage = buildString {
@@ -256,13 +268,45 @@ class YtDlpDownloadEngine(private val context: Context) {
             }
             val canRecover = target != null && (
                 target == "TikTok" && isTikTokExtractorFailure(rawMessage) ||
-                    target == "Instagram" && InstagramRequestPolicy.isRecoverableExtractorFailure(rawMessage)
+                    target == "Instagram" && InstagramRequestPolicy.isRecoverableExtractorFailure(rawMessage) ||
+                    target == "YouTube" && YouTubeRequestPolicy.isRecoverableFailure(rawMessage)
                 )
             if (error is CancellationException || !canRecover) {
                 throw error
             }
+            clearStaging()
             onState(DownloadState.Preparing("${target}用yt-dlpを更新しています"))
-            YtDlpUpdateManager(context).updateStable().getOrElse { updateError ->
+            val updateResult = YtDlpUpdateManager(context).updateStable()
+            if (target == "YouTube") {
+                if (updateResult.isSuccess) {
+                    try {
+                        executeRequest()
+                        return
+                    } catch (retryError: Exception) {
+                        if (retryError is CancellationException) throw retryError
+                        retryError.addSuppressed(error)
+                        clearStaging()
+                        onState(DownloadState.Preparing("別クライアントでYouTubeを再取得しています"))
+                        try {
+                            executeRequest(YouTubeRequestPolicy.fallbackExtractorArgs())
+                            return
+                        } catch (fallbackError: Exception) {
+                            fallbackError.addSuppressed(retryError)
+                            throw fallbackError
+                        }
+                    }
+                } else {
+                    onState(DownloadState.Preparing("別クライアントでYouTubeを再取得しています"))
+                    try {
+                        executeRequest(YouTubeRequestPolicy.fallbackExtractorArgs())
+                        return
+                    } catch (fallbackError: Exception) {
+                        fallbackError.addSuppressed(error)
+                        throw fallbackError
+                    }
+                }
+            }
+            updateResult.getOrElse { updateError ->
                 throw IllegalStateException("${target}用yt-dlpを更新できないため、動画を取得できませんでした", updateError)
             }
             try {
@@ -325,6 +369,18 @@ class YtDlpDownloadEngine(private val context: Context) {
         val containerArguments = if (selection.videoFormat == VideoFormat.Mkv) emptyList() else listOf("-movflags", "+faststart")
         val copyArguments = inputArguments + listOf("-c", "copy") + containerArguments + listOf("-y", output.absolutePath)
         runCatching { FfmpegRunner.execute(context, copyArguments) }
+            .recoverCatching {
+                output.delete()
+                // 映像は無劣化のままコピーし、Opus 等の音声だけを AAC へ変換して結合する。
+                FfmpegRunner.execute(
+                    context,
+                    inputArguments + listOf(
+                        "-c:v", "copy",
+                        "-c:a", "aac",
+                        "-b:a", "192k",
+                    ) + containerArguments + listOf("-y", output.absolutePath),
+                )
+            }
             .getOrElse {
                 output.delete()
                 FfmpegRunner.execute(

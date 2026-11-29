@@ -93,21 +93,24 @@ class FastEditNavigationTest {
         }
     }
 
-    @Test fun lightdeskOpensVideoAndReopensItsSavedProject() {
+    @Test fun lightdeskRestrictsToImagesAndRejectsVideo() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val store = EditorProjectStore(context)
         val shareDirectory = File(context.cacheDir, "photo-edit-share").also { check(it.isDirectory || it.mkdirs()) }
-        val source = File(shareDirectory, "lightdesk-video-${System.nanoTime()}.mp4")
+        val videoSource = File(shareDirectory, "lightdesk-video-${System.nanoTime()}.mp4")
+        val (imageSource, _) = PhotoEditFixture.file(context)
+        val imagePickerSource = File(shareDirectory, "lightdesk-image-${System.nanoTime()}.png")
+        imageSource.copyTo(imagePickerSource)
         var pickedTypes: Array<String>? = null
         var pickResult: ((Uri?) -> Unit)? = null
         try {
             runBlocking {
                 FfmpegRunner.execute(context, listOf(
                     "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=30",
-                    "-t", "1", "-c:v", "mpeg4", "-y", source.absolutePath,
+                    "-t", "1", "-c:v", "mpeg4", "-y", videoSource.absolutePath,
                 ))
             }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.qr-images", source)
+            val videoUri = FileProvider.getUriForFile(context, "${context.packageName}.qr-images", videoSource)
+            val imageUri = FileProvider.getUriForFile(context, "${context.packageName}.qr-images", imagePickerSource)
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
                 scenario.onActivity { activity ->
                     activity.setContent {
@@ -125,30 +128,27 @@ class FastEditNavigationTest {
                 }
                 compose.onNodeWithTag("fastedit-import-file").performClick()
                 compose.runOnIdle {
-                    assertArrayEquals(arrayOf("video/*", "image/*"), pickedTypes)
-                    requireNotNull(pickResult)(uri)
+                    assertArrayEquals(arrayOf("image/*"), pickedTypes)
+                    requireNotNull(pickResult)(videoUri)
+                }
+                compose.waitUntil(8_000) {
+                    compose.onAllNodesWithText("画像ファイルを選択してください").fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onAllNodesWithTag("film-project-controls").assertCountEquals(0)
+                compose.onNodeWithTag("fastedit-import-file").performClick()
+                compose.runOnIdle {
+                    requireNotNull(pickResult)(imageUri)
                 }
                 compose.waitUntil(30_000) {
-                    compose.onAllNodesWithTag("film-project-controls").fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodesWithTag("photo-edit-workspace").fetchSemanticsNodes().isNotEmpty()
                 }
-                compose.onNodeWithTag("film-project-controls").assertExists()
-                compose.onNodeWithContentDescription("プロジェクトを保存").performScrollTo().performClick()
-                compose.waitUntil(15_000) {
-                    runBlocking { store.entries().any { it.name == source.name } }
-                }
-                androidx.test.espresso.Espresso.pressBack()
-                compose.onNodeWithText("Lightdesk").assertExists()
-                compose.waitForIdle()
-                // Lightdesk ホームから「最近のファイルを開く」/ 保存済み一覧が削除されていること（DB へは保存済み）
-                compose.onAllNodesWithText(source.name).assertCountEquals(0)
-                compose.onAllNodesWithText("最近のファイルを開く").assertCountEquals(0)
-                assertTrue(runBlocking { store.entries().any { it.name == source.name } })
+                compose.onNodeWithTag("photo-edit-workspace").assertExists()
+                compose.onAllNodesWithTag("film-project-controls").assertCountEquals(0)
             }
         } finally {
-            runBlocking {
-                store.entries().filter { it.name == source.name }.forEach { deleteEditorProjectEntry(context, it.id) }
-            }
-            source.delete()
+            imageSource.delete()
+            imagePickerSource.delete()
+            videoSource.delete()
         }
     }
 }

@@ -66,4 +66,39 @@ class FilmVideoPreviewHostTest {
             assertEquals(created.get(),disposed.get())
         } finally { scenario.close() }
     }
+
+    @Test fun holdTransitionFrameUsesFallbackAndStaysScopedToTargetClip() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val hostRef = AtomicReference<FilmVideoPreviewHost>()
+        val scenario = ActivityScenario.launch<ComponentActivity>(Intent(context, ComponentActivity::class.java))
+        val fallback = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val recycled = android.graphics.Bitmap.createBitmap(20, 20, android.graphics.Bitmap.Config.ARGB_8888).apply { recycle() }
+        try {
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    val scope = rememberCoroutineScope()
+                    val host = remember(scope) { FilmVideoPreviewHost(scope) }
+                    SideEffect { hostRef.set(host) }
+                }
+            }
+            scenario.onActivity {
+                val host = hostRef.get()
+                host.holdTransitionFrameFor("clip-b", outgoingClipId = "clip-a", fallbackThumbnail = fallback)
+                assertEquals(16, host.heldFrameFor("clip-b")?.width)
+                assertNull(host.heldFrameFor("clip-other"))
+
+                // 別クリップのクリア要求や recycle 済みフォールバックでは保持中フレームが失われない
+                host.clearHeldFrame("clip-other")
+                assertEquals(16, host.heldFrameFor("clip-b")?.width)
+                host.holdTransitionFrameFor("clip-b", outgoingClipId = "clip-a", fallbackThumbnail = recycled)
+                assertEquals(16, host.heldFrameFor("clip-b")?.width)
+
+                host.clearHeldFrame("clip-b")
+                assertNull(host.heldFrameFor("clip-b"))
+            }
+        } finally {
+            fallback.recycle()
+            scenario.close()
+        }
+    }
 }

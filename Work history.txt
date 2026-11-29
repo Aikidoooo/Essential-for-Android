@@ -11129,3 +11129,253 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - `.\gradlew.bat testDebugUnitTest lintDebug assembleRelease assembleDebug assembleDebugAndroidTest -PUPDATE_REPOSITORY=Aikidoooo/Essential-for-Android`: **BUILD SUCCESSFUL in 3m 2s**（Lint エラー 0 件、JVM 単体テスト **489 tests / 0 failures / 0 errors / 0 skipped**）。
   - `scripts/check_app_size.py`: 配布4ABI Release APK すべて 400MB 条件合格（`arm64-v8a`: `86,895,256` bytes、64MBデータ込み概算 `255,654,408` bytes / 全ABI `246,525,079〜292,131,116` bytes）。
   - `emulator-5554`（`jp.essential.app.debug`）: [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) SHA-256 `45e27597d7d1599c5c95ae0b4030ecc0b406904393cd3d8b089879edc1bb5107` 一致、`FilmVideoPreviewHostTest`・`DownloaderLayoutTest`・`ProfileLayoutTest`・`LiquidGlassRenderingTest` **OK (10 / 10 tests)**（`17.934s`）。
+## 2026-11-29 (追補6): Essential v0.7.1 GitHub 公開完了記録
+- **公開内容**:
+  - 公開対象 654 ファイルを明示ステージしてコミット `08d97a0e8e060e2553aa8e3f61ce6f0a5457b5b8` を作成（研究メモ、`docs/adobe-*` / `photoshop-*` / `lightroom-*` / `premiere-*`、`sample/`、`promo-v070/`、`CameraStyleAI_*` などは除外）。
+  - 注釈付きタグ `v0.7.1` を作成し、`main` と `v0.7.1` を `git push --atomic origin main v0.7.1` でプッシュ。
+  - GitHub Actions ワークフロー `Android Release` (`https://github.com/Aikidoooo/Essential-for-Android/actions/runs/46157232345`) が成功し、`Essential v0.7.1` (`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.7.1`) を `Latest`（`draft=false` / `prerelease=false`）として公開。
+- **配布アセット確認 (`SHA256SUMS.txt` / `SIZE_REPORT.json`)**:
+  - 添付 9 ファイル（7 APK + `SHA256SUMS.txt` + `SIZE_REPORT.json`）を確認。
+  - 7 APK の容量は `86,915,564` ～ `109,698,584` bytes、64MB データ枠込み展開概算は `246,553,767` ～ `292,161,820` bytes で全件 400,000,000 bytes 上限に合格。
+  - `FIRST-INSTALL-ANDROID` / `UPDATE-ANDROID-arm64-v8a` の SHA-256 (`b8215e1ffd86d25b481c88a307319b9e0a32e9c43d397027edc5985fcb222825`) および `FIRST-INSTALL-XIAOMI` / `UPDATE-XIAOMI-arm64-v8a` の SHA-256 (`b0cb633c38fd465744ca2611e0f6c827648d7a62b2e8688c6950250d70723309`) の一致を確認。
+- **公開後の運用ルール**:
+  - ユーザー指示に基づき [AGENTS.md](AGENTS.md) へ「指示がない限り GitHub への commit push・タグ作成・リリース公開を行わない」旨を記録済み。この公開記録のローカル追記自体は追加プッシュしない。
+## 2026-11-29 JST — マルチタスク画面（Recents）の旧アプリアイコン残存対策
+- **調査・原因特定**:
+  - v0.7.1（`08d97a0`）のソースコードおよびビルド済みリリース APK（`app-arm64-v8a-release-unsigned.apk`）を調査し、旧アイコン画像ファイル（緑〜オレンジの旧 `essential_icon.png` および `routine_reward_lv*`）自体は既に削除・置換済みであり、現行リソース `R.drawable.essential_icon` / `essential_icon_dark` / `essential_home_mark` がすべて新デザインであることを確認。
+  - しかし Essential は `.LightLauncher` / `.DarkLauncher`（`activity-alias`）から `LauncherActivity` を介して `MainActivity` を別タスクで起動する構成であり、`MainActivity` 側に `setTaskDescription(ActivityManager.TaskDescription)` が未実装で、Manifest の `MainActivity` / `LauncherActivity` 単体にも `android:icon` / `android:roundIcon` の明示指定が無かった。そのため、v0.7.0 以前からアップデートした環境（特に Xiaomi HyperOS 4）のマルチタスク画面で過去のパッケージ／タスクアイコンキャッシュが残り、さらにライト／ダーク切替時にもタスクアイコンが追従しない状態となっていた。
+- **実施した変更**:
+  - [AppIconManager.kt](app/src/main/java/jp/essential/app/AppIconManager.kt): `taskDescriptionIconRes(dark)`（ライト時 `R.drawable.essential_icon`、ダーク時 `R.drawable.essential_icon_dark`）および `applyTaskDescription(activity, dark)`（API 33+ は `TaskDescription.Builder().setLabel(...).setIcon(iconRes)`、API 28..32 は `TaskDescription(label, iconRes)`、API 26..27 は縮小 `Bitmap` 版を設定）を追加。
+  - [MainActivity.kt](app/src/main/java/jp/essential/app/MainActivity.kt): テーマ判定を `isDarkAppearance()` へ共通化し、`onCreate`・`applyDarkAppearance`・`onResume` で `AppIconManager.applyTaskDescription(this, ...)` を呼び出してタスク説明のアイコンとラベルを最新テーマへ同期。
+  - [AndroidManifest.xml](app/src/main/AndroidManifest.xml): `MainActivity` および `LauncherActivity` に `android:icon="@drawable/essential_icon"` と `android:roundIcon="@drawable/essential_icon"` を明示。
+  - [AppIconManagerTest.kt](app/src/test/java/jp/essential/app/AppIconManagerTest.kt) / [AppIconAppearanceTest.kt](app/src/androidTest/java/jp/essential/app/ui/AppIconAppearanceTest.kt): `taskDescriptionIconResMatchesAppearanceMode` 単体テストと、`ActivityManager.appTasks` 上の `taskInfo.taskDescription` ラベル検証を追加。
+- **検証結果**:
+  - **JVM 単体テスト (`AppIconManagerTest` / JUnitCore)**: **4 tests OK / 0 failures**（`0.039s`）。
+  - **オフライン Lint & ビルド (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 23s`、Lint エラー 0 件）。
+  - **エミュレータ (`emulator-5554` / `Pixel_10a`, 通常 Debug `jp.essential.app.debug`)**:
+    - ローカル `app-x86_64-debug.apk` と端末導入済み `base.apk` の SHA-256 が `2060d9df0a92c6af21f71c36b6fcf8d754b8a41b73211a5cab718e02d1c43e3b` で一致（`SHA256_MATCH=True`）。
+    - `AppIconAppearanceTest`: **1 test OK / 0 failures**（`20.124s`）。
+    - `.LightLauncher` 起動後の `dumpsys activity recents` で `MainActivity` タスクの `taskDescription` に `iconRes=jp.essential.app.debug/2131165296` が設定されていることを確認。
+- **残る注意・制約**:
+  - 実機 Xiaomi HyperOS 4 での目視確認はローカル環境からは未実施であり、OS やシステムランチャー（`com.miui.home`）側の既存アイコンキャッシュが残る場合は、新 APK 反映後にマルチタスク画面からアプリを一度閉じて再起動するか、ランチャーのキャッシュ更新が必要になる場合がある。
+  - `AGENTS.md` の方針に従い、GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST — Files参照変更ボタン・Videodesk黒画面修正・Photodesk/Lightdesk起動クラッシュ解消＆画像限定・Run自動計測＆Bento UI刷新
+- **実施内容**:
+  1. **ファイル参照 (`feature/files`)**:
+     - [FileReferenceScreen.kt](app/src/main/java/jp/essential/app/feature/files/FileReferenceScreen.kt): ファイル参照済み（`referencedFile != null`）時に、`FeatureHeader` の `actions` スロットへコンパクトな Liquid Glass ピルボタン `CompactFileChangeButton`（`40.dp` 高・入替矢印ベクターアイコン＋「変更」・`testTag("file-change-button")`）を追加し、処理中は無効化、`onClick` で `image/*`, `video/*`, `audio/*` のファイル再選択ピッカーを開くように実装。
+     - [MediaEditorUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/files/MediaEditorUiTest.kt): 画像参照状態での `file-change-button` の表示および有効性を検証するアサーションを追加。
+  2. **Videodesk (`feature/fastedit`)**:
+     - [FilmVideoPreviewHost.kt](app/src/main/java/jp/essential/app/feature/fastedit/FilmVideoPreviewHost.kt): `holdTransitionFrameFor(targetClipId, outgoingClipId, fallbackThumbnail)` を新設し、切替先クリップの描画済みフレーム → `lastValidClipFrames[targetClipId]` → 対象タイムラインサムネイル → 退避した直前表示フレーム（`outgoingCaptured` / `lastValidPrimaryFrame`）の順で遷移フレームを保持するよう改善（`holdPrimaryFrameFor` も委譲）。
+     - [FilmProjectWorkspace.kt](app/src/main/java/jp/essential/app/feature/fastedit/FilmProjectWorkspace.kt): 選択変更・タイムラインシーク・自動遷移・分割・複製・削除・置換時に `holdForTransition(targetClipId, localPosition)` で遷移フレームを保持するよう修正し、対象サムネイルは `transitionThumbnails` から参照する構成へ統一。
+     - [FilmEditWorkspace.kt](app/src/main/java/jp/essential/app/feature/fastedit/FilmEditWorkspace.kt): `PreviewBox` で `fallbackThumb`（`thumbnails.firstOrNull()`）を用いた `bridgeFrame` を維持し、`onFrameAvailable` 内の即時 `clearHeldFrame` を撤去して 2 フレーム待機 `LaunchedEffect` 経由でのみ保持解除することで動画切替時の瞬間黒画面（暗転）を解消。
+     - [FilmVideoPreviewHostTest.kt](app/src/androidTest/java/jp/essential/app/feature/fastedit/FilmVideoPreviewHostTest.kt): `holdTransitionFrameUsesFallbackAndStaysScopedToTargetClip` テストを追加。
+  3. **Photodesk・Lightdesk (`feature/fastedit`)**:
+     - **起動クラッシュ原因の特定と解消**: Release/Debug APK の `dexdump` 解析により、[PhotoEditWorkspace.kt](app/src/main/java/jp/essential/app/feature/fastedit/PhotoEditWorkspace.kt) 内の巨大コンポーザブル（`PhotoEditWorkspace$lambda$1304` = 438 registers、`PhotoEditWorkspace` = 259 registers 等）が Android ART の 256 レジスタ上限を超過し `VerifyError (v257+)` を誘発する構造であったこと、および [DeskHomes.kt](app/src/main/java/jp/essential/app/feature/fastedit/DeskHomes.kt) の `IntrinsicSize.Min` や `scanDeviceImportablePhotos`・ピッカー呼び出しの非例外保護不足を確認。
+     - [PhotoEditWorkspace.kt](app/src/main/java/jp/essential/app/feature/fastedit/PhotoEditWorkspace.kt): `PhotoWorkspaceUiBridge` に状態・アクションを集約し、`PhotoWorkspaceSideEffects`・`PhotoWorkspaceBackHandler`・`PhotoEditTopActionBar`・`PhotoEditCanvasStage`・`PhotoCanvasInteractiveLayer`・`PhotoWorkspaceInlineOverlays`・`PhotoWorkspaceModalOverlays`・`PhotoFloatingLayerDock`・`LightdeskMaskAddFab`・`PhotoModeContextBar`・`LightdeskInlineWorkspaceBar`・`PhotodeskBottomToolBars`・`PhotoActiveToolSheet` 等へ機能分割。`dexdump` 検証で `PhotoEditWorkspaceKt` / `DeskHomesKt` / `FastEditScreenKt` 配下 **全 5,422 メソッドの最大レジスタ数が 197**（256 未満）へ低下したことを確認。
+     - [DeskHomes.kt](app/src/main/java/jp/essential/app/feature/fastedit/DeskHomes.kt) / [FastEditScreen.kt](app/src/main/java/jp/essential/app/feature/fastedit/FastEditScreen.kt): `Photoshop`・`Lightroom` モードを画像専用（`PickVisualMedia.ImageOnly` / `image/*`）へ制限し、非画像ファイルの受け入れを「画像ファイルを選択してください」で拒否、Lightdesk カード表記を「画像を開く」および `DNG` / `JPEG` / `WEBP` へ更新。さらに `IntrinsicSize.Min` 撤去、`scanDeviceImportablePhotos` と `mediaLibraryPicker.launch` の `runCatching` 保護を実装。
+     - [FastEditNavigationTest.kt](app/src/androidTest/java/jp/essential/app/feature/fastedit/FastEditNavigationTest.kt): `lightdeskRestrictsToImagesAndRejectsVideo` へ更新。
+  4. **Run (`feature/run`)**:
+     - [RunScreen.kt](app/src/main/java/jp/essential/app/feature/run/RunScreen.kt) / [RunRecord.kt](app/src/main/java/jp/essential/app/feature/run/RunRecord.kt) / [RunStore.kt](app/src/main/java/jp/essential/app/feature/run/RunStore.kt): ヘッダーの「開始／停止」ボタンと手動 ON/OFF 状態を撤去し、身体活動権限と歩数センサー利用可否に応じて自動的に `Sensor.TYPE_STEP_COUNTER` を継続監視。`RunStore.readSensorAnchor()` / `saveSensorAnchor()` と `RunCounter(previous, previousDate)` によりアプリ未起動中の差分歩数・推定歩行時間（`delta * 600L` ms）・距離・消費カロリーを自動同期する仕組みを実装（未許可時のみフォールバックの許可ボタンを表示）。
+     - [RunDashboard.kt](app/src/main/java/jp/essential/app/feature/run/RunDashboard.kt): Liquid Glass ベースの 2 段 Bento レイアウトへ再設計（上段: 大きな `steps` 数値・プログレスバー・目標達成率リング `22%` 等、下段: `mins` / `kcal` / `m` の 3 分割 Bento ポッド、ライト／ダーク適応・`tnum` 等幅数字・不要なセカンダリ説明ラベルなし）。
+     - [RunRecordTest.kt](app/src/test/java/jp/essential/app/feature/run/RunRecordTest.kt) / [RunNavigationTest.kt](app/src/androidTest/java/jp/essential/app/feature/run/RunNavigationTest.kt): 永続アンカーからのオフライン差分算出テストおよび「開始」「停止」非存在＆権限付与ダッシュボード表示テストを更新。
+- **検証結果**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`, JDK 23)**: **BUILD SUCCESSFUL**（`2m 24s`、76 tasks、Lint エラー 0 件）。
+  - **DEX レジスタ検証 (`dexdump`)**: `PhotoEditWorkspaceKt`・`DeskHomesKt`・`FastEditScreenKt` の 5,422 メソッドすべて 197 レジスタ以下（ART 256 上限以内、最大 `PhotoPresetSheetContent` = 197）。
+  - **JVM 単体テスト (`JUnitCore`)**: `RunRecordTest`・`RunJourneyTest`・`AppIconManagerTest`・`FileReferenceModelsTest`・`DeskBugFixRegressionTest`・`DesktopParityRegressionTest` **32 tests OK / 0 failures**（`0.452s`）。
+  - **Android インストルメンテーションテスト (`emulator-5554` / `jp.essential.app.debug`)**:
+    - バッチ 1（`RunNavigationTest`, `RunJourneyUiTest`, `MediaEditorUiTest`, `FilmVideoPreviewHostTest`, `FastEditNavigationTest`）: **13 tests OK / 0 failures**（`27.091s`）。
+    - バッチ 2（`DesktopParityUiTest`, `DeskBugFixIntegrationTest`, `FilmClipReorderTest`, `FilmPlaybackCompletionIntegrationTest`, `FilmProjectWorkspaceTest`）: **37 tests OK / 0 failures**（`68.589s`）。
+    - バッチ 3（`PhotoEditWorkspaceTest`, `MediaFileEngineInstrumentedTest`）: **9 tests OK / 0 failures**。
+    - `AppIconAppearanceTest`: **1 test OK / 0 failures**（`9.97s`）。
+    - 実機 APK 一致確認: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末内 `base.apk` の SHA-256 が `fa84dd954eaf0ce06131fe14c35daa3a095536fa37b2738d2aae29848058ef` で一致（`HASH_MATCH=True`）。
+    - Live launch 検証: `MainActivity --es open_feature photodesk` および `lightdesk` を実起動し `logcat` に `FATAL` / `VerifyError` が出ないこと、ならびに取得スクリーンショット（`run-screen-20261024.png`, `run-game-partial-dark.png`, `files-glass-reference.png`, `photodesk-home-redesign.png`, `lightdesk-home-redesign.png`）を目視確認済み。
+- **残る制約**:
+  - Windows 環境でワークスペース名に `#` を含む影響により Gradle ワーカー経由の `:app:testDebugUnitTest` は直接起動できないため、`compileDebugUnitTestKotlin` 後に `JUnitCore` へ明示クラスパスを渡して JVM 単体テストを実行した。
+  - Real Xiaomi 実機やハードウェア歩数センサーでの実歩行確認、および実動画フレーム間のハードウェア Surface 遷移体感はエミュレータ環境外のため実機での最終目視確認が推奨される。
+  - `AGENTS.md` に従い、GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補) — Run 目標歩数8000歩設定・2000歩テストデータ投入
+- **実施内容**:
+  - [RunDashboard.kt](app/src/main/java/jp/essential/app/feature/run/RunDashboard.kt): `DAILY_STEP_GOAL` を `10_000f` から `8_000f` へ変更し、進捗バー・目標達成率リング・アクセシビリティ表記（`"${record.steps} steps、目標8000歩"`）を 8000 歩基準に更新。
+  - [RunJourneyUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/run/RunJourneyUiTest.kt): `partialCircleAndDashboardDark` で `28%` 表示を確認するよう更新し、さらに 2000 歩歩行時（20分・42 kcal・1400 m）に目標 8000 歩の `25%` が表示されることを検証する `twoThousandStepsShowsQuarterOf8000Goal` を追加。
+  - **エミュレータ (`emulator-5554` / `jp.essential.app.debug`) へのテストデータ投入**: `shared_prefs/run_records.xml` の本日分 (`day_2026-11-29`) へ `{"steps":2000,"meters":1400,"calories":42,"memo":"","activeMillis":1200000}`、`journey_v1` へ `{"distanceKm":1.4,"current":13,"completed":[]}` を書き込み、Run 画面を実起動。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 5s`、Lint エラー 0 件）。
+  - **Android テスト (`RunNavigationTest`, `RunJourneyUiTest`)**: **6 tests OK / 0 failures**（`10.713s`）。
+  - **実機 APK SHA-256 一致**: [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `base.apk` の SHA-256 が `1332b09cccb5d0cadd9dc7cde21b8ddd370690a5a439e8e68bfa39beb258b62a` で一致（`HASH_MATCH=True`）。
+  - **画面確認 (`run-screen-20261024.png` / `run-game-partial-dark.png`)**: `2000 steps`・`25%`・`20 mins`・`42 kcal`・`1400 m` および 東京都 `0.16 / 2,182 km²` の表示、ダーク表示の `2214 steps`・`28%` 表示を目視確認済み。
+  - `AGENTS.md` に従い、GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補2) — Run テストデータへ追加100,000歩を反映
+- **実施内容**:
+  - エミュレータ（`emulator-5554` / `jp.essential.app.debug`）の `shared_prefs/run_records.xml` にある本日分（`day_2026-11-29`：2000歩）へ追加で `100,000` 歩分（歩幅 70cm / 体重 60kg 換算で距離 +70,000m・カロリー +2,100kcal・活動時間 +1,000分）を加算し、累計 `steps: 102000`・`meters: 71400.0`・`calories: 2142.0`・`activeMillis: 61200000`（`1020 mins`）、および `journey_v1`（`distanceKm: 71.4` / 東京都）を投入。
+- **検証結果**:
+  - **実機画面確認 (`run-102k-live.png`)**: `MainActivity --es open_feature run` 起動後のスクリーンショットにて、`102000 steps`・達成リング `100%`・`1020 mins`・`2142 kcal`・`71400 m`・日本地図 `東京都 18.6%`（`405.68 / 2,182 km²`）が文字切れやレイアウト崩れなく描画されることを目視確認済み。
+  - `AGENTS.md` に従い、GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補3) — 新機能「music sheet」追加（録音・動画音声自動変換・音声採譜／PDF・画像・MIDI・Synthesia/Piano Roll 動画出力）
+- **実装ファイル・変更点**:
+  - [MusicSheetModels.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicSheetModels.kt):
+    - `MusicHand` / `MusicInputKind` / `MusicSheetTab` / `MusicVideoFormat` / `MusicNoteEvent` / `MusicChordEvent` / `MusicMeasure` / `MusicScoreDocument` を定義。
+    - `PianoRollColorScheme` のデフォルト配色を仕様どおり設定: 右手白鍵 = 緑 (`0xFF22C55E`)、右手黒鍵 = 深緑 (`0xFF065F46`)、左手白鍵 = 水色 (`0xFF38BDF8`)、左手黒鍵 = 濃い青色 (`0xFF1E3A8A`)。UI から各色の切り替え・微調整にも対応。
+    - 24種のコードボイシング（Major / m / 7 / m7 / maj7 / sus4）を 6 弦ダイアグラム化する `GuitarChordVoicings.resolve`、半音黒鍵判定 `isBlackPianoKey`、譜表位置算出 `midiToDiatonicStep` を実装。
+  - [MusicAudioExtractor.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicAudioExtractor.kt):
+    - `prepareAudioSource` / `extractVideoToAudioFile`: 動画ファイルが参照された場合、`FFmpegKit`（`FfmpegRunner` 経由 AAC `.m4a` 抽出）または `MediaExtractor` + `MediaCodec` PCM→WAV フォールバックにより自動的に音声ファイル（`ReferencedMediaType.Audio`）へ変換し、音声ファイルとして統一処理。
+    - `decodeMonoPcm` / `writePcm16MonoWav`: WAV ヘッダ直接パースおよび `MediaCodec` デコードにより 22,050Hz モノラル `FloatArray` を抽出。
+  - [MusicAudioRecorder.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicAudioRecorder.kt):
+    - `MusicSheetRecorder` インタフェースおよび `AndroidWavMusicRecorder`（`AudioRecord` による 22,050Hz PCM16 録音・リアルタイムレベル/経過時間通知・WAV 書き出し・破棄）。
+  - [MusicAudioTranscriber.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicAudioTranscriber.kt):
+    - 純粋 JVM 解析エントリ `analyzeSamples`（`TranscribedScoreData`）および `transcribe`: 4096pt 反復 Cooley-Tukey FFT（ホップ 512）・倍音加算＋オクターブ/12度倍音抑制（`E1..C7`、同時最大 5 音）・スペクトルフラックスによる BPM 推定・16分音符クオンタイズ・`splitMidi = 60` での右手/左手分割・Krumhansl-Schmuckler キー推定・72テンプレートによる小節ギターコード推論を実装。
+  - [MusicScoreRenderer.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicScoreRenderer.kt):
+    - ピアノ大譜表（`drawPianoScorePage`: ト音記号・ヘ音記号・重ならない拍子配置・右手緑系/左手青系符頭・加線・シャープ・小節コード記号）およびギターコード譜（`drawGuitarChordsPage`: 4x6 フレットボード図）を描画。
+    - `exportPdf`（A4 マルチページ PDF）、`exportPngImage`（PNG 画像）、`buildStandardMidiBytes` / `exportMidi`（SMF Format 1・Track 0 テンポ/拍子、Track 1 右手 Ch0、Track 2 左手 Ch1、Track 3 ギターコード Ch2 の 4 トラック `.mid`）を `MediaFileEngine.publishFile` 経由で `Downloads/Essential` へ保存。
+  - [MusicRollVideoExporter.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicRollVideoExporter.kt):
+    - `drawSynthesiaFrame`（縦落ちノーツ＋フル鍵盤ハイライト）および `drawPianoRollFrame`（横タイムラインスクロール＋左縦鍵盤）を `MediaCodec` Surface 1280x720@30fps（固定 FPS PTS 補正 `(muxedFrameCount * 1_000_000L) / VIDEO_FPS`、FFmpeg JPEG 連番フォールバック付き）でエンコードし、元音声を `FfmpegRunner` / `MediaMuxer` で合成して MP4 としてダウンロード保存。
+  - [MusicSheetScreen.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicSheetScreen.kt):
+    - `MusicSheetPipeline` / `DefaultMusicSheetPipeline`、固定ヘッダー（`FeatureHeader("music sheet", onBack)` + `fixedHeaderMask()`）、3 入力ソースタイル（録音・動画「音声自動変換」・音声「WAV / MP3」）、録音波形・レベルメーター、BPM `-5 / +5` 調整、4 タブ（`ピアノ譜` / `ギター譜` / `Synthesia` / `Piano Roll`）、`MediaPlayer` 同期プレビュー＆シークバー・配色カスタマイズチップ、5 種類の書き出しボタン（PDF・画像・MIDI・Synthesia MP4・Piano Roll MP4）を実装。
+  - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt):
+    - `EssentialSymbol.MusicSheet`（連桁付き8分音符アイコン）、`FeatureRoute.MusicSheet("music_sheet")`（アクセントカラー `#22C55E`）、ホーム順序・機能一覧 `ProgressiveWidget(17)`・`IconWindowContent` 遷移ルーティングへ統合。
+  - テスト追加:
+    - [MusicAudioTranscriberTest.kt](app/src/test/java/jp/essential/app/feature/musicsheet/MusicAudioTranscriberTest.kt)
+    - [MusicSheetScreenTest.kt](app/src/androidTest/java/jp/essential/app/feature/musicsheet/MusicSheetScreenTest.kt)
+- **検証結果**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 54s`、Lint エラー 0 件）。
+  - **DEX レジスタ検証 (`dexdump`)**: `musicsheet` 配下および `EssentialAppKt` 全メソッドの最大レジスタ数は **186**（ART 256 上限未満）。
+  - **JVM 単体テスト (`JUnitCore`: `MusicAudioTranscriberTest`, `RunRecordTest`)**: **6 tests OK / 0 failures**（`0.073s`）— デフォルト配色（RH 緑/深緑・LH 水色/濃い青）・和音採譜・ギターボイシング・SMF Format 1 4トラック MIDI 出力を検証。
+  - **Android インストルメンテーションテスト (`emulator-5554` / `MusicSheetScreenTest`)**: **2 tests OK / 0 failures**（`11.001s`）— `open_feature = "music_sheet"` 起動・3 入力タイル・PDF/PNG/MIDI/Synthesia MP4/Piano Roll MP4 書き出し・生成 MP4 からの動画→音声自動変換＆再採譜・全 4 タブ表示を確認。
+  - **実機 APK SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末 `base.apk` の SHA-256 が `F2F67875D55CBE8116B72CB140260A1F2EB19D5363EDDF7B9B037A98BDCAC1D3` で一致。
+  - **スクリーンショット確認 (`music-sheet-score-v2.png`, `music-sheet-guitar.png`, `music-sheet-synthesia.png`, `music-sheet-pianoroll.png`, `music-sheet-live.png`)**: 大譜表の音部記号/拍子重なりなし、ソースタイル省略なし、ギターコード図および Synthesia / Piano Roll の右手緑・左手水色・黒鍵濃色表示を目視確認済み。
+  - `AGENTS.md` に従い、GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補4) — ダウンローダーの YouTube→Instagram 誤判定および YouTube 動画取得失敗の修正
+- **原因**:
+  1. [YtDlpDownloadEngine.kt](app/src/main/java/jp/essential/app/feature/downloader/YtDlpDownloadEngine.kt) の例外処理が URL のホスト判定なしで `InstagramRequestPolicy.userFacingFailure(rawMessage)` を無条件に呼び出していたため、YouTube で発生した `HTTP Error 403: Forbidden` 等が Instagram の制限マーカーに誤一致し、「Instagramの動画を取得できませんでした…」と誤表示されていた。
+  2. 同梱の `yt-dlp`（`2025.11.12`）では YouTube の標準 Web クライアントが SABR ストリーミング制限と `HTTP Error 403: Forbidden` で失敗する状態であり、`executeWithExtractorRecovery` が TikTok・Instagram のみを対象としていて YouTube の自動更新および `player_client=android` フォールバックが実装されていなかった。
+- **修正内容**:
+  - [YouTubeRequestPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/YouTubeRequestPolicy.kt)（新規）:
+    - `isYouTubeUrl` で `youtu.be` / `youtube.com` / `youtube-nocookie.com` を厳密判定。
+    - `isRecoverableFailure` で HTTP 403 / SABR / nsig / フォーマット不足 / データ断片欠落を復旧対象とし、ボット確認・非公開・削除等は非リトライとして専用の日本語エラーメッセージを `userFacingFailure(url, rawMessage)` で返すよう設計。
+    - フォールバック引数 `fallbackExtractorArgs()`（`youtube:player_client=android`）を追加。
+  - [InstagramRequestPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/InstagramRequestPolicy.kt):
+    - `userFacingFailure(url, rawMessage)` を追加し、`isInstagramUrl(url)` を満たさない URL では `null` を返して誤表示を遮断。
+  - [YtDlpDownloadEngine.kt](app/src/main/java/jp/essential/app/feature/downloader/YtDlpDownloadEngine.kt):
+    - `download()` の例外時、解決済み対象 URL に対してのみ `InstagramRequestPolicy.userFacingFailure(url, rawMessage)`・`YouTubeRequestPolicy.userFacingFailure(url, rawMessage)` を順に適用。
+    - `executeWithExtractorRecovery()` に YouTube の回復フローを追加（ステージング一時ファイル削除→`YtDlpUpdateManager.updateStable()` で最新版取得・再実行→更新不可または再失敗時は `youtube:player_client=android` でフォールバック再試行）。
+    - `mergeDownloadedStreams()` に映像無劣化・音声のみ AAC 変換（`-c:v copy -c:a aac -b:a 192k`）のフォールバックを `-c copy` と `-c:v mpeg4` の間へ追加し、YouTube の MP4+WebM(Opus) 結合品質を維持。
+  - テスト追加・更新:
+    - [YouTubeRequestPolicyTest.kt](app/src/test/java/jp/essential/app/feature/downloader/YouTubeRequestPolicyTest.kt)（新規）
+    - [InstagramRequestPolicyTest.kt](app/src/test/java/jp/essential/app/feature/downloader/InstagramRequestPolicyTest.kt)
+    - [YouTubeDownloadDiagnosticTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/YouTubeDownloadDiagnosticTest.kt)（新規）
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`35s`、Lint エラー 0 件）。
+  - **DEX レジスタ検証 (`dexdump`)**: `feature/downloader` 配下の最大レジスタ数 **103**（ART 256 上限未満）。
+  - **JVM 単体テスト (`JUnitCore`: `YouTubeRequestPolicyTest`, `InstagramRequestPolicyTest`, `VideoDownloadPolicyTest`, `PublicUrlPolicyTest`, `TikTokRequestPolicyTest`, `DownloadFileNameTest`)**: **23 tests OK / 0 failures**（`0.061s`）。
+  - **Android 実機 E2E / 結合テスト (`emulator-5554` / `jp.essential.app.debug`)**:
+    - `YouTubeDownloadDiagnosticTest`（`youtube_url = "https://youtu.be/dJIYm9ad49Q?si=vo9MGHrSIfyBTc5q"`, `reset_ytdlp = "1"` で初期同梱状態からの自動復旧を検証）: **1 test OK / 0 failures**（`53.957s`、自動更新 `2026.11.23` 適用・MP4/WebM 取得・FFmpeg 結合・MediaStore 保存まで成功）。
+    - `YtDlpMergeInstrumentedTest` + `DownloaderLayoutTest`: **7 tests OK / 0 failures**（`9.872s`）。
+  - **端末 APK SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `base.apk` の SHA-256 が `92710E388FADDF7F7DECAB814EA35A2353129574274F6D3DB356E405B8FBBBC6` で一致。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補5) — music sheet の採譜・コード推論・手分割の精度向上
+- **変更内容**:
+  - [MusicAudioTranscriber.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicAudioTranscriber.kt):
+    1. **高精細 FFT と背景ノイズ抑圧**: `WINDOW_SIZE = 4096` に 2 倍ゼロパディング（`FFT_SIZE = 8192`・約 2.69 Hz/bin）を採用し、`suppressBackgroundFloor` により広帯域パーカッション・暗騒音フロアを抑圧した純トーン成分を抽出。
+    2. **サブビン放物線補間 & セント差ガウス窓 (`sampleHarmonicAmplitude`)**: ピーク近傍の放物線補間からセント差を計算し、`±42..50 cents` を外れる隣接音の漏れを減衰させ、低音域（82Hz E2 / 87Hz F2 等）の半音分離能を強化。
+    3. **反復的調和追跡 (`extractPolyphonicFramePitches`)**: フレーム内の有力基音を順番に確定（最大 6 音）しつつ 1〜6 次倍音寄与を控えめな係数で残差スペクトルから差し引く方式を導入し、ピアノ・ギター実音の倍音による偽オクターブ誤検出を抑制（実在するオクターブ重音は残存）。
+    4. **時間ギャップ補間 & Re-onset 分割 (`buildTemporalMask`, `extractRawNotesWithReOnset`)**: 1 フレームの瞬間途切れを修復しつつ、発音中のエネルギー再立ち上がり（Re-attack）を検出して同音連打を別音符へ分割。
+    5. **BPM＋拍頭位相推定・動的左右手分離 (`estimateTempoAndPhase`, `assignHandsDynamically`, `quantizeAndMergeNotes`)**: 110 BPM 中心の知覚的テンポ優先重み＋オクターブ補強と 16 分割位相オフセット推定、標準譜面音価（`0.25..4.0` 拍）への自然な丸め、およびグレーゾーン音域（`splitMidi ± 5`）でのボイス連続性を考慮した右手/左手分離を実装。
+    6. **連続クロマ HPCP × ダイアトニック・ビタビ（Viterbi）コード判定 (`extractFrameHpcp`, `estimateKey`, `buildGuitarChordsWithViterbi`)**: `chordTemplates` を 8 種（Maj / m / 7 / m7 / maj7 / sus4 / dim / add9）へ拡充し、非構成音ペナルティ・ベース一致加点・ダイアトニック適合度と Viterbi 遷移最適化を組み合わせ、半小節（2 拍単位）のコードチェンジも検出可能化。
+  - [MusicSheetModels.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicSheetModels.kt): `GuitarChordVoicings.resolve` に `dim` / `add9` の 6 弦ボイシングフォールバックを追加。
+  - [MusicScoreRenderer.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicScoreRenderer.kt): ト音譜表上での小節内複数コード描画とギターコード図での小節・拍ラベル（`M4.3` 等）表示に対応。
+  - [MusicAudioTranscriberTest.kt](app/src/test/java/jp/essential/app/feature/musicsheet/MusicAudioTranscriberTest.kt): 倍音リッチなピアノ減衰波形での倍音ゴースト抑制、E4 4 連打のアタック分割、E2/F2 低音半音識別、`C → G → Am → F/G`（半小節チェンジ含む）コード進行推論・`dim` ボイシングテストを追加。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 1s`、Lint エラー 0 件）。
+  - **DEX レジスタ検証 (`dexdump`)**: `musicsheet` 配下全メソッドの最大レジスタ数 **151**（ART 256 上限未満）。
+  - **JVM 単体テスト (`JUnitCore`：`MusicAudioTranscriberTest`)**: **7 tests OK / 0 failures**（`0.333s`）。
+  - **Android 実機テスト (`emulator-5554` / `MusicSheetScreenTest`)**: **2 tests OK / 0 failures**（`10.892s`）。
+  - **端末 APK SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `base.apk` の SHA-256 が `6FE6A60510BDEC736C8DF35ECAEDBC63F4ECAEA51BFBC38FDF7C5F3D6AECBBB8` で一致。
+  - **画面確認 (`music-sheet-score-v3.png`)**: 譜表レイアウト・ラベル表示崩れなしを目視確認済み。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補6) — Debug 版での常時 LV 60 維持対応
+- **実装内容**:
+  - [AppProgress.kt](app/src/main/java/jp/essential/app/profile/AppProgress.kt):
+    - `MAX_APP_LEVEL = 60` と `maxAppLevelMinXp`（`requiredAppXp(1..59)` の合計 = `251952`）を定義。
+    - `AppProgressStore` 初期化時に `BuildConfig.DEBUG` かつ実アプリ（`applicationContext is Application`）かつ明示的テスト用低XP上書き（`debug_test_explicit_xp_v1`）中でない場合、`total_xp < maxAppLevelMinXp` であれば自動的に `maxAppLevelMinXp`（LV 60）へ引き上げ、`appRewards`（LV 16〜LV 60）を `reward_notice_seen_v1` / `claimed_rewards` へ反映して未読バッジを乱発せずに全 LV 報酬を解放するよう実装。
+    - Release ビルド（`BuildConfig.DEBUG == false`）およびテスト隔離用 `ContextWrapper` 上では従来どおり通常 XP 計算を維持し、`setXp(points)` が明示的に `maxAppLevelMinXp` 未満で呼ばれたときのみテスト用フラグを保持して `maxAppLevelMinXp` 以上に戻された際に解除するよう設計。
+  - [AppUpdateXpTest.kt](app/src/androidTest/java/jp/essential/app/profile/AppUpdateXpTest.kt):
+    - 実機上で XP=0 相当状態から `AppProgressStore(context)` を再初期化した際に LV 60（次レベル必要 XP = 0）へ即到達し、`AppIconManager` の LV60 報酬デザイン（`Ruler of Death`）が永久解放されることを検証する `debugBuildPinsLiveAppToLevel60AndUnlocksRewards` を追加。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 50s`、Lint エラー 0 件）。
+  - **DEX レジスタ検証 (`dexdump`)**: `profile/AppProgress` 配下の最大レジスタ数 **28**（ART 256 上限未満）。
+  - **Android 実機テスト (`emulator-5554` / `jp.essential.app.debug`)**:
+    - `AppUpdateXpTest`: **2 tests OK / 0 failures**。
+    - `ProfileLayoutTest`: **2 tests OK / 0 failures**（プロフィール画面上の `LV 60`・`次のLVまで 0 XP（最大レベル）`・`総XP 251952` を実機検証）。
+    - `AppDesignUpdateTrialTest`: **4 tests OK / 0 failures**。
+    - `AppDesignQrTest`（PC スモーク 1 件除く 5 メソッド）: **5 tests OK / 0 failures**。
+    - `RewardNoticeStoreTest` / `XpVoucherRedemptionTest`: `RewardNoticeStoreTest` 最初の 3 件は OK、固定 QR フィクスチャ（`xp-voucher-fixture.txt`）を使う 3 件（`RewardNoticeStoreTest#updateAndQrXpNoticesPersistAndNeverRepeat` 1 件＋`XpVoucherRedemptionTest` 2 件）は端末日付（2026-11-29）に対する署名フィクスチャ有効期限切れエラー（`有効期限切れ、または端末の日時が正しくありません`）で失敗。
+  - **画面確認 (`profile-level-layout.png`)**: プロフィール画面に `LV 60` / `次のLVまで 0 XP（最大レベル）` / `総XP 251952` と満タンの XP バーが表示されることを目視確認済み。
+  - **端末 APK SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `base.apk` の SHA-256 が `F20A6BF5B3418ECC081E1E2D66C0FC5994E5D33154BBBA5558CBAFFD07E20584` で一致。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補7) — music sheet の Yamaha Piano Sheet Converter 相当への採譜精度大幅強化
+- **抜本改修内容**:
+  - [MusicAudioExtractor.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicAudioExtractor.kt):
+    - `decodeMonoPcm` および `tryReadWaveFile` で 44.1kHz / 48kHz から解析用 22,050Hz へダウンサンプリングする前段に `applyBiquadLowPassInPlace`（2 次 Butterworth LPF、カットオフ `targetSampleRate * 0.44` ≈ 9.7kHz）を追加し、高域シンバルや倍音がナイキスト折り返しノイズ（エイリアシング）として中低音へ降ってくる劣化を防止。
+  - [MusicAudioTranscriber.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicAudioTranscriber.kt):
+    1. **DC 除去・低音量正規化 (`removeDcOffsetAndCheckEnergy`)**: 録音の DC バイアス除去および小音量音源のダイナミック正規化。
+    2. **デュアル解像度 STFT ＋ 2 次元 HPSS (`computeDualResHpss`)**:
+       - 中高音域用の短窓（`4096 → 8192pt FFT`、`HOP 512`）と低音域（`MIDI <= 56`）用の長窓（`8192 → 16384pt FFT`、`1.34 Hz/bin`）を併用。
+       - STFT 上で時間方向 vs 周波数方向のトリム平均 Wiener マスクによる **HPSS（調和成分・打楽器成分分離）** を実装し、ドラム・スネア・ハイハット等の非調波ノイズを分離除去して調和成分（`shortHarmonic` / `bassHarmonic`）と打楽器フラックス（`percussiveFlux`）を取得。
+    3. **全体チューニング偏差自動補正 (`estimateTuningOffsetCents`)**: 楽曲全体の基準ピッチズレ（±42 cents、例 A4=447Hz）をヒストグラム平滑化により自動検出し、全音高・HPCP の基準周波数を動的補正。
+    4. **ファントム低音抑制・対数コンプレッション付き反復調和追跡 (`extractPolyphonicWithDualAndPhantomGuard`)**: 2 倍音に対して基音が不自然に弱い偽サブオクターブ（Phantom Bass）を遮断し、対数圧縮強度で出力。
+    5. **局所適応しきい値 (`buildLocalAdaptiveMask`) & 時間ボケなし生アタック Re-onset 分割 (`extractRawNotesWithReOnset`)**:
+       - 前後 ±50 フレーム（約 2.3 秒）の局所適応しきい値により静かなパート（A メロ）と大音量サビの両立を実現。
+       - HPSS 平滑化前の純粋なピッチ別アタック包絡（`rawPitchAttack`）と広帯域打撃抑止を組み合わせて同音連打を正確に分割。
+    6. **ピアノ演奏整理フィルタ (`cleanAndBalancePianoArrangement`)**: 半音隣接の微弱共鳴クラッシュ除去、非調短スパイク除去、左手最大 3 音・右手最大 4 音（1 オクターブスパン以内優先）の演奏可能整理を実施。
+    7. **HPSS 純調和 HPCP ＋ Viterbi コード・BPM 位相推論**: 打撃音除去済みスペクトルからチューニング補正付き HPCP を抽出し、テンポ（`58..180 BPM`）と半小節コードチェンジを最適化。
+  - [MusicAudioTranscriberTest.kt](app/src/test/java/jp/essential/app/feature/musicsheet/MusicAudioTranscriberTest.kt):
+    - 実楽曲相当の過酷ケース 4 件（ドラム混在ミックス・+27 cents チューニングズレ・小音量 A メロ＋大音量サビ強弱差・5 度和音における偽低音防止）を追加し全 11 テストへ拡張。
+- **検証結果**:
+  - **JVM 精度単体テスト (`JUnitCore`: `MusicAudioTranscriberTest`)**: **11 tests OK / 0 failures**（`0.689s`）。
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 59s`、Lint エラー 0 件）。
+  - **DEX レジスタ検証 (`dexdump`)**: `musicsheet` 配下の最大レジスタ数 **151**（ART 256 上限未満）。
+  - **Android 実機テスト (`emulator-5554` / `MusicSheetScreenTest`)**: **2 tests OK / 0 failures**（`10.797s`）。
+  - **端末 APK SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `base.apk` の SHA-256 が `0369D34DC5B256B3A90781ED35F6D06585BFF2C6E98E9FEBBE3C0F1BAEE558DA` で一致。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補8) — music sheet 実行時クラッシュ（OOM ＆ メインスレッド解析）の修正
+- **原因（実機クラッシュログより特定）**:
+  - `logcat -b crash` にて `FATAL EXCEPTION: main` / `java.lang.OutOfMemoryError`（target/growth limit `201326592` 超過、`MusicAudioTranscriber.computeDualResHpss` 呼び出し箇所および `DefaultMusicSheetPipeline.buildScoreFromInput` at `MusicSheetScreen.kt:85`）を確認。
+  - 長時間音源の解析時に STFT の全フレームスペクトル行列（`rawShort` / `shortHarmonic` / `bassHarmonic`）を同時にヒープ保持して 201MB 上限を超過していたこと、および `DefaultMusicSheetPipeline.buildScoreFromInput` が `Dispatchers.Default` へ切り替えず UI スレッド上で FFT 解析を実行していたことが原因。
+- **修正内容**:
+  - [MusicAudioTranscriber.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicAudioTranscriber.kt):
+    - `monoSamples` の丸ごと複製を廃したコピーレス DC オフセット・ゲイン算出（`computeSignalNormalization`）へ変更。
+    - 均等最大 64 点サンプリングによるチューニング／雑音フロア推定（`estimateTuningAndNoiseFloor`）を追加。
+    - 全フレーム分のスペクトル配列を保持する方式から、11 フレーム（`HPSS_TIME_HALF = 5`）リングバッファのみで短窓 STFT ＋ 2D HPSS ＋ 長窓低音解析を逐次実行するストリーミング方式（`streamDualResHpssAndExtract`）へ刷新し、保持データを `FloatArray` の必要最小限（ノート行列・生アタック包絡・HPCP）のみへ圧縮して大幅な省メモリ化を達成。
+  - [MusicSheetScreen.kt](app/src/main/java/jp/essential/app/feature/musicsheet/MusicSheetScreen.kt):
+    - `DefaultMusicSheetPipeline.buildScoreFromInput` を `withContext(Dispatchers.Default)` で実行するよう修正し、さらに `processInputFile` / `launchExport` に `OutOfMemoryError` 捕捉時の安全エラー通知を追加。
+  - [MusicSheetScreenTest.kt](app/src/androidTest/java/jp/essential/app/feature/musicsheet/MusicSheetScreenTest.kt):
+    - 解析上限時間フル尺の 4 分（240 秒）WAV 音源を `DefaultMusicSheetPipeline` で実機解析する `transcribesFourMinuteAudioOnDeviceWithoutOom` を追加。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 9s`、Lint エラー 0 件）。
+  - **DEX レジスタ検証 (`dexdump`)**: `musicsheet` 配下の最大レジスタ数 **151**（ART 256 上限未満）。
+  - **JVM 精度単体テスト (`JUnitCore`: `MusicAudioTranscriberTest`)**: **11 tests OK / 0 failures**（`0.8s`）。
+  - **Android 実機テスト (`emulator-5554` / `MusicSheetScreenTest`)**: **3 tests OK / 0 failures**（`19.107s`、4 分 WAV 採譜テスト含む）、テスト後の `logcat -b crash` は空（クラッシュ 0 件）。
+  - **端末 APK SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `base.apk` の SHA-256 が `B43C63A9CC9F06522358CB7550120B733BCDAE83DC335F164624534AD35AA84A` で一致。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補9) — music sheet 機能の完全削除
+- **削除・修正内容**:
+  - 以下の `musicsheet` 関連ディレクトリ・全ファイルを削除:
+    - `app/src/main/java/jp/essential/app/feature/musicsheet/`（`MusicSheetModels.kt`, `MusicAudioExtractor.kt`, `MusicAudioRecorder.kt`, `MusicAudioTranscriber.kt`, `MusicScoreRenderer.kt`, `MusicRollVideoExporter.kt`, `MusicSheetScreen.kt`）
+    - `app/src/test/java/jp/essential/app/feature/musicsheet/`（`MusicAudioTranscriberTest.kt`）
+    - `app/src/androidTest/java/jp/essential/app/feature/musicsheet/`（`MusicSheetScreenTest.kt`）
+  - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt):
+    - `EssentialSymbol.MusicSheet`（列挙値およびアイコン描画）、`FeatureRoute.MusicSheet`（`music_sheet`）、`HomeScreen` の `FeatureItem`、`FeaturesScreen` の `ProgressiveWidget(17)` カード、および `IconWindowContent` / `displayName` / `accentColor` / `symbol` 分岐を削除。
+  - `app/src` 配下で `MusicSheet` / `music_sheet` / `musicsheet` の残存参照がないことを確認（0 件）。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 49s`、Lint エラー 0 件）。
+  - **端末 APK SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `emulator-5554` 上 `base.apk` の SHA-256 が `691F3B1532278A3DA45CD11BF0E6F9834849ACCB411AE1BDA2214D616F32EBC7` で一致。
+  - **Android 実機確認 (`emulator-5554` / `jp.essential.app.debug`)**: `ProfileLayoutTest`（2/2 OK）・`DownloaderLayoutTest`（2/2 OK）・`RunNavigationTest`（2/2 OK）・`NewWidgetsNavigationTest`（3 件中 2 件 OK、`qrGenerationRendersInMainActivity` 1 件は既存の QR 入力欄 `EditableText` 末尾空白によるバリデーション表示で失敗）。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-29 JST (追補10) — コード整理および Essential v0.7.2 リリース公開準備
+- **整理・変更内容**:
+  - 不要な新規デバッグログ出力が `app/src/main` 配下の変更に含まれないこと、`musicsheet` 関連残存参照が 0 件であることを確認。
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `31` → `32`、`versionName` を `"0.7.1"` → `"0.7.2"` へ更新。
+  - [.github/release-notes/v0.7.2.md](.github/release-notes/v0.7.2.md): v0.7.2 の変更内容（ダウンローダー YouTube 対応強化・Videodesk 黒画面修正・Photodesk/Lightdesk クラッシュ解消＆画像限定・ファイル参照変更ボタン・Run 自動計測＆8,000歩目標・Debug LV60維持）を作成。
+- **ビルド・テスト最終検証 (`ver0.7.2`)**:
+  - **フルビルド (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin :app:assembleRelease --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 13s`・124 tasks、`lintDebug` エラー 0 件、`lintVitalRelease` 通過、R8 縮小済み Release APK 生成確認：`arm64-v8a = 82.85 MB`, `armeabi-v7a = 93.63 MB`, `x86 = 104.58 MB`, `x86_64 = 86.51 MB`）。
+  - **全 JVM 単体テスト (`JUnitCore`)**: **495 tests OK / 0 failures**（`2.505s`）。
+  - **端末 Debug APK (`jp.essential.app.debug` / `0.7.2-debug`) SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と `emulator-5554` 上 `base.apk` の SHA-256 が `5F7E90BEE3990DFDE2520CCE5EA2FBEFB976EDB0814FBCFB406E8FD6DD72F83A` で一致。

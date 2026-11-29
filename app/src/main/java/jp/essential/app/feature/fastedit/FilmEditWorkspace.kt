@@ -553,8 +553,12 @@ internal fun FilmEditWorkspace(
                             contentAlignment = Alignment.Center,
                         ) {
                             val frameHost = LocalFilmVideoPreviewHost.current
+                            val fallbackThumb = remember(file.uri, isBlankClip, thumbnails) {
+                                if (isBlankClip) null else thumbnails.firstOrNull()?.takeUnless { it.isRecycled }
+                            }
                             val heldFrame = frameHost?.heldFrameFor(previewIdentity)
-                            val holdBlocking = !previewSuspended && heldFrame != null && (!frameReady || seeking || awaitingInitialSeek)
+                            val bridgeFrame = heldFrame ?: if (!frameReady || seeking || awaitingInitialSeek) fallbackThumb else null
+                            val holdBlocking = !previewSuspended && bridgeFrame != null && (!frameReady || seeking || awaitingInitialSeek)
                             // シーク完了後の実描画確定（および並び替え時のSurface再接続）まで、常に背景へ静止画を残して暗転を防ぐ。
                             LaunchedEffect(heldFrame, previewIdentity, frameReady, seeking, awaitingInitialSeek) {
                                 if (heldFrame != null && frameReady && !seeking && !awaitingInitialSeek) {
@@ -563,9 +567,10 @@ internal fun FilmEditWorkspace(
                                     frameHost.clearHeldFrame(previewIdentity)
                                 }
                             }
-                            if (!previewSuspended && heldFrame != null) {
+                            if (!previewSuspended && bridgeFrame != null) {
+                                val bridgeBitmap = remember(bridgeFrame) { bridgeFrame.asImageBitmap() }
                                 Image(
-                                    heldFrame.asImageBitmap(),
+                                    bridgeBitmap,
                                     null,
                                     Modifier.fillMaxSize().graphicsLayer { alpha = clipOpacity },
                                     contentScale = androidx.compose.ui.layout.ContentScale.Fit,
@@ -645,9 +650,6 @@ internal fun FilmEditWorkspace(
                                             onEnded = { finishPlayback() },
                                             onFrameAvailable = {
                                                 frameReady = true
-                                                if (!seeking && !awaitingInitialSeek) {
-                                                    frameHost?.clearHeldFrame(previewIdentity)
-                                                }
                                             },
                                             brightness = activeSettings.brightness,
                                             saturation = activeSettings.saturation,

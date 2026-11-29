@@ -12,9 +12,13 @@ internal data class RunRecord(val date: String, val steps: Long = 0, val distanc
 }
 
 /** 登録直後や日付変更、端末再起動時は基準を取り直し、未観測期間を加算しない。 */
-internal class RunCounter {
-    private var previous: Long? = null
-    private var previousDate: String? = null
+internal class RunCounter(
+    private var previous: Long? = null,
+    private var previousDate: String? = null,
+) {
+    val lastTotal: Long? get() = previous
+    val lastDate: String? get() = previousDate
+
     fun accept(total: Long, date: String): Long {
         if (total < 0) return 0
         val last = previous

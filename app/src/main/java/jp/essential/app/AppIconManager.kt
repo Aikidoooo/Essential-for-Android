@@ -1,8 +1,14 @@
 package jp.essential.app
 
+import android.app.Activity
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import androidx.annotation.DrawableRes
 
 /** レベルや期間限定QRで解放する背景の設定。 */
 internal data class AppIconOption(
@@ -99,6 +105,50 @@ internal object AppIconManager {
 
     fun apply(context: Context, requested: AppIconOption) {
         save(context, if (available(context, requested)) requested else load(context))
+    }
+
+    /** 表示モードに応じたタスクスイッチャー用アイコンのリソースIDを返す。 */
+    @DrawableRes
+    fun taskDescriptionIconRes(dark: Boolean): Int =
+        if (dark) R.drawable.essential_icon_dark else R.drawable.essential_icon
+
+    /** 最近のアプリ一覧に表示するタスクのラベルとアイコンを現在のテーマへ同期する。 */
+    fun applyTaskDescription(activity: Activity, dark: Boolean) {
+        val label = activity.getString(R.string.app_name)
+        val iconRes = taskDescriptionIconRes(dark)
+        val description = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                ActivityManager.TaskDescription.Builder()
+                    .setLabel(label)
+                    .setIcon(iconRes)
+                    .build()
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                @Suppress("DEPRECATION")
+                ActivityManager.TaskDescription(label, iconRes)
+            }
+            else -> {
+                val targetSize = activity.getSystemService(ActivityManager::class.java)
+                    ?.launcherLargeIconSize?.coerceIn(96, 256) ?: 192
+                val decoded = BitmapFactory.decodeResource(activity.resources, iconRes)
+                val icon = decoded?.let { source ->
+                    if (source.width <= targetSize && source.height <= targetSize) {
+                        source
+                    } else {
+                        Bitmap.createScaledBitmap(source, targetSize, targetSize, true).also {
+                            if (it !== source) source.recycle()
+                        }
+                    }
+                }
+                @Suppress("DEPRECATION")
+                if (icon != null) {
+                    ActivityManager.TaskDescription(label, icon)
+                } else {
+                    ActivityManager.TaskDescription(label)
+                }
+            }
+        }
+        activity.setTaskDescription(description)
     }
 
     /** 表示モードをランチャーに反映し、更新前に選ばれた報酬用ランチャーを無効化する。 */

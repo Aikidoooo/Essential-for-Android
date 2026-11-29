@@ -14,6 +14,15 @@ class RunRecordTest {
         assertEquals(0L, counter.accept(20, "2026-10-25"))
         assertEquals(4L, counter.accept(24, "2026-10-25"))
     }
+    @Test fun counterAcceptsOfflineDeltaFromPersistedAnchor() {
+        val counter = RunCounter(previous = 1000L, previousDate = "2026-10-24")
+        assertEquals(150L, counter.accept(1150L, "2026-10-24"))
+        assertEquals(1150L, counter.lastTotal)
+        assertEquals("2026-10-24", counter.lastDate)
+        assertEquals(0L, counter.accept(25L, "2026-10-24"))
+        assertEquals(0L, counter.accept(40L, "2026-10-25"))
+        assertEquals(5L, counter.accept(45L, "2026-10-25"))
+    }
     @Test fun estimateAccumulatesWithoutChangingExistingMemo() {
         val record = RunRecord("2026-10-24", memo = "公園").addSteps(1000, 70.0, 60.0)
         assertEquals(1000L, record.steps)

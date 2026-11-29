@@ -48,9 +48,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isDarkAppearance(): Boolean {
+        val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
+        val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        return preferences.getBoolean("dark_theme", systemDark)
+    }
+
     private fun applyDarkAppearance(dark: Boolean) {
         getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("dark_theme", dark).apply()
         AppIconManager.syncLauncherAppearance(this, dark)
+        AppIconManager.applyTaskDescription(this, dark)
         val savedOption = AppIconManager.load(this)
         appIconOption = savedOption
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -71,8 +78,7 @@ class MainActivity : ComponentActivity() {
     private fun applyWindowBackground(option: AppIconOption) {
         window.setBackgroundDrawable(android.graphics.drawable.GradientDrawable(
             android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-            option.backgroundColors(getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("dark_theme",
-                resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)),
+            option.backgroundColors(isDarkAppearance()),
         ))
     }
 
@@ -101,9 +107,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         homeShortcut.value = preferences.getString("home_shortcut_feature", FEATURE_DOWNLOADER) ?: FEATURE_DOWNLOADER
-        val initialDark = preferences.getBoolean("dark_theme", resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        val initialDark = isDarkAppearance()
         // 初回Compose描画とクロスフェードの下地を、保存済みテーマに合わせる。
         appIconOption = AppIconManager.load(this)
+        AppIconManager.applyTaskDescription(this, initialDark)
         lifecycleScope.launch(Dispatchers.IO) {
             AppIconManager.syncLauncherAppearance(applicationContext, initialDark)
         }
@@ -153,6 +160,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // HyperOSの省電力・画面復帰後も、実際の対応モードから描画設定を再適用する。
         applyAutomaticMotionRate()
+        AppIconManager.applyTaskDescription(this, isDarkAppearance())
     }
 
     override fun onDestroy() {

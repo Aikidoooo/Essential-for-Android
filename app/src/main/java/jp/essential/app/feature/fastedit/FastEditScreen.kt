@@ -171,6 +171,12 @@ private fun FastEditScreenContent(
             busy = true
             try {
                 val selected = withContext(Dispatchers.IO) { files.inspect(uri) }
+                if ((launchMode == FastEditLaunchMode.Photoshop || launchMode == FastEditLaunchMode.Lightroom) &&
+                    selected.type != ReferencedMediaType.Image
+                ) {
+                    message = "画像ファイルを選択してください"
+                    return@launch
+                }
                 val (preparedFile, preparedProject) = preparePickedForEditor(selected)
                 loadedProject = preparedProject; file = preparedFile; importRevision++; settings = FastEditSettings(); result = null
                 rendered?.delete(); rendered = null; message = null
@@ -212,13 +218,13 @@ private fun FastEditScreenContent(
         if (openPhotoLibraryOnLaunch && !launchedPhotoLibrary && sharedPhotoUri.isNullOrBlank() && file == null && !busy) {
             launchedPhotoLibrary = true
             val mediaType = when (launchMode) {
-                FastEditLaunchMode.Premiere, FastEditLaunchMode.Lightroom -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
-                FastEditLaunchMode.Photoshop -> ActivityResultContracts.PickVisualMedia.ImageOnly
+                FastEditLaunchMode.Premiere -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                FastEditLaunchMode.Photoshop, FastEditLaunchMode.Lightroom -> ActivityResultContracts.PickVisualMedia.ImageOnly
                 FastEditLaunchMode.All -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
             }
             val request = PickVisualMediaRequest(mediaType)
             if (pickerOverrides != null) pickerOverrides.photos(request) { uri -> if (uri != null) acceptPickedFile(uri) }
-            else mediaLibraryPicker.launch(request)
+            else runCatching { mediaLibraryPicker.launch(request) }
         }
     }
     LaunchedEffect(sharedPhotoUri, sharedPhotoRevision) {
@@ -263,8 +269,8 @@ private fun FastEditScreenContent(
     }
     fun importFile() {
         val types = when (launchMode) {
-            FastEditLaunchMode.Premiere, FastEditLaunchMode.Lightroom -> arrayOf("video/*", "image/*")
-            FastEditLaunchMode.Photoshop -> arrayOf("image/*")
+            FastEditLaunchMode.Premiere -> arrayOf("video/*", "image/*")
+            FastEditLaunchMode.Photoshop, FastEditLaunchMode.Lightroom -> arrayOf("image/*")
             FastEditLaunchMode.All -> arrayOf("video/*", "audio/*", "image/*")
         }
         if (pickerOverrides != null) pickerOverrides.files(types, acceptPickedFile)

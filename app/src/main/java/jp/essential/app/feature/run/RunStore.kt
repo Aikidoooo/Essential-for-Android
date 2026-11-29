@@ -47,4 +47,18 @@ internal class RunStore(context: Context) {
     }
     fun history(): List<RunRecord> = prefs.all.keys.filter { it.startsWith("day_") }
         .sortedDescending().take(30).map { read(it.removePrefix("day_")) }
+
+    fun readSensorAnchor(): Pair<Long, String>? {
+        val total = prefs.getLong("sensor_total", -1L)
+        val date = prefs.getString("sensor_date", null)
+        return if (total >= 0L && !date.isNullOrBlank()) total to date else null
+    }
+
+    fun saveSensorAnchor(total: Long, date: String) {
+        if (total < 0L || date.isBlank()) return
+        prefs.edit()
+            .putLong("sensor_total", total)
+            .putString("sensor_date", date)
+            .apply()
+    }
 }

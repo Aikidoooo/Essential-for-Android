@@ -306,12 +306,27 @@ private fun FilmProjectWorkspaceContent(
     }
 
     val videoHost = LocalFilmVideoPreviewHost.current
+    val transitionThumbnails = remember { mutableMapOf<Uri, List<android.graphics.Bitmap>>() }
+    fun holdForTransition(targetClipId: String, localPosition: Long = 0L) {
+        val targetClip = project.clips.firstOrNull { it.id == targetClipId }
+        if (targetClip != null && isFilmBlankClip(targetClip.file)) {
+            videoHost?.clearHeldFrame(targetClipId)
+            return
+        }
+        val thumbs = targetClip?.let { transitionThumbnails[it.file.uri] }.orEmpty()
+        val thumb = (if (thumbs.isNotEmpty() && targetClip != null && targetClip.durationMillis > 0L) {
+            val ratio = (localPosition.toFloat() / targetClip.durationMillis.toFloat()).coerceIn(0f, 1f)
+            thumbs[(ratio * (thumbs.size - 1)).roundToInt().coerceIn(0, thumbs.lastIndex)]
+        } else thumbs.firstOrNull())?.takeUnless { it.isRecycled }
+        videoHost?.holdTransitionFrameFor(
+            targetClipId = targetClipId,
+            outgoingClipId = project.selected.id,
+            fallbackThumbnail = thumb,
+        )
+    }
     fun select(id: String, play: Boolean = false, localPosition: Long = 0L) {
         if (project.selected.id != id) {
-            val target = project.clips.firstOrNull { it.id == id }
-            if (target != null && target.sourcePhoto == null && target.freeze == null && !isFilmBlankClip(target.file)) {
-                videoHost?.holdPrimaryFrameFor(target.id)
-            }
+            holdForTransition(id, localPosition)
         }
         project = project.copy(selectedId = id)
         sourcePosition = project.selected.sourceAtLocal(localPosition)
@@ -332,10 +347,8 @@ private fun FilmProjectWorkspaceContent(
         val local = (targetTime - project.offsetOf(target.id)).coerceIn(0, target.durationMillis)
         val source = target.sourceAtLocal(local)
         if (project.selected.id != target.id) {
-            if (target.sourcePhoto == null && target.freeze == null && !isFilmBlankClip(target.file)) {
-                videoHost?.holdPrimaryFrameFor(target.id)
-            }
-            select(target.id)
+            holdForTransition(target.id, local)
+            select(target.id, play = false, localPosition = local)
         }
         framePosition = targetTime; sourcePosition = source; requestedPosition = source; seekSignal++
         autoPlay = false; playing = false; pauseSignal++
@@ -541,6 +554,7 @@ private fun FilmProjectWorkspaceContent(
                 }
                 val updated = targetProject.replaceSelected(replacementFile, remainder, file.takeIf { it.type == ReferencedMediaType.Image })
                 check(updated != targetProject) { "置き換えられませんでした" }
+                videoHost?.holdTransitionFrameFor(targetClipId = targetId, outgoingClipId = project.selected.id)
                 push(project)
                 project = updated
                 generatedReplacement?.uri?.path?.let { generatedReplacementFiles += File(it) }
@@ -699,7 +713,16 @@ private fun FilmProjectWorkspaceContent(
         }
         value = resolved
     }
-    DisposableEffect(timelineCache) { onDispose { timelineCache.evictAll() } }
+    SideEffect {
+        transitionThumbnails.clear()
+        clipTimelineAssets.forEach { (uri, assets) ->
+            if (assets.frames.isNotEmpty()) transitionThumbnails[uri] = assets.frames
+        }
+        playbackFile?.uri?.let { uri ->
+            if (timelineAssets.frames.isNotEmpty()) transitionThumbnails[uri] = timelineAssets.frames
+        }
+    }
+    DisposableEffect(timelineCache) { onDispose { transitionThumbnails.clear(); timelineCache.evictAll() } }
 
     val globalPosition = projectPosition()
     val preparationFrame = filmPreviewTransitionFrame(project, globalPosition)
@@ -984,6 +1007,7 @@ private fun FilmProjectWorkspaceContent(
                         FilmTool(FilmIcon.Split, "分割", canSplit, width = 62.dp) {
                             val nextProject = splitCandidateProject.split(splitSourcePos)
                             if (nextProject != splitCandidateProject) {
+                                holdForTransition(nextProject.selectedId, 0L)
                                 change(nextProject)
                                 val splitRight = nextProject.selected
                                 val nextSource = splitRight.sourceAtLocal(0L)
@@ -1007,8 +1031,16 @@ private fun FilmProjectWorkspaceContent(
                             change(reordered)
                             framePosition = reordered.offsetOf(clip.id) + currentLocal
                         }
-                        FilmTool(FilmIcon.Add, "複製", !busy && project.clips.size < 64, width = 62.dp) { change(project.duplicateSelected()) }
-                        FilmTool(FilmIcon.Eraser, "削除", !busy && project.clips.size > 1, width = 62.dp) { change(project.removeSelected()) }
+                        FilmTool(FilmIcon.Add, "複製", !busy && project.clips.size < 64, width = 62.dp) {
+                            val nextProject = project.duplicateSelected()
+                            holdForTransition(nextProject.selectedId, 0L)
+                            change(nextProject)
+                        }
+                        FilmTool(FilmIcon.Eraser, "削除", !busy && project.clips.size > 1, width = 62.dp) {
+                            val nextProject = project.removeSelected()
+                            holdForTransition(nextProject.selectedId, 0L)
+                            change(nextProject)
+                        }
                         FilmTool(FilmIcon.Audio, "音声 ${project.audio.size}", !busy, width = 64.dp, active = project.audio.isNotEmpty()) { pauseSignal++; playing = false; audioPanel = true }
                         FilmTool(FilmIcon.File, "置き換え", !busy && !clip.speedCurve && !clip.replacementRemainder, width = 68.dp) { replaceVideo(clip.id) }
                         // 頻用する音声操作までの配置を保ち、追加操作はその後へ置く。

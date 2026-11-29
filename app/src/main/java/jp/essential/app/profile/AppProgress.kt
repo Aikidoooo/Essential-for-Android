@@ -1,10 +1,15 @@
 package jp.essential.app.profile
 
+import android.app.Application
 import android.content.Context
 import android.net.Uri
+import jp.essential.app.BuildConfig
 import java.io.File
 import kotlin.math.floor
 import kotlin.math.round
+
+/** アプリの最大レベル。 */
+const val MAX_APP_LEVEL: Int = 60
 
 /** アプリ全体で共有するレベル情報。 */
 data class AppLevel(
@@ -80,7 +85,7 @@ fun requiredAppXp(level: Int): Int {
 fun calculateAppLevel(totalXp: Int): AppLevel {
     var level = 1
     var remaining = totalXp.coerceAtLeast(0)
-    while (level < 60) {
+    while (level < MAX_APP_LEVEL) {
         val required = requiredAppXp(level)
         if (remaining < required) {
             return AppLevel(level, remaining, required, (remaining.toFloat() / required).coerceIn(0f, 1f))
@@ -88,8 +93,11 @@ fun calculateAppLevel(totalXp: Int): AppLevel {
         remaining -= required
         level++
     }
-    return AppLevel(60, remaining, 0, 1f)
+    return AppLevel(MAX_APP_LEVEL, remaining, 0, 1f)
 }
+
+/** 最大レベル（LV 60）に到達するために必要な累計 XP。 */
+val maxAppLevelMinXp: Int by lazy { (1 until MAX_APP_LEVEL).sumOf(::requiredAppXp) }
 
 /** アプリレベルXP、報酬の受取状態、プロフィールをSharedPreferencesへ保存する。 */
 class AppProgressStore(context: Context) {
@@ -100,9 +108,33 @@ class AppProgressStore(context: Context) {
         migrateRoutineProgress()
         synchronized(updateRewardLock) {
             val editor = preferences.edit()
-            if (recordRewardNotices(editor, loadXp())) editor.apply()
+            var dirty = false
+            val targetMinXp = if (shouldPinDebugMaxLevel()) maxAppLevelMinXp else 0
+            var currentXp = loadXp()
+            var debugUpgraded = false
+            if (targetMinXp > 0 && currentXp < targetMinXp) {
+                currentXp = targetMinXp
+                editor.putInt(KEY_TOTAL_XP, currentXp)
+                // Debug の自動 LV60 引き上げ時は未読通知バッジを乱発させず解放状態のみ記録する。
+                val allRewardLevels = appRewards.map { it.level.toString() }.toSet()
+                val seen = preferences.getStringSet(KEY_NOTICE_SEEN, emptySet()).orEmpty()
+                val claimed = preferences.getStringSet(KEY_CLAIMED_REWARDS, emptySet()).orEmpty()
+                editor.putStringSet(KEY_NOTICE_SEEN, seen + allRewardLevels)
+                editor.putStringSet(KEY_CLAIMED_REWARDS, claimed + allRewardLevels)
+                dirty = true
+                debugUpgraded = true
+            }
+            if (!debugUpgraded && recordRewardNotices(editor, currentXp)) {
+                dirty = true
+            }
+            if (dirty) editor.commit()
         }
     }
+
+    private fun shouldPinDebugMaxLevel(): Boolean =
+        BuildConfig.DEBUG &&
+            applicationContext is Application &&
+            !preferences.getBoolean(KEY_TEST_EXPLICIT_XP, false)
 
     fun loadXp(): Int = preferences.getInt(KEY_TOTAL_XP, 0).coerceAtLeast(0)
 
@@ -155,7 +187,16 @@ class AppProgressStore(context: Context) {
     }
     fun setXp(points: Int) = synchronized(updateRewardLock) {
         val next = points.coerceAtLeast(0)
-        preferences.edit().putInt(KEY_TOTAL_XP, next).also { recordRewardNotices(it, next) }.apply()
+        val editor = preferences.edit().putInt(KEY_TOTAL_XP, next)
+        if (BuildConfig.DEBUG && applicationContext is Application) {
+            if (next < maxAppLevelMinXp) {
+                editor.putBoolean(KEY_TEST_EXPLICIT_XP, true)
+            } else {
+                editor.remove(KEY_TEST_EXPLICIT_XP)
+            }
+        }
+        recordRewardNotices(editor, next)
+        editor.commit()
     }
 
     /** 使用済みIDとXPを同一コミットで保存し、連打や同時受取で二重加算しない。 */
@@ -283,6 +324,7 @@ class AppProgressStore(context: Context) {
         val updateRewardLock = Any()
         const val KEY_UPDATE_VERSION = "update_reward_version"
         const val KEY_TOTAL_XP = "total_xp"
+        const val KEY_TEST_EXPLICIT_XP = "debug_test_explicit_xp_v1"
         const val KEY_CLAIMED_REWARDS = "claimed_rewards"
         const val KEY_ROUTINE_MIGRATED = "routine_progress_migrated_v1"
     }

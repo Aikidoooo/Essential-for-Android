@@ -1,5 +1,6 @@
 package jp.essential.app.feature.run
 
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -18,9 +19,12 @@ class RunNavigationTest {
     @get:Rule val compose = createEmptyComposeRule()
     @Test fun opensDashboardAndTokyoWithoutRemovedPanels() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.ACTIVITY_RECOGNITION)
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).putExtra("open_feature", "run")).use {
             compose.onNodeWithText("Run").assertIsDisplayed()
-            compose.onNodeWithText("開始").assertIsDisplayed()
+            compose.onNodeWithText("開始").assertDoesNotExist()
+            compose.onNodeWithText("停止").assertDoesNotExist()
             compose.onNodeWithText("steps").assertIsDisplayed()
             compose.onNodeWithText("kcal").assertIsDisplayed()
             compose.onNodeWithText("mins").assertIsDisplayed()

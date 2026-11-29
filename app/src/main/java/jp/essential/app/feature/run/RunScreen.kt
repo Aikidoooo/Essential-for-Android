@@ -42,8 +42,8 @@ fun RunScreen(onBack: () -> Unit) {
     fun permitted() = Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(context,
         Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
     var permission by remember { mutableStateOf(permitted()) }
+    var permissionRequested by rememberSaveable { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    var enabled by rememberSaveable { mutableStateOf(false) }
     var registered by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var date by remember { mutableStateOf(LocalDate.now().toString()) }
@@ -63,9 +63,15 @@ fun RunScreen(onBack: () -> Unit) {
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { mapFailed = true }
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        permission = it; enabled = it
-        message = if (it) null else "身体活動の権限を許可してください"
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permission = granted
+        message = if (granted) null else "身体活動の権限を許可してください"
+    }
+    LaunchedEffect(permission, resumed, sensor) {
+        if (!permission && resumed && sensor != null && !permissionRequested) {
+            permissionRequested = true
+            launcher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+        }
     }
     BackHandler(onBack = onBack)
     DisposableEffect(owner) {
@@ -99,22 +105,31 @@ fun RunScreen(onBack: () -> Unit) {
             last = now
         }
     }
-    DisposableEffect(enabled, permission, resumed, sensor, regions) {
-        val counter = RunCounter()
+    DisposableEffect(permission, resumed, sensor, regions) {
+        val storedAnchor = store.readSensorAnchor()
+        val counter = RunCounter(storedAnchor?.first, storedAnchor?.second)
+        var initialSyncHandled = false
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val total = event.values.firstOrNull()?.takeIf { it.isFinite() && it >= 0 }?.toLong() ?: return
                 updateDate()
                 val delta = counter.accept(total, date)
                 if (delta > 0) {
-                    record = record.addSteps(delta, store.strideCm, store.weightKg)
-                    journey = store.saveWalking(record, prefectures)
+                    var updated = record.addSteps(delta, store.strideCm, store.weightKg)
+                    // 画面を閉じていた間の端末累積歩数増分は標準的な歩行ペース（600ms/歩）で歩行時間へ反映する。
+                    if (!initialSyncHandled) {
+                        updated = updated.copy(activeMillis = updated.activeMillis + (delta * 600L).coerceAtMost(86_400_000L))
+                    }
+                    record = updated
+                    journey = store.saveWalking(updated, prefectures)
                 }
+                initialSyncHandled = true
+                store.saveSensorAnchor(total, date)
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
         registered = false
-        if (enabled && permission && resumed && sensor != null && regions.isNotEmpty()) {
+        if (permission && resumed && sensor != null && regions.isNotEmpty()) {
             try {
                 registered = manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
                 message = if (registered) null else "歩数センサーを開始できません"
@@ -128,13 +143,7 @@ fun RunScreen(onBack: () -> Unit) {
     LazyColumn(Modifier.fixedHeaderMask().fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(bottom = 36.dp)) {
         fixedHeader {
-            FeatureHeader("Run", onBack, actions = {
-                WidgetButton(if (enabled) "停止" else "開始", enabled = sensor != null && regions.isNotEmpty()) {
-                    if (enabled) enabled = false
-                    else if (permitted()) { permission = true; enabled = true; message = null }
-                    else launcher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                }
-            })
+            FeatureHeader("Run", onBack)
         }
         item { RunDashboard(record) }
         item {
@@ -143,6 +152,13 @@ fun RunScreen(onBack: () -> Unit) {
                 if (moved != journey) { journey = moved; store.saveJourney(moved) }
             } else if (mapFailed) WidgetButton("地図を再読み込み") { loadAttempt++ }
             else Box(Modifier.fillMaxWidth().height(240.dp)) { CircularProgressIndicator() }
+        }
+        if (!permission && sensor != null) {
+            item {
+                WidgetButton("身体活動の権限を許可") {
+                    launcher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                }
+            }
         }
         val notice = message ?: if (sensor == null) "歩数センサー非対応" else null
         if (notice != null) item { Text(notice, style = MaterialTheme.typography.bodySmall) }

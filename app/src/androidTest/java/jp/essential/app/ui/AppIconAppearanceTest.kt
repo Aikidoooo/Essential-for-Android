@@ -79,5 +79,10 @@ class AppIconAppearanceTest {
         assertEquals(AppIconManager.launcherClassName(alias), activities.single().activityInfo.name)
         val icon = if (dark) jp.essential.app.R.drawable.essential_icon_dark else jp.essential.app.R.drawable.essential_icon
         assertEquals(icon, activities.single().iconResource)
+        val activityManager = context.getSystemService(android.app.ActivityManager::class.java)
+        val currentTask = activityManager?.appTasks?.firstOrNull()?.taskInfo?.taskDescription
+        if (currentTask != null) {
+            assertEquals(context.getString(jp.essential.app.R.string.app_name), currentTask.label)
+        }
     }
 }
