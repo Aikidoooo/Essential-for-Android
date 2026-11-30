@@ -15,11 +15,11 @@ internal data class RunJourney(
         (areaKm2 - prefectures.filter { it.id in completed }.sumOf { it.areaKm2 }).coerceAtLeast(0.0)
     fun fraction(prefectures: List<RunPrefecture>): Double {
         if (currentId in completed) return 1.0
-        val target = prefectures.first { it.id == currentId }
+        val target = prefectures.firstOrNull { it.id == currentId } ?: return 0.0
         return (remainingArea(prefectures) / target.areaKm2).coerceIn(0.0, 1.0)
     }
     fun settle(prefectures: List<RunPrefecture>): RunJourney {
-        val target = prefectures.first { it.id == currentId }
+        val target = prefectures.firstOrNull { it.id == currentId } ?: return this
         return if (currentId !in completed && remainingArea(prefectures) + 1e-8 >= target.areaKm2)
             copy(completed = completed + currentId) else this
     }

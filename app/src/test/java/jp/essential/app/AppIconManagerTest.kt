@@ -34,5 +34,7 @@ class AppIconManagerTest {
     fun taskDescriptionIconResMatchesAppearanceMode() {
         assertEquals(R.drawable.essential_icon, AppIconManager.taskDescriptionIconRes(dark = false))
         assertEquals(R.drawable.essential_icon_dark, AppIconManager.taskDescriptionIconRes(dark = true))
+        assertEquals(R.mipmap.ic_essential_app, AppIconManager.launcherIconRes(dark = false))
+        assertEquals(R.mipmap.ic_essential_app_dark, AppIconManager.launcherIconRes(dark = true))
     }
 }

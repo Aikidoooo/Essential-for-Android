@@ -1,14 +1,15 @@
 package jp.essential.app.feature.run
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
-import android.content.pm.PackageManager
+import android.content.Intent
 import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -35,132 +36,152 @@ import java.time.LocalDate
 @Composable
 fun RunScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val store = remember { RunStore(context.applicationContext) }
+    val appContext = context.applicationContext
     val manager = remember { context.getSystemService(Context.SENSOR_SERVICE) as SensorManager }
     val sensor = remember { manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) }
     val owner = LocalLifecycleOwner.current
-    fun permitted() = Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(context,
-        Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
-    var permission by remember { mutableStateOf(permitted()) }
+    val snapshot by RunStepSyncCoordinator.snapshot.collectAsState()
+    var permission by remember { mutableStateOf(RunStepSyncCoordinator.hasActivityPermission(context)) }
     var permissionRequested by rememberSaveable { mutableStateOf(false) }
+    var manualPermissionTap by remember { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    var registered by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var date by remember { mutableStateOf(LocalDate.now().toString()) }
-    var record by remember { mutableStateOf(store.read(date)) }
-    val latestRecord by rememberUpdatedState(record)
     var regions by remember { mutableStateOf<List<RunMapRegion>>(emptyList()) }
-    var journey by remember { mutableStateOf(RunJourney()) }
     var mapFailed by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableIntStateOf(0) }
     val prefectures = remember(regions) { regions.map { it.prefecture } }
+
+    LaunchedEffect(Unit) {
+        RunStepSyncCoordinator.refreshFromStore(appContext)
+        RunStepSyncCoordinator.syncOnAppOpen(appContext)
+    }
+
     LaunchedEffect(loadAttempt) {
         mapFailed = false
         try {
-            regions = loadRunMap(context.applicationContext)
-            journey = store.journey(regions.map { it.prefecture })
-            store.saveJourney(journey)
-        } catch (error: CancellationException) { throw error }
-        catch (_: Exception) { mapFailed = true }
+            regions = loadRunMap(appContext)
+            RunStepSyncCoordinator.refreshFromStore(appContext, prefectures = regions.map { it.prefecture })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            mapFailed = true
+        }
     }
+
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permission = granted
-        message = if (granted) null else "身体活動の権限を許可してください"
+        if (granted) {
+            manualPermissionTap = false
+            message = null
+            RunStepSyncCoordinator.syncOnAppOpen(appContext)
+        } else {
+            val activity = context as? Activity
+            val permanentlyDenied = manualPermissionTap && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACTIVITY_RECOGNITION)
+            manualPermissionTap = false
+            if (permanentlyDenied) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        },
+                    )
+                }
+            }
+            message = "身体活動の権限を許可してください"
+        }
     }
+
     LaunchedEffect(permission, resumed, sensor) {
         if (!permission && resumed && sensor != null && !permissionRequested) {
             permissionRequested = true
+            manualPermissionTap = false
             launcher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
         }
     }
+
     BackHandler(onBack = onBack)
+
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, _ ->
             resumed = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            permission = permitted()
+            val nowPermitted = RunStepSyncCoordinator.hasActivityPermission(context)
+            val becamePermitted = !permission && nowPermitted
+            permission = nowPermitted
+            if (becamePermitted) {
+                message = null
+                RunStepSyncCoordinator.syncOnAppOpen(appContext)
+            }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    fun updateDate() {
-        val today = LocalDate.now().toString()
-        if (date != today) {
-            store.save(record)
-            date = today; record = store.read(today)
-        }
-    }
-    LaunchedEffect(resumed, registered) {
+
+    LaunchedEffect(resumed, permission, sensor) {
         var last = SystemClock.elapsedRealtime()
         var ticks = 0
         while (resumed) {
             delay(1000)
             val now = SystemClock.elapsedRealtime()
-            val previousDate = date
-            updateDate()
-            if (registered && previousDate == date) {
-                record = record.copy(activeMillis = record.activeMillis + (now - last).coerceAtLeast(0))
+            val today = LocalDate.now().toString()
+            if (snapshot.date != today) {
+                RunStepSyncCoordinator.persistCurrentRecord(appContext)
+                RunStepSyncCoordinator.refreshFromStore(appContext, today)
+            } else if (permission && sensor != null) {
                 ticks++
-                if (ticks % 15 == 0) store.save(record)
+                RunStepSyncCoordinator.tickLiveDuration(
+                    context = appContext,
+                    date = today,
+                    deltaMillis = (now - last).coerceAtLeast(0L),
+                    persist = ticks % 15 == 0,
+                )
             }
             last = now
         }
     }
-    DisposableEffect(permission, resumed, sensor, regions) {
-        val storedAnchor = store.readSensorAnchor()
-        val counter = RunCounter(storedAnchor?.first, storedAnchor?.second)
-        var initialSyncHandled = false
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                val total = event.values.firstOrNull()?.takeIf { it.isFinite() && it >= 0 }?.toLong() ?: return
-                updateDate()
-                val delta = counter.accept(total, date)
-                if (delta > 0) {
-                    var updated = record.addSteps(delta, store.strideCm, store.weightKg)
-                    // 画面を閉じていた間の端末累積歩数増分は標準的な歩行ペース（600ms/歩）で歩行時間へ反映する。
-                    if (!initialSyncHandled) {
-                        updated = updated.copy(activeMillis = updated.activeMillis + (delta * 600L).coerceAtMost(86_400_000L))
-                    }
-                    record = updated
-                    journey = store.saveWalking(updated, prefectures)
-                }
-                initialSyncHandled = true
-                store.saveSensorAnchor(total, date)
-            }
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-        }
-        registered = false
-        if (permission && resumed && sensor != null && regions.isNotEmpty()) {
-            try {
-                registered = manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-                message = if (registered) null else "歩数センサーを開始できません"
-            } catch (_: SecurityException) { message = "身体活動の権限を確認してください" }
+
+    DisposableEffect(permission, resumed, sensor) {
+        val release = if (permission && resumed && sensor != null) {
+            RunStepSyncCoordinator.startLiveTracking(appContext)
+        } else {
+            {}
         }
         onDispose {
-            manager.unregisterListener(listener)
-            store.save(latestRecord)
+            release()
+            RunStepSyncCoordinator.persistCurrentRecord(appContext)
         }
     }
-    LazyColumn(Modifier.fixedHeaderMask().fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 36.dp)) {
+
+    LazyColumn(
+        Modifier.fixedHeaderMask().fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(bottom = 36.dp),
+    ) {
         fixedHeader {
             FeatureHeader("Run", onBack)
         }
-        item { RunDashboard(record) }
+        item { RunDashboard(snapshot.record) }
         item {
-            if (regions.isNotEmpty()) RunMapPanel(regions, journey) { next ->
-                val moved = journey.move(next, prefectures)
-                if (moved != journey) { journey = moved; store.saveJourney(moved) }
-            } else if (mapFailed) WidgetButton("地図を再読み込み") { loadAttempt++ }
-            else Box(Modifier.fillMaxWidth().height(240.dp)) { CircularProgressIndicator() }
+            if (regions.isNotEmpty()) {
+                RunMapPanel(regions, snapshot.journey) { next ->
+                    RunStepSyncCoordinator.moveJourney(appContext, next, prefectures)
+                }
+            } else if (mapFailed) {
+                WidgetButton("地図を再読み込み") { loadAttempt++ }
+            } else {
+                Box(Modifier.fillMaxWidth().height(240.dp)) { CircularProgressIndicator() }
+            }
         }
         if (!permission && sensor != null) {
             item {
                 WidgetButton("身体活動の権限を許可") {
+                    manualPermissionTap = true
                     launcher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                 }
             }
         }
-        val notice = message ?: if (sensor == null) "歩数センサー非対応" else null
+        val notice = message ?: snapshot.message ?: if (sensor == null) "歩数センサー非対応" else null
         if (notice != null) item { Text(notice, style = MaterialTheme.typography.bodySmall) }
     }
 }

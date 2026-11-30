@@ -11394,3 +11394,45 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `Essential-0.7.2-UPDATE-ANDROID-x86_64.apk` (`90,730,044 bytes`)
     - `Essential-0.7.2-UPDATE-XIAOMI-arm64-v8a.apk` (`86,891,256 bytes`)
     - `SHA256SUMS.txt` / `SIZE_REPORT.json`
+
+## 2026-11-29 JST (追補12) — アプリスイッチャー用アイコン刷新とRun起動時歩数計自動同期
+- **原因・背景**:
+  - アプリスイッチャー（Recents）のアプリアイコンが旧デザインのまま残る問題について、[AppIconManager.kt](app/src/main/java/jp/essential/app/AppIconManager.kt) の `applyTaskDescription` が Android 9 以降で `iconRes` のみ（`iconBitmap = false`）を設定しており、さらに `AndroidManifest.xml` のランチャー／アプリアイコンが旧来同一名の `@drawable/essential_icon` のままだったため、Xiaomi HyperOS 等でランチャー・テーマキャッシュの旧アイコンが残存する構成となっていた。
+  - Run 機能は従来 `RunScreen` 表示中のみ `Sensor.TYPE_STEP_COUNTER` を購読しており、ホーム画面や他タブを開いただけでは端末の歩数計にアクセスして記録を更新しない状態だった。
+- **変更内容**:
+  1. **アプリスイッチャー & Adaptive Launcher Icon の刷新**:
+     - [ic_essential_app.xml](app/src/main/res/mipmap-anydpi-v26/ic_essential_app.xml), [ic_essential_app_dark.xml](app/src/main/res/mipmap-anydpi-v26/ic_essential_app_dark.xml), [ic_essential_app_bg_light.xml](app/src/main/res/drawable/ic_essential_app_bg_light.xml), [ic_essential_app_bg_dark.xml](app/src/main/res/drawable/ic_essential_app_bg_dark.xml), [ic_essential_app_fg.xml](app/src/main/res/drawable/ic_essential_app_fg.xml): `essential_home_mark` を安全領域へ配置したライト／ダーク両対応の新しい Adaptive Icon リソースを追加。
+     - [AndroidManifest.xml](app/src/main/AndroidManifest.xml): `<application>`、`.MainActivity`、`.LauncherActivity`、`.LightLauncher`、`.RewardLv*Launcher` の `android:icon` / `android:roundIcon` を `@mipmap/ic_essential_app` へ、`.DarkLauncher` を `@mipmap/ic_essential_app_dark` へ刷新。
+     - [AppIconManager.kt](app/src/main/java/jp/essential/app/AppIconManager.kt): `launcherIconRes(dark)` を追加し、`applyTaskDescription` にてキャッシュ付きで外周トリミング・縮小した現行アプリアイコン `Bitmap` を生成して `TaskDescription(label, bitmap)` によりタスクへ直接設定するように変更。
+     - [MainActivity.kt](app/src/main/java/jp/essential/app/MainActivity.kt): `onWindowFocusChanged(hasFocus = true)` 時にも `AppIconManager.applyTaskDescription` を再同期するように追加。
+  2. **アプリ起動・復帰時の標準歩数計自動読み取り (`Run`)**:
+     - [RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt)（新規）: 永続化抽象 `RunSyncStorage`、スレッドセーフな `RunStepSyncEngine`、およびアプリ全体で歩数計同期を一元管理する `RunStepSyncCoordinator` を実装。`MainActivity.onResume`（アプリを開くたび・復帰のたび）に `syncOnAppOpen` で端末標準 `Sensor.TYPE_STEP_COUNTER` へワンショット登録＋`SensorManager.flush` を行い、未取得分の歩数・距離・消費カロリー・活動時間（600ms/歩換算）・日本地図の進捗・センサー基準値をバックグラウンドで自動更新（受信後即解除、未応答時は 3 秒タイムアウト）。
+     - [MainActivity.kt](app/src/main/java/jp/essential/app/MainActivity.kt): `onResume()` から `RunStepSyncCoordinator.syncOnAppOpen(applicationContext)` を呼び出すよう統合。
+     - [RunScreen.kt](app/src/main/java/jp/essential/app/feature/run/RunScreen.kt): 画面内の重複センサー登録を `RunStepSyncCoordinator` のリアルタイム監視および `StateFlow<RunSyncSnapshot>` 購読へ統合し、起動時に読まれた歩数との二重加算防止および、恒久拒否時の「身体活動の権限を許可」ボタンからのアプリ詳細設定遷移を追加。
+     - [RunStore.kt](app/src/main/java/jp/essential/app/feature/run/RunStore.kt): `RunSyncStorage` 実装を追加。
+     - [RunJourney.kt](app/src/main/java/jp/essential/app/feature/run/RunJourney.kt): 地図ロード完了前や `prefectures` が空の一時的状態でも `fraction` / `settle` が `NoSuchElementException` にならないよう `firstOrNull` 安全化。
+  3. **テスト更新・追加**:
+     - [AppIconManagerTest.kt](app/src/test/java/jp/essential/app/AppIconManagerTest.kt) & [AppIconAppearanceTest.kt](app/src/androidTest/java/jp/essential/app/ui/AppIconAppearanceTest.kt): 新しい Adaptive Icon リソースID検証を追加・更新。
+     - [RunStepSyncEngineTest.kt](app/src/test/java/jp/essential/app/feature/run/RunStepSyncEngineTest.kt)（新規） & [RunNavigationTest.kt](app/src/androidTest/java/jp/essential/app/feature/run/RunNavigationTest.kt): Run 画面を開く前のアプリ起動時歩数同期、二重加算防止、滞在時間マージ、日付跨ぎ時リセットのテストを追加。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 56s`、Lint エラー 0 件）。
+  - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`2.948s`）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`) SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末導入済み `base.apk` が `7CDB896C77B75D21DCA57D55E045B93E6A2A007479E28392264442281F111E03` で一致（`MATCH=True`）。
+  - **Android Instrumented テスト (`emulator-5554`)**:
+    - `AppIconAppearanceTest`（1件）・`RunNavigationTest`（3件）・`RunJourneyUiTest`（4件）・`ProfileLayoutTest`（2件）: **OK (10 tests)**（`24.83s`）。
+    - `NewWidgetsNavigationTest`: **OK (3 tests)**。
+  - **視覚・動作ログ確認 (`emulator-5554`)**:
+    - `dumpsys activity recents` にて `MainActivity` タスクが `iconBitmap=true` を保持していることを確認。
+    - Recents 画面および Run 画面のスクリーンショットにて、Kリボン新アイコンの表示と Run 画面描画を確認。
+- **残る制約**:
+  - エミュレーター (`emulator-5554`) に物理 `TYPE_STEP_COUNTER` センサーが非搭載であり、また手元に Xiaomi HyperOS 実機がないため、HyperOS 実機上のキャッシュクリア後のスイッチャー表示および実ハードウェア歩数センサーでの実歩数受信は実機での確認が推奨される。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+## 2026-11-30 JST — Essential v0.7.3 リリース公開準備
+- **変更内容**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `32` → `33`、`versionName` を `"0.7.2"` → `"0.7.3"` へ更新。
+  - [.github/release-notes/v0.7.3.md](.github/release-notes/v0.7.3.md): v0.7.3 の変更内容（アプリスイッチャー用アイコン刷新・Adaptive Icon 追加、アプリ起動時の端末標準歩数計自動同期）を作成。
+- **ビルド・サイズ・テスト検証 (`0.7.3`)**:
+  - **フルビルド (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin :app:assembleRelease -PUPDATE_REPOSITORY=Aikidoooo/Essential-for-Android --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 42s`・124 tasks、`lintDebug`・`lintVitalRelease` エラー 0 件）。
+  - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（`arm64-v8a`: `86,877,380` bytes / 概算 `255,636,532` bytes、`armeabi-v7a`: `98,180,356` bytes、`x86`: `109,667,116` bytes、`x86_64`: `90,718,640` bytes、上限 `400,000,000` bytes）。
+  - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`2.697s`）。
+  - 備考: サーバー再起動に伴いエミュレーター未起動 (`no devices/emulators found`) のため、`0.7.3` バージョン番号更新後の実機再インストールは未実施（コード本体は直前の `emulator-5554` 検証済み状態と同一）。

@@ -61,4 +61,24 @@ class RunNavigationTest {
             assertEquals(80.0, restored.strideCm, 0.001)
         } finally { base.deleteSharedPreferences(name) }
     }
+
+    @Test fun syncEngineReflectsOfflineStepsBeforeOpeningRunScreen() {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val name = "run_sync_test_${java.util.UUID.randomUUID()}"
+        val isolated = object : ContextWrapper(base) {
+            override fun getSharedPreferences(ignored: String, mode: Int) = base.getSharedPreferences(name, mode)
+        }
+        try {
+            val store = RunStore(isolated)
+            val engine = RunStepSyncEngine(store)
+            val today = java.time.LocalDate.now().toString()
+            engine.applySensorTotal(total = 2000L, date = today, addInactiveDuration = true, prefectures = emptyList())
+            val synced = engine.applySensorTotal(total = 2120L, date = today, addInactiveDuration = true, prefectures = emptyList())
+            assertEquals(120L, synced?.first?.steps)
+            assertEquals(120L, store.read(today).steps)
+            assertEquals(2120L to today, store.readSensorAnchor())
+        } finally {
+            base.deleteSharedPreferences(name)
+        }
+    }
 }

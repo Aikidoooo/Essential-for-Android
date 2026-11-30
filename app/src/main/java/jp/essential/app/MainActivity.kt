@@ -18,6 +18,7 @@ import jp.essential.app.ui.EssentialRoot
 import jp.essential.app.storage.StorageMaintenance
 import jp.essential.app.update.GitHubUpdateRepository
 import jp.essential.app.feature.fastedit.sharedPhotoUriFromIntent
+import jp.essential.app.feature.run.RunStepSyncCoordinator
 
 class MainActivity : ComponentActivity() {
     private val sharedUrl = mutableStateOf<String?>(null)
@@ -161,6 +162,15 @@ class MainActivity : ComponentActivity() {
         // HyperOSの省電力・画面復帰後も、実際の対応モードから描画設定を再適用する。
         applyAutomaticMotionRate()
         AppIconManager.applyTaskDescription(this, isDarkAppearance())
+        // アプリを開くたびに端末標準の歩数計から最新歩数を自動取得してRun記録へ反映する。
+        RunStepSyncCoordinator.syncOnAppOpen(applicationContext)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            AppIconManager.applyTaskDescription(this, isDarkAppearance())
+        }
     }
 
     override fun onDestroy() {

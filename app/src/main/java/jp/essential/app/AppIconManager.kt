@@ -7,7 +7,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 import android.os.Build
+import androidx.annotation.AnyRes
 import androidx.annotation.DrawableRes
 
 /** レベルや期間限定QRで解放する背景の設定。 */
@@ -107,16 +110,34 @@ internal object AppIconManager {
         save(context, if (available(context, requested)) requested else load(context))
     }
 
+    private val taskIconCache = ConcurrentHashMap<Pair<Int, Int>, Bitmap>()
+
     /** 表示モードに応じたタスクスイッチャー用アイコンのリソースIDを返す。 */
     @DrawableRes
     fun taskDescriptionIconRes(dark: Boolean): Int =
         if (dark) R.drawable.essential_icon_dark else R.drawable.essential_icon
 
-    /** 最近のアプリ一覧に表示するタスクのラベルとアイコンを現在のテーマへ同期する。 */
+    /** 表示モードに応じたランチャー用AdaptiveアイコンのリソースIDを返す。 */
+    @AnyRes
+    fun launcherIconRes(dark: Boolean): Int =
+        if (dark) R.mipmap.ic_essential_app_dark else R.mipmap.ic_essential_app
+
+    /**
+     * 最近のアプリ一覧に表示するタスクのラベルとアイコンを現在のテーマへ同期する。
+     * OSやHyperOSのランチャー側キャッシュに残る旧アイコンを回避するため、
+     * 現行アプリアイコンから生成したBitmapを直接タスクへ設定する。
+     */
     fun applyTaskDescription(activity: Activity, dark: Boolean) {
         val label = activity.getString(R.string.app_name)
         val iconRes = taskDescriptionIconRes(dark)
+        val targetSize = activity.getSystemService(ActivityManager::class.java)
+            ?.launcherLargeIconSize?.coerceIn(96, 256) ?: 192
+        val bitmap = taskDescriptionBitmap(activity, iconRes, targetSize)
         val description = when {
+            bitmap != null -> {
+                @Suppress("DEPRECATION")
+                ActivityManager.TaskDescription(label, bitmap)
+            }
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
                 ActivityManager.TaskDescription.Builder()
                     .setLabel(label)
@@ -128,27 +149,36 @@ internal object AppIconManager {
                 ActivityManager.TaskDescription(label, iconRes)
             }
             else -> {
-                val targetSize = activity.getSystemService(ActivityManager::class.java)
-                    ?.launcherLargeIconSize?.coerceIn(96, 256) ?: 192
-                val decoded = BitmapFactory.decodeResource(activity.resources, iconRes)
-                val icon = decoded?.let { source ->
-                    if (source.width <= targetSize && source.height <= targetSize) {
-                        source
-                    } else {
-                        Bitmap.createScaledBitmap(source, targetSize, targetSize, true).also {
-                            if (it !== source) source.recycle()
-                        }
-                    }
-                }
                 @Suppress("DEPRECATION")
-                if (icon != null) {
-                    ActivityManager.TaskDescription(label, icon)
-                } else {
-                    ActivityManager.TaskDescription(label)
-                }
+                ActivityManager.TaskDescription(label)
             }
         }
         activity.setTaskDescription(description)
+    }
+
+    /** アプリスイッチャー用に縮小・トリミングしたアイコンBitmapをキャッシュ付きで生成する。 */
+    private fun taskDescriptionBitmap(context: Context, @DrawableRes iconRes: Int, targetSize: Int): Bitmap? {
+        val cacheKey = iconRes to targetSize
+        taskIconCache[cacheKey]?.takeIf { !it.isRecycled }?.let { return it }
+        val source = BitmapFactory.decodeResource(context.resources, iconRes) ?: return null
+        val margin = (source.width * 0.04f).roundToInt().coerceIn(0, source.width / 8)
+        val cropSize = (source.width - margin * 2).coerceAtLeast(1)
+        val cropped = if (margin > 0 && cropSize < source.width && margin + cropSize <= source.height) {
+            Bitmap.createBitmap(source, margin, margin, cropSize, cropSize).also {
+                if (it !== source) source.recycle()
+            }
+        } else {
+            source
+        }
+        val scaled = if (cropped.width == targetSize && cropped.height == targetSize) {
+            cropped
+        } else {
+            Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true).also {
+                if (it !== cropped) cropped.recycle()
+            }
+        }
+        taskIconCache[cacheKey] = scaled
+        return scaled
     }
 
     /** 表示モードをランチャーに反映し、更新前に選ばれた報酬用ランチャーを無効化する。 */
