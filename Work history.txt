@@ -11436,3 +11436,19 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（`arm64-v8a`: `86,877,380` bytes / 概算 `255,636,532` bytes、`armeabi-v7a`: `98,180,356` bytes、`x86`: `109,667,116` bytes、`x86_64`: `90,718,640` bytes、上限 `400,000,000` bytes）。
   - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`2.697s`）。
   - 備考: サーバー再起動に伴いエミュレーター未起動 (`no devices/emulators found`) のため、`0.7.3` バージョン番号更新後の実機再インストールは未実施（コード本体は直前の `emulator-5554` 検証済み状態と同一）。
+## 2026-11-30 JST (追補2) — GitHub Release v0.7.3 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `868580a` (`main`)
+  - タグ: `v0.7.3`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `46430627004`): **success**（`14m 5s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース作成すべて完了）
+  - 公開 Release: `Essential v0.7.3`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.7.3`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-11-30T13:53:39Z`）
+  - 添付アセット（全 9 ファイル）:
+    - `Essential-0.7.3-FIRST-INSTALL-ANDROID.apk` (`86,897,448 bytes`)
+    - `Essential-0.7.3-FIRST-INSTALL-XIAOMI.apk` (`86,897,428 bytes`)
+    - `Essential-0.7.3-UPDATE-ANDROID-arm64-v8a.apk` (`86,897,448 bytes`)
+    - `Essential-0.7.3-UPDATE-ANDROID-armeabi-v7a.apk` (`98,198,288 bytes`)
+    - `Essential-0.7.3-UPDATE-ANDROID-x86.apk` (`109,680,352 bytes`)
+    - `Essential-0.7.3-UPDATE-ANDROID-x86_64.apk` (`90,736,204 bytes`)
+    - `Essential-0.7.3-UPDATE-XIAOMI-arm64-v8a.apk` (`86,897,428 bytes`)
+    - `SHA256SUMS.txt` (`762 bytes`)
+    - `SIZE_REPORT.json` (`1,918 bytes`)
