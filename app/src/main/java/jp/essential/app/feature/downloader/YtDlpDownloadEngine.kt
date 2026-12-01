@@ -141,86 +141,84 @@ class YtDlpDownloadEngine(private val context: Context) {
         selection: DownloaderSelection,
         onState: (DownloadState) -> Unit,
     ): List<String> {
-        initializeLibraries()
         val stagingDirectory = File(context.cacheDir, "essential-download-${UUID.randomUUID()}").apply {
             mkdirs()
         }
         try {
-            onState(DownloadState.Preparing("yt-dlpとFFmpegを準備しています"))
-            val processId = "essential-${UUID.randomUUID()}"
-            fun buildRequest(extraYouTubeExtractorArgs: String? = null): YoutubeDLRequest =
-                YoutubeDLRequest(selection.url).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-part")
-                    addOption("--write-info-json")
-                    if (isTikTokUrl(selection.url)) {
-                        addOption("--referer", "https://www.tiktok.com/")
-                        // TikTok CDNは大きなRange要求を416で拒否することがあるため、小さく分割して取得する。
-                        addOption("--http-chunk-size", "1M")
-                        // 既存の一時ファイルを全長まで取得済みと誤認して416になる再開を防ぐ。
-                        addOption("--force-overwrites")
-                        // TikTokのWebページ抽出は仕様変更で不安定なため、モバイルAPIを使う。
-                        addOption("--extractor-args", TikTokRequestPolicy.extractorArgs(context))
-                    }
-                    if (InstagramRequestPolicy.isInstagramUrl(selection.url)) {
-                        // 投稿ページとCDNのヘッダーはInstagram extractor側で設定する。
-                        addOption("--force-overwrites")
-                    }
-                    if (extraYouTubeExtractorArgs != null) {
-                        addOption("--force-overwrites")
-                        addOption("--extractor-args", extraYouTubeExtractorArgs)
-                    }
-                    val template = if (selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit()) {
-                        "%(title).140B-%(id)s-%(format_id)s.%(ext)s"
-                    } else {
-                        "%(title).160B-%(id)s.%(ext)s"
-                    }
-                    addOption("-o", File(stagingDirectory, template).absolutePath)
-                    when (selection.mediaType) {
-                        DownloadMediaType.Video -> addVideoOptions(selection)
-                        DownloadMediaType.Audio -> addAudioOptions(selection)
-                        DownloadMediaType.Image -> Unit
-                    }
-                }
-            executeWithExtractorRecovery(stagingDirectory, ::buildRequest, processId, selection, onState)
-
-            val stagedFiles = when {
-                selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit() ->
-                    listOf(mergeDownloadedStreams(stagingDirectory, selection))
-                selection.mediaType == DownloadMediaType.Audio && usesMaintainedFfmpegKit() ->
-                    listOf(transcodeDownloadedAudio(stagingDirectory, selection))
-                else -> stagingDirectory.listFiles().orEmpty().toList()
+            var directResult: Pair<String, List<File>>? = null
+            if (isTikTokUrl(selection.url)) {
+                onState(DownloadState.Preparing("TikTokの動画情報を取得しています"))
+                directResult = runCatching {
+                    tryDownloadCleanTikTok(stagingDirectory, selection, onState)
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    stagingDirectory.listFiles()?.forEach { it.deleteRecursively() }
+                }.getOrNull()
             }
-            val completedFiles = stagedFiles
-                .orEmpty()
-                .filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".json") && it.length() > 0L }
-                .let { files ->
-                    if (selection.mediaType == DownloadMediaType.Video) {
-                        val expectedExtension = selection.videoFormat.extension
-                        val finalVideos = files.filter { it.extension.equals(expectedExtension, ignoreCase = true) }
-                        if (finalVideos.size != 1) {
-                            error(
-                                if (finalVideos.isEmpty()) {
-                                    "動画と音声の結合済みファイルを生成できませんでした"
-                                } else {
-                                    "結合済み動画が複数生成されたため、安全に保存できませんでした"
-                                },
-                            )
+
+            val completedFiles: List<File>
+            val resolvedTitle: String
+            if (directResult != null) {
+                resolvedTitle = directResult.first
+                completedFiles = directResult.second
+            } else {
+                initializeLibraries()
+                onState(DownloadState.Preparing("yt-dlpとFFmpegを準備しています"))
+                val processId = "essential-${UUID.randomUUID()}"
+                fun buildRequest(extraYouTubeExtractorArgs: String? = null): YoutubeDLRequest =
+                    YoutubeDLRequest(selection.url).apply {
+                        addOption("--no-playlist")
+                        addOption("--no-part")
+                        addOption("--write-info-json")
+                        if (isTikTokUrl(selection.url)) {
+                            addOption("--referer", "https://www.tiktok.com/")
+                            // TikTok CDNは大きなRange要求を416で拒否することがあるため、小さく分割して取得する。
+                            addOption("--http-chunk-size", "1M")
+                            // 既存の一時ファイルを全長まで取得済みと誤認して416になる再開を防ぐ。
+                            addOption("--force-overwrites")
+                            // TikTokのWebページ抽出は仕様変更で不安定なため、モバイルAPIを使う。
+                            addOption("--extractor-args", TikTokRequestPolicy.extractorArgs(context))
                         }
-                        finalVideos
-                    } else {
-                        files
+                        if (InstagramRequestPolicy.isInstagramUrl(selection.url)) {
+                            // 投稿ページとCDNのヘッダーはInstagram extractor側で設定する。
+                            addOption("--force-overwrites")
+                        }
+                        if (extraYouTubeExtractorArgs != null) {
+                            addOption("--force-overwrites")
+                            addOption("--extractor-args", extraYouTubeExtractorArgs)
+                        }
+                        val template = if (selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit()) {
+                            "%(title).140B-%(id)s-%(format_id)s.%(ext)s"
+                        } else {
+                            "%(title).160B-%(id)s.%(ext)s"
+                        }
+                        addOption("-o", File(stagingDirectory, template).absolutePath)
+                        when (selection.mediaType) {
+                            DownloadMediaType.Video -> addVideoOptions(selection)
+                            DownloadMediaType.Audio -> addAudioOptions(selection)
+                            DownloadMediaType.Image -> Unit
+                        }
                     }
+                executeWithExtractorRecovery(stagingDirectory, ::buildRequest, processId, selection, onState)
+
+                val stagedFiles = when {
+                    selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit() ->
+                        listOf(mergeDownloadedStreams(stagingDirectory, selection))
+                    selection.mediaType == DownloadMediaType.Audio && usesMaintainedFfmpegKit() ->
+                        listOf(transcodeDownloadedAudio(stagingDirectory, selection))
+                    else -> stagingDirectory.listFiles().orEmpty().toList()
                 }
+                completedFiles = filterCompletedOutputFiles(stagedFiles, selection)
+                resolvedTitle = stagingDirectory.listFiles().orEmpty().firstOrNull { it.name.endsWith(".info.json") }
+                    ?.let { org.json.JSONObject(it.readText()).optString("title") }?.takeIf { it.isNotBlank() }
+                    ?: error("動画の題名を取得できませんでした")
+            }
             if (completedFiles.isEmpty()) {
                 error("yt-dlpは完了しましたが、保存できるファイルが生成されませんでした")
             }
             onState(DownloadState.Preparing("端末のメディア領域へ保存しています"))
-            val title = stagingDirectory.listFiles().orEmpty().firstOrNull { it.name.endsWith(".info.json") }
-                ?.let { org.json.JSONObject(it.readText()).optString("title") }?.takeIf { it.isNotBlank() }
-                ?: error("動画の題名を取得できませんでした")
             val savedNames = completedFiles.map {
-                publishFile(it, mimeTypeFor(it.extension), "Essential_$title.${it.extension}")
+                publishFile(it, mimeTypeFor(it.extension), "Essential_$resolvedTitle.${it.extension}")
             }
             onState(DownloadState.Completed(savedNames))
             return savedNames
@@ -228,6 +226,51 @@ class YtDlpDownloadEngine(private val context: Context) {
             stagingDirectory.deleteRecursively()
         }
     }
+
+    /** TikTok公式WebリフローJSONからウォーターマークなしの動画を直接取得し、形式変換して返す。 */
+    private fun tryDownloadCleanTikTok(
+        stagingDirectory: File,
+        selection: DownloaderSelection,
+        onState: (DownloadState) -> Unit,
+    ): Pair<String, List<File>>? {
+        val cleanVideo = TikTokDirectVideoExtractor.resolveCleanVideo(
+            rawUrl = selection.url,
+            maxHeight = selection.videoResolution.maxHeight,
+        ) ?: return null
+        val source = File(stagingDirectory, "${cleanVideo.id}.mp4")
+        onState(DownloadState.Running(0f, "取得・変換中"))
+        TikTokDirectVideoExtractor.downloadCleanVideoToFile(cleanVideo, source) { pct ->
+            onState(DownloadState.Running(pct, "取得・変換中"))
+        }
+        val processed = when (selection.mediaType) {
+            DownloadMediaType.Video -> listOf(mergeDownloadedStreams(stagingDirectory, selection))
+            DownloadMediaType.Audio -> listOf(transcodeDownloadedAudio(stagingDirectory, selection))
+            DownloadMediaType.Image -> emptyList()
+        }
+        return cleanVideo.title to filterCompletedOutputFiles(processed, selection)
+    }
+
+    private fun filterCompletedOutputFiles(stagedFiles: List<File>, selection: DownloaderSelection): List<File> =
+        stagedFiles
+            .filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".json") && it.length() > 0L }
+            .let { files ->
+                if (selection.mediaType == DownloadMediaType.Video) {
+                    val expectedExtension = selection.videoFormat.extension
+                    val finalVideos = files.filter { it.extension.equals(expectedExtension, ignoreCase = true) }
+                    if (finalVideos.size != 1) {
+                        error(
+                            if (finalVideos.isEmpty()) {
+                                "動画と音声の結合済みファイルを生成できませんでした"
+                            } else {
+                                "結合済み動画が複数生成されたため、安全に保存できませんでした"
+                            },
+                        )
+                    }
+                    finalVideos
+                } else {
+                    files
+                }
+            }
 
     /** 対象サイトのextractor仕様変更・403制限が疑われるときだけyt-dlp更新や代替クライアントで再試行する。 */
     private suspend fun executeWithExtractorRecovery(
@@ -417,10 +460,12 @@ class YtDlpDownloadEngine(private val context: Context) {
         jp.essential.app.feature.files.FfmpegRunner.usesMaintainedFfmpegKit()
 
     private fun YoutubeDLRequest.addAudioOptions(selection: DownloaderSelection) {
+        val formatSpec = VideoDownloadPolicy.audioFormat(selection.url)
         if (usesMaintainedFfmpegKit()) {
             // FFmpegKit対応ABIでは、変換前の音声だけを取得して端末内で変換する。
-            addOption("-f", "bestaudio/best")
+            addOption("-f", formatSpec)
         } else {
+            addOption("-f", formatSpec)
             addOption("-x")
             addOption("--audio-format", selection.audioFormat.extension)
             addOption("--audio-quality", "${selection.audioQuality.bitRate}K")

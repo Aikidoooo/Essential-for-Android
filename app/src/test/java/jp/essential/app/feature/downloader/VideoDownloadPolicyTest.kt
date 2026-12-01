@@ -18,12 +18,14 @@ class VideoDownloadPolicyTest {
         assertFalse(VideoDownloadPolicy.isTwitter("https://x.com.example.org/status/1"))
     }
 
-    @Test fun tiktokPrefersCombinedMp4BeforeSeparateStreams() {
+    @Test fun tiktokPrefersCombinedMp4BeforeSeparateStreamsAndExcludesWatermarks() {
         val selection = DownloaderSelection("https://www.tiktok.com/@user/video/1234567890", DownloadMediaType.Video)
         val value = VideoDownloadPolicy.format(selection, true)
-        assertTrue(value.startsWith("b[height<=?1080][fps<=?60][ext=mp4]/bv"))
-        assertTrue(value.contains("bv[height<=?1080][fps<=?60][ext=mp4],ba"))
+        assertTrue(value.startsWith("b[height<=?1080][fps<=?60][ext=mp4][format_id!*=download][format_note!*=?watermark]/bv"))
+        assertTrue(value.contains("bv[height<=?1080][fps<=?60][ext=mp4][format_id!*=download][format_note!*=?watermark],ba[format_id!*=download]"))
         assertFalse(value.startsWith("(bv"))
+        val audio = VideoDownloadPolicy.audioFormat("https://lite.tiktok.com/t/ZSguu7ptE/")
+        assertTrue(audio.contains("[format_id!*=download][format_note!*=?watermark]"))
     }
 
     @Test fun instagramPrefersCombinedMp4BeforeSeparateStreams() {

@@ -57,6 +57,11 @@ class MainActivity : ComponentActivity() {
 
     private fun applyDarkAppearance(dark: Boolean) {
         getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("dark_theme", dark).apply()
+        syncWindowAndIconAppearance(dark)
+    }
+
+    /** 保存設定を書き換えずに、ウィンドウ配色・ステータスバー・ランチャーアイコンを同期する。 */
+    private fun syncWindowAndIconAppearance(dark: Boolean) {
         AppIconManager.syncLauncherAppearance(this, dark)
         AppIconManager.applyTaskDescription(this, dark)
         val savedOption = AppIconManager.load(this)
@@ -109,9 +114,13 @@ class MainActivity : ComponentActivity() {
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         homeShortcut.value = preferences.getString("home_shortcut_feature", FEATURE_DOWNLOADER) ?: FEATURE_DOWNLOADER
         val initialDark = isDarkAppearance()
-        // 初回Compose描画とクロスフェードの下地を、保存済みテーマに合わせる。
+        // 初回Compose描画とクロスフェードの下地を、現在の表示モードに合わせる。
         appIconOption = AppIconManager.load(this)
         AppIconManager.applyTaskDescription(this, initialDark)
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !initialDark
+            isAppearanceLightNavigationBars = !initialDark
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             AppIconManager.syncLauncherAppearance(applicationContext, initialDark)
         }
@@ -161,7 +170,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // HyperOSの省電力・画面復帰後も、実際の対応モードから描画設定を再適用する。
         applyAutomaticMotionRate()
-        AppIconManager.applyTaskDescription(this, isDarkAppearance())
+        val dark = isDarkAppearance()
+        AppIconManager.applyTaskDescription(this, dark)
+        lifecycleScope.launch(Dispatchers.IO) {
+            AppIconManager.syncLauncherAppearance(applicationContext, dark)
+        }
         // アプリを開くたびに端末標準の歩数計から最新歩数を自動取得してRun記録へ反映する。
         RunStepSyncCoordinator.syncOnAppOpen(applicationContext)
     }

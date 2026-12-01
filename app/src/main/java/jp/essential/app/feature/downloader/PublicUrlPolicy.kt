@@ -39,6 +39,7 @@ internal object PublicUrlPolicy {
         initialUrl: String,
         connectTimeoutMs: Int = 15_000,
         readTimeoutMs: Int = 20_000,
+        onResponse: (currentUrl: String, connection: HttpURLConnection) -> Unit = { _, _ -> },
         configure: HttpURLConnection.(currentUrl: String) -> Unit = {},
     ): HttpURLConnection {
         var currentUrl = validatePublicUrl(initialUrl)
@@ -58,6 +59,7 @@ internal object PublicUrlPolicy {
                 connection.disconnect()
                 throw error
             }
+            onResponse(currentUrl, connection)
             if (code in 300..399 && code != HttpURLConnection.HTTP_NOT_MODIFIED) {
                 val location = connection.getHeaderField("Location")?.trim().orEmpty()
                 connection.disconnect()

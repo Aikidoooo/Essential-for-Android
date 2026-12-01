@@ -280,7 +280,6 @@ fun EssentialRoot(
     val systemDarkTheme = isSystemInDarkTheme()
     var darkTheme by rememberSaveable { mutableStateOf(initialDarkTheme ?: systemDarkTheme) }
     val view = LocalView.current
-    LaunchedEffect(darkTheme) { onDarkThemeApplied(darkTheme) }
     LaunchedEffect(motionFps, view) {
         // Android 15以降はComposeを描画するViewへも希望fpsを伝える。
         if (android.os.Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = motionFps.toFloat()
@@ -292,7 +291,10 @@ fun EssentialRoot(
             RadialMenuHost {
             EssentialApp(
                 darkTheme = darkTheme,
-                onDarkThemeChange = { darkTheme = it },
+                onDarkThemeChange = { next ->
+                    darkTheme = next
+                    onDarkThemeApplied(next)
+                },
                 initialAppIconId = initialAppIconId,
                 onAppIconChange = { option ->
                     onAppIconChange(option.id)

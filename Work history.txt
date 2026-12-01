@@ -11452,3 +11452,82 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `Essential-0.7.3-UPDATE-XIAOMI-arm64-v8a.apk` (`86,897,428 bytes`)
     - `SHA256SUMS.txt` (`762 bytes`)
     - `SIZE_REPORT.json` (`1,918 bytes`)
+
+## 2026-12-01 JST — Adaptiveアイコンサイズ過大の修正とライト／ダーク追従復元
+- **原因特定**:
+  - ユーザー提供の Xiaomi HyperOS 実機スクリーンショット（1枚目）および参照画像（2枚目 `essential_icon_dark.png`）を計測・比較したところ、v0.7.3 で導入した [ic_essential_app_fg.xml](app/src/main/res/drawable/ic_essential_app_fg.xml) の `inset="22%"` が Adaptive Icon（108dp 中の可視領域 72dp＝66.7%）に対して過小で、K リボンが可視領域の約 80〜85% まで拡大して外枠すれすれになっていた。また単純な `<shape>` グラデーション背景へ差し替えていたため、元の [essential_icon.png](app/src/main/res/drawable-nodpi/essential_icon.png)（パールホワイト＆左下の柔らかな温かみ）・[essential_icon_dark.png](app/src/main/res/drawable-nodpi/essential_icon_dark.png)（ディープチャコール）の質感と影も失われていた。
+  - さらに [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt) の `EssentialRoot` が初回コンポーズ時に `LaunchedEffect(darkTheme) { onDarkThemeApplied(darkTheme) }` を無条件実行していたため、設定でテーマを固定していない状態でも `appearance/dark_theme` が永続化され、以後端末 OS のライト／ダーク切り替えにランチャーアイコンおよび画面が追従しなくなる不具合があった。
+- **修正内容**:
+  1. **Adaptive Icon アセットの再構築**:
+     - 旧フラット背景／前景 XML（`ic_essential_app_bg_light.xml`, `ic_essential_app_bg_dark.xml`, `ic_essential_app_fg.xml`）を削除し、元デザインの質感と外周余白を再現した `512x512` PNG リソースを生成：
+       - [ic_essential_app_bg_light.png](app/src/main/res/drawable-nodpi/ic_essential_app_bg_light.png): `essential_icon.png` 準拠のパールホワイト＋左下温かみフロスト背景
+       - [ic_essential_app_bg_dark.png](app/src/main/res/drawable-nodpi/ic_essential_app_bg_dark.png): `essential_icon_dark.png` 準拠のディープチャコール背景
+       - [ic_essential_app_fg.png](app/src/main/res/drawable-nodpi/ic_essential_app_fg.png): `essential_home_mark.png` を `196x196`（512px 中 38.3%、可視領域比約 55〜57%）へ縮小し、ソフトドロップシャドウ付きで中央配置
+     - [ic_essential_app_mono.xml](app/src/main/res/drawable/ic_essential_app_mono.xml)（新規）: モノクロアイコン用 `inset="31%"` を作成し、[ic_essential_app.xml](app/src/main/res/mipmap-anydpi-v26/ic_essential_app.xml) / [ic_essential_app_dark.xml](app/src/main/res/mipmap-anydpi-v26/ic_essential_app_dark.xml) の `<monochrome>` を接続。
+  2. **ライト／ダーク追従と起動復帰時のランチャーアイコン同期**:
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): 初回描画時の `LaunchedEffect(darkTheme)` による自動保存を削除し、設定トグル変更時 (`onDarkThemeChange`) のみ `onDarkThemeApplied` を呼ぶよう変更。
+     - [MainActivity.kt](app/src/main/java/jp/essential/app/MainActivity.kt): `syncWindowAndIconAppearance(dark)` を切り出し、`onCreate` でのステータス／ナビゲーションバー外観適用および `onResume` での `AppIconManager.syncLauncherAppearance` / `applyTaskDescription` 再同期を実施。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 53s`、Lint エラー 0 件）。
+  - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`2.507s`）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`) 検証**:
+    - SHA-256 一致: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末 `base.apk` が `9A06FC37A6229A6D1BDD51C0BD143C40663F369D37878BA2AC3892207F8392BE` で一致（`MATCH=True`）。
+    - `AppIconAppearanceTest`（1件）・`RunNavigationTest`（3件）・`ProfileLayoutTest`（2件）: **OK (6 tests)**（`21.888s`）。
+    - OS テーマ自動連動確認（`appearance.xml` 未設定状態）: `cmd uimode night no` 起動時 `.LightLauncher`、`night yes` 復帰時 `.DarkLauncher`、`night no` 復帰時 `.LightLauncher` へ自動切替されることを確認。
+    - ドロワーおよびアプリスイッチャーのスクリーンショットにて、ライト（パールホワイト）とダーク（ディープチャコール）両方の縮小バランスと表示を確認済み。
+- **残る制約**:
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+## 2026-12-01 JST (追補) — TikTok / TikTok Lite ウォーターマークなし動画取得対応
+- **原因特定**:
+  - 実公開URL (`https://lite.tiktok.com/t/ZSguu7ptE/`) およびバンドル版 `yt-dlp` (`yt_dlp/extractor/tiktok.py`) を解析したところ、以下の 2 点が原因だった：
+    1. `tiktok.py` 側 `extract_addr` で `download_addr`（`TikTok Lite` ウォーターマーク入り、3,287,384 bytes）にも `preference: -1` が上書きされており、`playAddr`（ウォーターマークなし、3,219,575 bytes）よりファイルサイズが大きいために [VideoDownloadPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/VideoDownloadPolicy.kt) の標準 `-f` 指定で `download_addr` が優先選択されやすくなっていた。
+    2. さらに従来のモバイル API 指定 (`TikTokRequestPolicy`) では `Failed to parse JSON` / `impersonate target unavailable` により抽出自体が失敗する投稿があった（`TikTokDownloadDiagnosticTest` 事前実行で再現）。一方、モバイル Chrome User-Agent による公式リフロー HTML (`__UNIVERSAL_DATA_FOR_REHYDRATION__`) は取得可能で、`itemStruct.video.playAddr` / `bitrateInfo[].PlayAddr` に透かしなし動画ストリームが含まれていることを確認（実フレーム抽出で `playAddr` は無透かし、`downloadAddr` は左上 `TikTok Lite` 透かし入りであることを目視比較済み）。
+- **修正内容**:
+  1. **TikTok 公式リフロー JSON 直接抽出（ウォーターマークなし専用）**:
+     - [PublicUrlPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/PublicUrlPolicy.kt): `openVerifiedConnection` にリダイレクト各段のレスポンスを受け取る `onResponse` コールバックを追加し、SSRF 検証を維持したままセッション Cookie を収集できるように拡張。
+     - [TikTokDirectVideoExtractor.kt](app/src/main/java/jp/essential/app/feature/downloader/TikTokDirectVideoExtractor.kt)（新規）: `__UNIVERSAL_DATA_FOR_REHYDRATION__` (`webapp.reflow.video.detail` / `webapp.video-detail`) から `bitrateInfo[].PlayAddr.UrlList` および `playAddrH264` / `playAddr` のみを解像度上限（`maxHeight`）・H.264 優先・高ビットレート順で抽出し、`downloadAddr` は一切参照せず Cookie 引き継ぎ付きで直接取得する実装を追加（`imagePost` 画像スライドショー投稿や ID 不一致は安全に除外）。
+     - [YtDlpDownloadEngine.kt](app/src/main/java/jp/essential/app/feature/downloader/YtDlpDownloadEngine.kt): TikTok / TikTok Lite の動画・音声ダウンロード時はまず `tryDownloadCleanTikTok`（`TikTokDirectVideoExtractor` + 必要に応じ `mergeDownloadedStreams` / `transcodeDownloadedAudio`）を試み、取れない投稿のみ従来の `yt-dlp` へフォールバックするよう更新。
+  2. **yt-dlp フォールバック側のウォーターマーク除外徹底**:
+     - [VideoDownloadPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/VideoDownloadPolicy.kt): `isTikTok(url)` 時に動画セレクタへ `[format_id!*=download][format_note!*=?watermark]`、音声セレクタ (`audioFormat`) へ `bestaudio[format_id!*=download][format_note!*=?watermark]/...` を付与し、`yt-dlp` 経由時にも `download_addr` / `download` を選択しないよう制限。
+  3. **テスト追加・更新**:
+     - [VideoDownloadPolicyTest.kt](app/src/test/java/jp/essential/app/feature/downloader/VideoDownloadPolicyTest.kt): TikTok / TikTok Lite の動画・音声セレクタで透かし入りフォーマット除外を検証。
+     - [TikTokDirectVideoExtractorTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/TikTokDirectVideoExtractorTest.kt)（新規）: `downloadAddr` を含まないこと、解像度別選択・`imagePost` / 不一致 ID 除外を検証。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 21s`、Lint エラー 0 件）。
+  - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`3.639s`）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`) 検証**:
+    - SHA-256 一致: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末 `base.apk` が `04FE1BE16C7CCF3E2EAF534D9BD10BD4F0C96ADA06DF68089134BBA91ECE7EC2` で一致（`MATCH=True`）。
+    - `TikTokDirectVideoExtractorTest`・`TikTokDownloadDiagnosticTest` (`verify_tiktok=true` / `https://lite.tiktok.com/t/ZSguu7ptE/` 実ダウンロード)・`TikTokImageDiscoveryTest`・`DownloaderLayoutTest`: **OK (8 tests)**（`16.55s`）。
+    - エミュレーター上の `Movies/Essential` に保存された MP4 からフレームを抽出し、左上の `TikTok Lite` ウォーターマークが付いていないことを目視確認。
+- **残る制約**:
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+## 2026-12-01 JST (追補2) — 通常版TikTok（クエリなしURL）および他SNSのウォーターマーク有無確認・追加対策
+- **調査・確認結果**:
+  1. **通常版 TikTok URL（`https://www.tiktok.com/@.../video/<id>` 等）の挙動**:
+     - 通常版 TikTok のパラメータなし URL (`https://www.tiktok.com/@tiktok/video/7106594312292453675`, `https://www.tiktok.com/@do.piano0/video/7699090430746545428`) をそのまま取得すると、TikTok サーバーが `webapp.reflow.video.detail` / `webapp.video-detail` を返さず、`TikTokDirectVideoExtractor` が `null` となって旧 `yt-dlp` へフォールバックしてしまう問題を確認。
+     - クエリ `_r=1` を付与すると通常 URL でも 100% `webapp.reflow.video.detail` が返り、さらに公式投稿 (`@tiktok/video/7106594312292453675`) のフレーム比較で `downloadAddr` (`3,308,379 bytes`) には左上 `TikTok @tiktok` 透かしが付加される一方、`playAddr` (`3,288,875 bytes`) には TikTok 側透かしが付加されないことを目視確認した（なお投稿主が映像自体に焼き込んでいるロゴは除く）。
+  2. **他SNS（YouTube / Instagram / X）の確認**:
+     - [YouTubeRequestPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/YouTubeRequestPolicy.kt), [InstagramRequestPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/InstagramRequestPolicy.kt), [VideoDownloadPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/VideoDownloadPolicy.kt) を点検し、いずれもプラットフォーム側がダウンロード用別ストリームで透かしを付与する構造や透かし取得設定はないことを確認。
+- **追加修正**:
+  - [TikTokDirectVideoExtractor.kt](app/src/main/java/jp/essential/app/feature/downloader/TikTokDirectVideoExtractor.kt): `withReflowQuery(rawUrl)` を追加し、短縮共有リンク以外の `*.tiktok.com` URL に `_r` パラメータが無い場合は `_r=1` を補って取得するように変更。
+  - [TikTokDirectVideoExtractorTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/TikTokDirectVideoExtractorTest.kt) / [TikTokDownloadDiagnosticTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/TikTokDownloadDiagnosticTest.kt): `withReflowQuery` 単体テストおよび通常 URL (`https://www.tiktok.com/@do.piano0/video/7699090430746545428`) の実ダウンロード検証を追加。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 57s`、Lint エラー 0 件）。
+  - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`2.175s`）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`) 検証**:
+    - SHA-256 一致: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末 `base.apk` が `8013D1D740874B03E58AE00D4EA6C3C6241B678945002192996A6EF43112D68B` で一致（`MATCH=True`）。
+    - `TikTokDirectVideoExtractorTest`（3件）・`TikTokDownloadDiagnosticTest`（Lite URL＋通常 URL の 2件）・`TikTokImageDiscoveryTest`（2件）・`DownloaderLayoutTest`（3件）: **OK (10 tests)**（`17.857s`）。
+- **残る制約**:
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+## 2026-12-01 JST (追補3) — Essential v0.7.31 リリース公開準備
+- **変更内容**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `33` → `34`、`versionName` を `"0.7.3"` → `"0.7.31"` へ更新。
+  - [.github/release-notes/v0.7.31.md](.github/release-notes/v0.7.31.md): v0.7.31 の変更内容（Adaptive アイコンのサイズ適正化＆ライト／ダーク追従復元、TikTok / TikTok Lite ウォーターマークなし動画取得対応）を作成。
+- **ビルド・サイズ・テスト最終検証 (`0.7.31`)**:
+  - **フルビルド (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin :app:assembleRelease -PUPDATE_REPOSITORY=Aikidoooo/Essential-for-Android --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 59s`・124 tasks、`lintDebug`・`lintVitalRelease` エラー 0 件）。
+  - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（`arm64-v8a`: `86,950,720` bytes / 概算 `255,709,872` bytes、`armeabi-v7a`: `98,253,696` bytes、`x86`: `109,740,456` bytes、`x86_64`: `90,791,980` bytes、上限 `400,000,000` bytes）。
+  - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`2.907s`）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug` / `0.7.31-debug`)**: SHA-256 `3B25F17F38C6F0846E95B315C154D33C752C8F6F097661CA5CC6EAC1934B0F6E` 一致、`AppIconAppearanceTest`・`TikTokDirectVideoExtractorTest`・`DownloaderLayoutTest` **OK (6 tests)**（`15.322s`）。
