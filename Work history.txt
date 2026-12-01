@@ -11531,3 +11531,19 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（`arm64-v8a`: `86,950,720` bytes / 概算 `255,709,872` bytes、`armeabi-v7a`: `98,253,696` bytes、`x86`: `109,740,456` bytes、`x86_64`: `90,791,980` bytes、上限 `400,000,000` bytes）。
   - **全 JVM 単体テスト (`JUnitCore` / 129 クラス)**: **OK (497 tests)**（`2.907s`）。
   - **端末 (`emulator-5554` / `jp.essential.app.debug` / `0.7.31-debug`)**: SHA-256 `3B25F17F38C6F0846E95B315C154D33C752C8F6F097661CA5CC6EAC1934B0F6E` 一致、`AppIconAppearanceTest`・`TikTokDirectVideoExtractorTest`・`DownloaderLayoutTest` **OK (6 tests)**（`15.322s`）。
+## 2026-12-01 JST (追補4) — GitHub Release v0.7.31 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `250156c` (`main`)
+  - タグ: `v0.7.31`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `46610119698`): **success**（`14m 1s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース作成すべて完了）
+  - 公開 Release: `Essential v0.7.31`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.7.31`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-12-01T09:01:03Z`）
+  - 添付アセット（全 9 ファイル）:
+    - `Essential-0.7.31-FIRST-INSTALL-ANDROID.apk` (`86,971,100 bytes`)
+    - `Essential-0.7.31-FIRST-INSTALL-XIAOMI.apk` (`86,971,104 bytes`)
+    - `Essential-0.7.31-UPDATE-ANDROID-arm64-v8a.apk` (`86,971,100 bytes`)
+    - `Essential-0.7.31-UPDATE-ANDROID-armeabi-v7a.apk` (`98,271,936 bytes`)
+    - `Essential-0.7.31-UPDATE-ANDROID-x86.apk` (`109,754,000 bytes`)
+    - `Essential-0.7.31-UPDATE-ANDROID-x86_64.apk` (`90,809,856 bytes`)
+    - `Essential-0.7.31-UPDATE-XIAOMI-arm64-v8a.apk` (`86,971,104 bytes`)
+    - `SHA256SUMS.txt` (`769 bytes`)
+    - `SIZE_REPORT.json` (`1,925 bytes`)
