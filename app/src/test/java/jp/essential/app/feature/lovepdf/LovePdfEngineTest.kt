@@ -151,4 +151,49 @@ class LovePdfEngineTest {
         assertEquals(980, slices[1].first)
         assertEquals(2200, slices.last().second)
     }
+
+    @Test
+    fun detectDocumentQuadFromLumaFindsTiltedPaperAndRejectsFlatScene() {
+        val w = 120
+        val h = 160
+        // 暗い机 (35) の中央に明るい紙 (235) をわずかに傾けて配置する。
+        val paperScene = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            val leftBound = 20f + (y - 24f) * 0.06f
+            val rightBound = 98f - (y - 24f) * 0.04f
+            val topBound = 24f + (x - 20f) * 0.03f
+            val bottomBound = 136f - (x - 20f) * 0.02f
+            if (x >= leftBound && x <= rightBound && y >= topBound && y <= bottomBound) 235f else 35f
+        }
+        val quad = PdfScanProEngine.detectDocumentQuadFromLuma(paperScene, w, h, requireStrictDocument = true)
+        assertNotNull(quad)
+        assertTrue(quad!!.topLeftX in 0.10f..0.28f)
+        assertTrue(quad.topRightX in 0.72f..0.90f)
+        assertTrue(quad.bottomRightY in 0.76f..0.92f)
+        assertTrue(quad.bottomLeftY in 0.76f..0.92f)
+
+        // 無地の均一背景では誤検出せず null を返す。
+        val flatWall = FloatArray(w * h) { 180f }
+        val flatResult = PdfScanProEngine.detectDocumentQuadFromLuma(flatWall, w, h, requireStrictDocument = true)
+        assertEquals(null, flatResult)
+    }
+
+    @Test
+    fun mapNormalizedQuadToFillCenterAccountsForCenterCrop() {
+        // 4:3 画像 (1200x1600) を 1080x2400 縦長画面に FILL_CENTER 表示すると横が中央クロップされる。
+        val quad = NormalizedQuad(0.25f, 0.25f, 0.75f, 0.25f, 0.75f, 0.75f, 0.25f, 0.75f)
+        val pts = PdfScanProEngine.mapNormalizedQuadToFillCenter(
+            quad = quad,
+            sourceWidth = 1200,
+            sourceHeight = 1600,
+            viewWidth = 1080f,
+            viewHeight = 2400f,
+        )
+        // scale = max(1080/1200=0.9, 2400/1600=1.5) = 1.5 -> drawnW = 1800, offsetX = -360
+        assertEquals(90f, pts[0].first, 0.5f)
+        assertEquals(600f, pts[0].second, 0.5f)
+        assertEquals(990f, pts[1].first, 0.5f)
+        assertEquals(1800f, pts[2].second, 0.5f)
+    }
 }

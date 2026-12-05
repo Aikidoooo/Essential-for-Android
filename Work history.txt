@@ -11653,3 +11653,74 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `Essential-0.8.0-UPDATE-XIAOMI-arm64-v8a.apk` (`87,106,284 bytes`)
     - `SHA256SUMS.txt` (`762 bytes`)
     - `SIZE_REPORT.json` (`1,918 bytes`)
+
+## 2026-12-06 JST (追補2) — Love PDF 画像オープン不具合修正とカメラ撮影時の書類四角形自動囲み対応
+- **原因特定（画像を開けないバグ）**:
+  - [PdfScanProEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfScanProEngine.kt) の `decodeCorrectedSourceBitmap` および [LovePdfEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfEngine.kt) の `inspectImageUri` にて、`BitmapFactory.Options().apply { inJustDecodeBounds = true }` を渡した `BitmapFactory.decodeStream(...)`（仕様上常に `null` を返す）を `openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: error("画像を開けませんでした")` として評価していたため、すべての画像オープン処理（画像から PDF・PDF Scan Pro の写真選択／撮影後読込・JPEG → PDF 変換）で常に `"画像を開けませんでした"` 例外が発生していた。
+  - 加えて、Love PDF 側の画像選択が `OpenDocument` / `OpenMultipleDocuments` のみとなっており、アプリ内の他機能と揃った `PickVisualMedia` / `PickMultipleVisualMedia`（写真・ギャラリー選択）導線および HEIC 等の `ImageDecoder` フォールバックが未導入だった。
+- **変更内容**:
+  - [PdfScanProEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfScanProEngine.kt):
+    - `decodeSourceImage` を新設し、一時キャッシュへ 1 度だけ安全にコピーしてから `BitmapFactory.decodeFile`＋`ExifInterface` 回転補正を実行し、非対応形式には API 28+ `ImageDecoder`（`ALLOCATOR_SOFTWARE`・縮小ターゲット指定）へフォールバックするよう修正（`file://` と `content://` 両対応、`inJustDecodeBounds` の戻り値罠を解消）。
+    - ライブカメラ用の高速書類認識 `detectLiveDocumentQuadFromYPlane` / `detectDocumentQuadFromLuma` / `detectLiveDocumentQuad` および `PreviewView.ScaleType.FILL_CENTER` 座標一致用 `mapNormalizedQuadToFillCenter` を実装。外周帯と中央域の輝度ヒストグラム比較・3×3平滑化＆多数決・中央連結成分 BFS・対角投影ロバスト 4 頂点抽出・凸四角形検証・辺コントラスト厳格検証により、斜め傾きや暗い背景上の書類も高精度に抽出し、無地壁等での誤枠表示を抑止。
+  - [LovePdfEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfEngine.kt): `inspectImageUri` を `PdfScanProEngine.decodeSourceImage` 利用へ統合し、正確な回転後寸法・ファイルサイズ・サムネイルを安全に取得するよう修正。
+  - [LovePdfMergeAndImageScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfMergeAndImageScreens.kt): 「画像からPDF」のメイン選択を `PickMultipleVisualMedia`（「写真を選択／写真を追加」）へ切り替えつつ、補助の「ファイル」ボタン（`OpenMultipleDocuments`）からも開けるよう共通ハンドラへ整理。
+  - [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt):
+    - `PdfScanProWorkspace` の「写真を選択」および `PdfConvertWorkspace` の `JPEG → PDF` 選択を `PickVisualMedia(ImageOnly)` へ統一。
+    - `ScanProCameraCaptureView` に CameraX `ImageAnalysis`（専用シングルスレッド Executor、`STRATEGY_KEEP_ONLY_LATEST`）を組み込み、`ScanProLiveDocumentOverlay` にて認識された書類 4 頂点を `FILL_CENTER` 座標へ変換し、スプリング物理 (`animateFloatAsState` + `spring`) で滑らかに追従する遮光マスク・コントラスト保護付き輪郭線・四隅 L 字ブラケットをリアルタイム描画（未認識時は控えめなコーナーガイドのみ表示）。撮影時はライブ認識枠もフォールバック引き継ぎ。
+  - [LovePdfModels.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfModels.kt): スクリーンショット確認で見つかった 3 列ページサイズ選択タイルのテキスト省略切れを解消するため `ImageToPdfPageSize` のラベルを `"A4 自動"` / `"A4 縦固定"` / `"元サイズ"` へ簡潔化。
+  - テスト追加: [LovePdfEngineTest.kt](app/src/test/java/jp/essential/app/feature/lovepdf/LovePdfEngineTest.kt)（傾いた書類 Luma 認識・無地壁拒否・`FILL_CENTER` 座標マッピングの 2 テスト追加）、[LovePdfIntegrationAndUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/lovepdf/LovePdfIntegrationAndUiTest.kt)（`file://` および MediaStore `content://` URI 経由の画像オープン・画像→PDF・JPEG→PDF・Y プレーン 90 度回転書類認識・カメラライブオーバーレイ画面表示の 3 テスト追加）。
+- **検証結果**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 9s`、Lint エラー 0 件）。
+  - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (510 tests)**（`2.05s`）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug` / `0.8.0-debug`)**:
+    - ローカル `app-x86_64-debug.apk` と端末 `base.apk` の SHA-256 が `ff466c442f2c0885bb8a966a1167a79a82ee4b398397301b1021b12b94ce1059` で一致（`MATCH=True`）。
+    - `LovePdfIntegrationAndUiTest`: **OK (6 tests)**（`16.351s`）。
+    - スクリーンショット `lovepdf-images-screen.png`・`lovepdf-scanpro-camera.png` を確認済み（ページサイズ 3 タイル非省略表示およびカメラ撮影時の無誤検出ガイド表示を確認）。
+- **残る制約・補足**:
+  - エミュレーター仮想シーンカメラ上には実紙書類を置いたライブ撮影被写体がないため、実カメラ実写での紙面枠追従は `detectLiveDocumentQuadFromYPlane` の回転シミュレーションテスト＋`detectDocumentQuadFromLuma` 単体テスト＋カメラ画面オーバーレイ実機描画確認までを実施（実紙を使った物理カメラでの最終確認推奨）。
+  - `AGENTS.md` に従い、今回修正分の GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+
+## 2026-12-06 JST (追補3) — ミニゲーム「Dosukoi」UI・3Dモーション全面刷新＆スマホ最適化（互換性完全維持）
+- **課題特定（刷新前の状態）**:
+  - [dosukoi.html](app/src/main/assets/dosukoi.html) の `#gameStatus` が `clip-path: inset(50%)` の 1×1px アクセシビリティ用隠しボックスに置かれており、現在状態・ターン・進行情報が画面上で視認できない状態だった。
+  - `#gamePlayersList` やフェーズ進行 HUD がなく、親／参加者の選択済み状態や勝抜き状況が把握困難だった。
+  - `DOMContentLoaded` 内で `await client.initialize()` 完了まで `setupUI()` がブロックされ、オフライン／認証遅延時にボタンが反応しない不具合があった。
+  - 存在しない `icons/content-paste.svg` 参照によるアイコン欠損、ネイティブ `alert`/`confirm` の使用、フェーズ1の「一文字」入力における 50 音タップパレット不在、`#gameLog` の横スクロール強制によるスマホでの承認／却下操作の煩雑さなどがあった。
+- **互換性維持事項（プロトコル・ブリッジ・既存テスト不変）**:
+  - `ProfileManager`、`FirebaseClient`（RTDB `https://dosukoi-d6bed-default-rtdb.firebaseio.com`・`rooms/${code}` スキーマ）、`P2PClient`、および全 9 種のゲームイベント（`player_join` / `player_leave` / `game_start` / `dosukoi_submit` / `number_submit` / `word_submit` / `word_vote` / `round_end` / `game_reset`）・バリデーション・ゲームルール（重複除外／親の勝抜き／過半数投票／終了時勝敗判定）を一切変更せず保持。
+  - [MiniGameScreen.kt](app/src/main/java/jp/essential/app/feature/minigame/MiniGameScreen.kt) が依存する `window.gameState`、`window.loadPlayerProfile`、`EssentialProfileBridge`、`essentialClipboard`、および [MiniGameGlassTest.kt](app/src/androidTest/java/jp/essential/app/feature/minigame/MiniGameGlassTest.kt) が検証する `.dosukoi-avatar-card` の `--essential-glass-*` `linear-gradient` スタイルと `#essential-android-fix` 上書き耐性を完全維持。
+- **変更内容**:
+  - [dosukoi.html](app/src/main/assets/dosukoi.html):
+    - **3D 土俵キャンバス (`#dosukoi3DCanvas` / `dosukoi3DStage`) と Progressive Motion**:
+      - `.dosukoi-container` 内（`z-index: 1`、`.screen-section` `z-index: 2` の背面）に 60/120Hz 対応の透視投影 3D キャンバスを実装。回転する三重の土俵リング、八角枠、奥行きパーティクル、ポインター・タッチ追従パララックスチルト、フェーズ／イベント連動の衝撃波・粒子バースト（`dosukoi` / `number` / `word_ok` / `round_end`）をリアルタイム描画（`prefers-reduced-motion` 設定にも追従）。
+      - イントロの CSS 3D `preserve-3d` カード（指・ポインター位置連動チルト＋スペキュラハイライト）、部屋コード＆「ことば」条件タイルの 3D フリップ演出、0.97〜0.985 スケール＋スプリング反発のボタン押下フィードバック、要素間スタッガー出現を実装。
+    - **スマホ最適化＆視認・操作性改善**:
+      - `setupUI()` を `await client.initialize()` の前に同期実行するよう修正し、初期表示直後から全操作を受け付けるように改善。
+      - 画面上部の `hudRoomChip`・3 ステップ `phaseStepper`・離脱ボタン、常時視認可能な `#gameStatus` バナー、リアルタイム更新される `#gamePlayersList`（`親` / `選択済` / `勝抜` バッジ付き）を配置。
+      - 貼付アイコンをインライン SVG 化し、ネイティブ `alert`/`confirm` をガラスモーダル＆トースト通知へ置換。
+      - フェーズ1 に禁止文字自動無効化・清音／濁音半濁音タブ切替付き 50 音ワンタップパレット（IME 変換中保護対応 input 併用）を追加。
+      - フェーズ2 に 3D キーキャップ風の数字ボタン（選択・使用済み状態表現付き）を実装。
+      - フェーズ3 に先頭文字バッジ (`wordHeadBadge`)・目標文字数タイル (`reqCount`)・リアルタイム文字数メーター (`wordLengthMeter`) を追加し、`#gameLog` をスマホでも誤タップしにくい縦並び・44px 以上タッチ領域の `承認 ✓`／`却下 ✕` 投票カードへ刷新。
+      - ラウンド終了時の `#roundResultCutin` カットイン演出を追加。
+  - [DosukoiUiAndCompatibilityTest.kt](app/src/androidTest/java/jp/essential/app/feature/minigame/DosukoiUiAndCompatibilityTest.kt):
+    - `window.irohClient` / `profileManager` / `gameState` / `dosukoi3DStage` の存在確認、全画面横はみ出しゼロ（`scrollWidth <= innerWidth`）検証、Intro → Room → Waiting → Phase 1（50音タップ入力）→ Phase 2 → Phase 3（条件表示・メーター・承認／却下投票ボタン）の画面遷移＆スクリーンショット撮影テストを新設。
+- **検証結果**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 59s`、`75 actionable tasks: 12 executed, 63 up-to-date`、Lint エラー 0 件）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`)**:
+    - ローカル `app-x86_64-debug.apk` と端末 `base.apk` の SHA-256 が `650785e7e66dd10c98054bec501e0739f8ce5ee3c680cb530bd2363001cb9318` で一致（`MATCH=True`）。
+    - `MiniGameGlassTest` / `DosukoiUiAndCompatibilityTest` / `MiniGameImprovementsTest` / `MiniGameAndSettingsUiTest`: **OK (7 tests)**（`34.721s`）。
+    - スクリーンショット 8 枚（`dosukoi-v2-intro.png`, `mini-game-dosukoi-dark.png`, `mini-game-dosukoi-light.png`, `dosukoi-v2-room.png`, `dosukoi-v2-waiting.png`, `dosukoi-v2-phase1.png`, `dosukoi-v2-phase2.png`, `dosukoi-v2-phase3.png`）を目視確認し、ダーク／ライト両テーマのガラスカード、文字切れ・重なりゼロ、50音パレット、数字キー、ことばメーター、承認／却下ボタンの実操作性を確認。
+- **残る制約・補足**:
+  - エミュレーター単体検証のため、外部の他機種 Dosukoi アプリとの実ネットワーク越しマルチプレイ対戦までは実機 2 台間では未実施（Firebase RTDB スキーマおよび全 9 イベント・ローカルイベントディスパッチの互換性は維持・検証済み）。
+  - `AGENTS.md` に従い、今回変更分の GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+
+## 2026-12-06 JST — Essential v0.8.1 リリース公開準備
+- **バージョン更新とリリースノート作成**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `35` → `36`、`versionName` を `"0.8.0"` → `"0.8.1"` へ更新（`UpdatePolicy.kt` の整数セグメント比較 `0.8.1 > 0.8.0` により `v0.8.0` 端末からのアプリ内自動アップデート対象）。
+  - [.github/release-notes/v0.8.1.md](.github/release-notes/v0.8.1.md)（新規）: ミニゲーム「Dosukoi」のデザイン・3Dモーション・スマホ操作性全面刷新（互換性維持）、および L❤VE PDF 画像オープン不具合修正＆PDF Scan Pro ライブ書類四角形認識オーバーレイのリリースノートを作成。
+- **ビルド・テスト最終検証 (`0.8.1`)**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:compileDebugUnitTestKotlin :app:assembleRelease --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 28s`、`97 actionable tasks`、Lint エラー 0 件、R8 難読化・リソース縮小含む Release APK 生成成功）。
+  - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (510 tests)**（`2.898s`）。
+  - 続いて、`v0.8.1` のコミット・タグ作成・GitHub へのプッシュおよび GitHub Actions リリースビルドを実行する。

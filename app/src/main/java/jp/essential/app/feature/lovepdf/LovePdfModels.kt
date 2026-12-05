@@ -39,9 +39,9 @@ enum class PdfRotationScope(val label: String) {
 
 /** 画像から PDF へのページサイズ設定。 */
 enum class ImageToPdfPageSize(val label: String) {
-    A4Auto("A4（自動向き）"),
-    A4Portrait("A4（縦固定）"),
-    FitImage("元画像サイズ"),
+    A4Auto("A4 自動"),
+    A4Portrait("A4 縦固定"),
+    FitImage("元サイズ"),
 }
 
 /** 画像から PDF への余白設定。 */

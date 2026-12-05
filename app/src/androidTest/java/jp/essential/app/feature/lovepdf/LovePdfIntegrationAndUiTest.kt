@@ -11,8 +11,10 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -47,7 +49,7 @@ class LovePdfIntegrationAndUiTest {
             .remove("home_widget_order")
             .commit()
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use {
-            compose.waitUntil(10_000) {
+            compose.waitUntil(20_000) {
                 compose.onAllNodesWithText("L❤VE PDF").fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
@@ -229,6 +231,142 @@ class LovePdfIntegrationAndUiTest {
             bmp.recycle()
             outPdf.delete()
         }
+        }
+    }
+
+    @Test
+    fun imageUriInspectionAndConversionWorkViaFileAndContentMediaStore() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val engine = LovePdfEngine(context)
+            val jpgFile = File(context.cacheDir, "lovepdf-sample-image.jpg")
+            val bmp = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+            var insertedUri: Uri? = null
+            try {
+                Canvas(bmp).apply {
+                    drawColor(Color.rgb(24, 32, 46))
+                    drawRect(96f, 64f, 544f, 416f, Paint().apply { color = Color.WHITE })
+                }
+                FileOutputStream(jpgFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+
+                // 1) file:// URI 経由（カメラ撮影ファイルなど）の読み込み＋画像→PDF変換
+                val fileItem = engine.inspectImageUri(Uri.fromFile(jpgFile))
+                assertEquals(640, fileItem.width)
+                assertEquals(480, fileItem.height)
+                assertTrue(fileItem.thumbnail != null)
+
+                // 2) MediaStore content:// URI 経由（PhotoPicker 選択相当）の読み込み＋デコード
+                val values = android.content.ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "lovepdf-test-photo.jpg")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                }
+                insertedUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                val targetUri = insertedUri ?: Uri.fromFile(jpgFile)
+                if (insertedUri != null) {
+                    context.contentResolver.openOutputStream(insertedUri)?.use { out ->
+                        jpgFile.inputStream().use { it.copyTo(out) }
+                    }
+                }
+                val contentItem = engine.inspectImageUri(targetUri)
+                assertEquals(640, contentItem.width)
+                assertEquals(480, contentItem.height)
+
+                val decodedForScan = PdfScanProEngine.decodeCorrectedSourceBitmap(context, targetUri, maxEdgePx = 1200)
+                assertEquals(640, decodedForScan.width)
+                val detectedQuad = PdfScanProEngine.detectLiveDocumentQuad(decodedForScan)
+                assertTrue(detectedQuad != null)
+                decodedForScan.recycle()
+
+                val pdfOut = engine.imagesToPdf(
+                    items = listOf(fileItem, contentItem),
+                    pageSize = ImageToPdfPageSize.A4Auto,
+                    margin = ImageToPdfMargin.Standard,
+                    highQuality = true,
+                )
+                assertEquals(2, pdfOut.pageCount)
+                assertTrue(File(pdfOut.filePath).length() > 0L)
+                File(pdfOut.filePath).delete()
+
+                val jpegConv = engine.convertOtherToPdf(targetUri, "lovepdf-test-photo.jpg", PdfConvertFormat.Jpeg)
+                assertEquals(1, jpegConv.pageCount)
+                assertTrue(File(jpegConv.filePath).length() > 0L)
+                File(jpegConv.filePath).delete()
+            } finally {
+                bmp.recycle()
+                jpgFile.delete()
+                if (insertedUri != null) {
+                    runCatching { context.contentResolver.delete(insertedUri, null, null) }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun yPlaneLiveDetectorDetectsDocumentAndHandlesRotation() {
+        // 480x360 の横長カメラフレーム（90度回転で縦向き 360x480 になる）を模擬して書類四角形検出を検証する。
+        val srcW = 480
+        val srcH = 360
+        val buffer = java.nio.ByteBuffer.allocateDirect(srcW * srcH)
+        for (y in 0 until srcH) {
+            for (x in 0 until srcW) {
+                // 90度回転後の領域 (rx in 60..300, ry in 70..410) に対応: rx = y, ry = srcW - 1 - x
+                val rx = y
+                val ry = srcW - 1 - x
+                val luma = if (rx in 54..306 && ry in 72..408) 232 else 36
+                buffer.put(y * srcW + x, luma.toByte())
+            }
+        }
+        buffer.rewind()
+        val detection = PdfScanProEngine.detectLiveDocumentQuadFromYPlane(
+            yBuffer = buffer,
+            rowStride = srcW,
+            pixelStride = 1,
+            width = srcW,
+            height = srcH,
+            rotationDegrees = 90,
+        )
+        assertEquals(360, detection.rotatedWidth)
+        assertEquals(480, detection.rotatedHeight)
+        assertTrue(detection.quad != null)
+        val q = detection.quad!!
+        assertTrue(q.topLeftX in 0.08f..0.24f)
+        assertTrue(q.topRightX in 0.76f..0.92f)
+        assertTrue(q.bottomRightY in 0.75f..0.92f)
+    }
+
+    @Test
+    fun imagesWorkspaceAndScanProCameraLiveOverlayRenderCleanly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+            .executeShellCommand("pm grant ${context.packageName} android.permission.CAMERA")
+            .close()
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use {
+            compose.waitUntil(20_000) {
+                compose.onAllNodesWithText("L❤VE PDF").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("サブスク管理").performScrollTo()
+            compose.onNodeWithText("L❤VE PDF").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("PDF Scan Pro").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("lovepdf-tool-${LovePdfTool.ImagesToPdf.name}").performClick()
+            compose.onNodeWithTag("lovepdf-images-screen").assertIsDisplayed()
+            compose.onNodeWithTag("lovepdf-images-add").assertIsDisplayed()
+            compose.onNodeWithTag("lovepdf-images-add-files").assertIsDisplayed()
+            captureScreenshot(context, "lovepdf-images-screen.png")
+
+            androidx.test.espresso.Espresso.pressBack()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("PDF Scan Pro").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("lovepdf-tool-${LovePdfTool.ScanPro.name}").performClick()
+            compose.onNodeWithTag("lovepdf-scanpro-screen").assertIsDisplayed()
+            compose.onNodeWithTag("lovepdf-scanpro-camera").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("lovepdf-scanpro-live-overlay").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("lovepdf-scanpro-live-overlay").assertIsDisplayed()
+            captureScreenshot(context, "lovepdf-scanpro-camera.png")
         }
     }
 

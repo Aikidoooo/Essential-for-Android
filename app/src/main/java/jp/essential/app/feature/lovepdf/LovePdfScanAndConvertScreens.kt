@@ -7,13 +7,17 @@ import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -53,8 +57,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -80,6 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -123,7 +130,7 @@ internal fun PdfScanProWorkspace(
     }
 
     val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -177,7 +184,7 @@ internal fun PdfScanProWorkspace(
     if (cameraMode) {
         BackHandler { cameraMode = false }
         ScanProCameraCaptureView(
-            onCapturedFile = { capturedFile ->
+            onCapturedFile = { capturedFile, liveQuad ->
                 cameraMode = false
                 scope.launch {
                     busy = true
@@ -186,7 +193,9 @@ internal fun PdfScanProWorkspace(
                     runCatching {
                         val uri = Uri.fromFile(capturedFile)
                         val bmp = PdfScanProEngine.decodeCorrectedSourceBitmap(context, uri, maxEdgePx = 2400)
-                        val quad = withContext(Dispatchers.Default) { PdfScanProEngine.detectDocumentQuad(bmp) }
+                        val quad = withContext(Dispatchers.Default) {
+                            PdfScanProEngine.detectLiveDocumentQuad(bmp) ?: liveQuad ?: PdfScanProEngine.detectDocumentQuad(bmp)
+                        }
                         capturedFile.delete()
                         bmp to quad
                     }.onSuccess { (bmp, quad) ->
@@ -232,7 +241,11 @@ internal fun PdfScanProWorkspace(
                         Text("カメラで撮影", fontWeight = FontWeight.Bold)
                     }
                     GlassOutlinedButton(
-                        onClick = { photoPicker.launch(arrayOf("image/*")) },
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
                         enabled = !busy,
                         modifier = Modifier
                             .weight(1f)
@@ -582,16 +595,29 @@ private fun QuadCropEditor(
     }
 }
 
-/** PDF Scan Pro 内蔵 CameraX 撮影画面。 */
+/** PDF Scan Pro 内蔵 CameraX 撮影画面（書類のリアルタイム四角形検出＋自動枠線追従付き）。 */
 @Composable
 private fun ScanProCameraCaptureView(
-    onCapturedFile: (File) -> Unit,
+    onCapturedFile: (File, NormalizedQuad?) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var capture by remember { mutableStateOf<ImageCapture?>(null) }
     var taking by remember { mutableStateOf(false) }
+    var liveDetection by remember { mutableStateOf<PdfScanProEngine.LiveDocumentDetection?>(null) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    DisposableEffect(Unit) {
+        onDispose { analysisExecutor.shutdown() }
+    }
+
+    val detectedNow = liveDetection?.quad != null
+    val shutterRingScale by animateFloatAsState(
+        targetValue = if (detectedNow) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "シャッター認識反応",
+    )
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -614,6 +640,53 @@ private fun ScanProCameraCaptureView(
                             val imageCapture = ImageCapture.Builder()
                                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                 .build()
+                            var lastAnalyzedNs = 0L
+                            var missingStreak = 0
+                            var lastStableDetection: PdfScanProEngine.LiveDocumentDetection? = null
+                            val imageAnalysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                                .also { analysis ->
+                                    analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                        try {
+                                            val nowNs = System.nanoTime()
+                                            if (nowNs - lastAnalyzedNs < 85_000_000L) return@setAnalyzer
+                                            lastAnalyzedNs = nowNs
+                                            val yPlane = imageProxy.planes.firstOrNull() ?: return@setAnalyzer
+                                            val detected = PdfScanProEngine.detectLiveDocumentQuadFromYPlane(
+                                                yBuffer = yPlane.buffer,
+                                                rowStride = yPlane.rowStride,
+                                                pixelStride = yPlane.pixelStride,
+                                                width = imageProxy.width,
+                                                height = imageProxy.height,
+                                                rotationDegrees = imageProxy.imageInfo.rotationDegrees,
+                                            )
+                                            if (detected.quad != null) {
+                                                missingStreak = 0
+                                                lastStableDetection = detected
+                                                previewView.post { liveDetection = detected }
+                                            } else {
+                                                missingStreak++
+                                                if (missingStreak >= 3) {
+                                                    lastStableDetection = null
+                                                    previewView.post {
+                                                        liveDetection = PdfScanProEngine.LiveDocumentDetection(
+                                                            quad = null,
+                                                            rotatedWidth = detected.rotatedWidth,
+                                                            rotatedHeight = detected.rotatedHeight,
+                                                        )
+                                                    }
+                                                } else {
+                                                    lastStableDetection?.let { stable ->
+                                                        previewView.post { liveDetection = stable }
+                                                    }
+                                                }
+                                            }
+                                        } finally {
+                                            imageProxy.close()
+                                        }
+                                    }
+                                }
                             runCatching {
                                 provider.unbindAll()
                                 provider.bindToLifecycle(
@@ -621,6 +694,7 @@ private fun ScanProCameraCaptureView(
                                     CameraSelector.DEFAULT_BACK_CAMERA,
                                     preview,
                                     imageCapture,
+                                    imageAnalysis,
                                 )
                                 capture = imageCapture
                             }
@@ -630,6 +704,14 @@ private fun ScanProCameraCaptureView(
                     previewView
                 },
                 modifier = Modifier.fillMaxSize(),
+            )
+
+            // 書類の認識輪郭をカメラ映像に同期してリアルタイムに囲むオーバーレイ
+            ScanProLiveDocumentOverlay(
+                detection = liveDetection,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("lovepdf-scanpro-live-overlay"),
             )
 
             Row(
@@ -654,6 +736,7 @@ private fun ScanProCameraCaptureView(
                     .background(Color.White.copy(alpha = if (taking) 0.45f else 0.92f))
                     .clickable(enabled = !taking && capture != null) {
                         val cap = capture ?: return@clickable
+                        val capturedQuad = liveDetection?.quad
                         taking = true
                         val file = File(context.cacheDir, "Essential-cam-${UUID.randomUUID()}.jpg")
                         val options = ImageCapture.OutputFileOptions.Builder(file).build()
@@ -663,7 +746,7 @@ private fun ScanProCameraCaptureView(
                             object : ImageCapture.OnImageSavedCallback {
                                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                     taking = false
-                                    onCapturedFile(file)
+                                    onCapturedFile(file, capturedQuad)
                                 }
 
                                 override fun onError(exception: ImageCaptureException) {
@@ -677,11 +760,126 @@ private fun ScanProCameraCaptureView(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
+                        .size((62f * shutterRingScale).dp)
                         .clip(CircleShape)
                         .background(LovePdfAccent),
                 )
             }
+        }
+    }
+}
+
+/** ライブ認識された書類の 4 頂点を FILL_CENTER 座標へ一致させて滑らかに囲むオーバーレイ。 */
+@Composable
+internal fun ScanProLiveDocumentOverlay(
+    detection: PdfScanProEngine.LiveDocumentDetection?,
+    modifier: Modifier = Modifier,
+) {
+    val activeQuad = detection?.quad
+    val targetQuad = activeQuad ?: NormalizedQuad(0.12f, 0.16f, 0.88f, 0.16f, 0.88f, 0.80f, 0.12f, 0.80f)
+    val quadSpring = remember { spring<Float>(dampingRatio = 0.85f, stiffness = 420f) }
+
+    val frameAlpha by animateFloatAsState(
+        targetValue = if (activeQuad != null) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+        label = "認識枠フェード",
+    )
+    val tlX by animateFloatAsState(targetQuad.topLeftX, quadSpring, label = "tlX")
+    val tlY by animateFloatAsState(targetQuad.topLeftY, quadSpring, label = "tlY")
+    val trX by animateFloatAsState(targetQuad.topRightX, quadSpring, label = "trX")
+    val trY by animateFloatAsState(targetQuad.topRightY, quadSpring, label = "trY")
+    val brX by animateFloatAsState(targetQuad.bottomRightX, quadSpring, label = "brX")
+    val brY by animateFloatAsState(targetQuad.bottomRightY, quadSpring, label = "brY")
+    val blX by animateFloatAsState(targetQuad.bottomLeftX, quadSpring, label = "blX")
+    val blY by animateFloatAsState(targetQuad.bottomLeftY, quadSpring, label = "blY")
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        if (frameAlpha > 0.02f && detection != null) {
+            val smoothed = NormalizedQuad(tlX, tlY, trX, trY, brX, brY, blX, blY)
+            val mapped = PdfScanProEngine.mapNormalizedQuadToFillCenter(
+                quad = smoothed,
+                sourceWidth = detection.rotatedWidth,
+                sourceHeight = detection.rotatedHeight,
+                viewWidth = w,
+                viewHeight = h,
+            )
+            val tl = Offset(mapped[0].first, mapped[0].second)
+            val tr = Offset(mapped[1].first, mapped[1].second)
+            val br = Offset(mapped[2].first, mapped[2].second)
+            val bl = Offset(mapped[3].first, mapped[3].second)
+
+            val quadPath = Path().apply {
+                moveTo(tl.x, tl.y)
+                lineTo(tr.x, tr.y)
+                lineTo(br.x, br.y)
+                lineTo(bl.x, bl.y)
+                close()
+            }
+            val maskPath = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(0f, 0f, w, h))
+                addPath(quadPath)
+            }
+            drawPath(maskPath, Color.Black.copy(alpha = 0.28f * frameAlpha))
+
+            // 明るい背景上でも視認できるよう、外側に細い影線＋内側にアクセント線を重ねる。
+            drawPath(
+                quadPath,
+                Color.Black.copy(alpha = 0.34f * frameAlpha),
+                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawPath(
+                quadPath,
+                LovePdfAccent.copy(alpha = 0.96f * frameAlpha),
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+
+            // 四隅の精密なコーナーブラケット
+            val cornerLen = 20.dp.toPx()
+            val corners = listOf(
+                Triple(bl, tl, tr),
+                Triple(tl, tr, br),
+                Triple(tr, br, bl),
+                Triple(br, bl, tl),
+            )
+            corners.forEach { (prev, cur, next) ->
+                val v1 = prev - cur
+                val l1 = hypot(v1.x, v1.y).coerceAtLeast(1f)
+                val v2 = next - cur
+                val l2 = hypot(v2.x, v2.y).coerceAtLeast(1f)
+                val p1 = cur + v1 * (minOf(cornerLen, l1 * 0.32f) / l1)
+                val p2 = cur + v2 * (minOf(cornerLen, l2 * 0.32f) / l2)
+                val bracket = Path().apply {
+                    moveTo(p1.x, p1.y)
+                    lineTo(cur.x, cur.y)
+                    lineTo(p2.x, p2.y)
+                }
+                drawPath(
+                    bracket,
+                    Color.White.copy(alpha = 0.95f * frameAlpha),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        } else {
+            // 未検出時はファインダー中央に控えめな待機コーナーのみを示す。
+            val left = w * 0.14f
+            val right = w * 0.86f
+            val top = h * 0.20f
+            val bottom = h * 0.78f
+            val arm = 18.dp.toPx()
+            val guideColor = Color.White.copy(alpha = 0.32f)
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val guides = listOf(
+                Path().apply { moveTo(left, top + arm); lineTo(left, top); lineTo(left + arm, top) },
+                Path().apply { moveTo(right - arm, top); lineTo(right, top); lineTo(right, top + arm) },
+                Path().apply { moveTo(right, bottom - arm); lineTo(right, bottom); lineTo(right - arm, bottom) },
+                Path().apply { moveTo(left + arm, bottom); lineTo(left, bottom); lineTo(left, bottom - arm) },
+            )
+            guides.forEach { drawPath(it, guideColor, style = stroke) }
         }
     }
 }
@@ -705,10 +903,8 @@ internal fun PdfConvertWorkspace(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var savedMessage by remember { mutableStateOf<String?>(null) }
 
-    val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun handlePickedUri(uri: Uri?) {
+        if (uri == null) return
         scope.launch {
             val (name, size) = engine.queryDisplayNameAndSize(uri)
             pickedUri = uri
@@ -719,6 +915,18 @@ internal fun PdfConvertWorkspace(
             errorMessage = null
             savedMessage = null
         }
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        handlePickedUri(uri)
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        handlePickedUri(uri)
     }
 
     LovePdfScaffoldList(
@@ -790,14 +998,18 @@ internal fun PdfConvertWorkspace(
                 }
                 GlassButton(
                     onClick = {
-                        val mimes = if (direction == PdfConvertDirection.PdfToOther) {
-                            arrayOf("application/pdf")
-                        } else if (format == PdfConvertFormat.Jpeg) {
-                            arrayOf("image/jpeg", "image/*")
+                        if (direction == PdfConvertDirection.OtherToPdf && format == PdfConvertFormat.Jpeg) {
+                            imagePicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
                         } else {
-                            arrayOf(format.mimeType, "application/zip", "application/octet-stream", "*/*")
+                            val mimes = if (direction == PdfConvertDirection.PdfToOther) {
+                                arrayOf("application/pdf")
+                            } else {
+                                arrayOf(format.mimeType, "application/zip", "application/octet-stream", "*/*")
+                            }
+                            filePicker.launch(mimes)
                         }
-                        filePicker.launch(mimes)
                     },
                     enabled = !busy,
                     modifier = Modifier

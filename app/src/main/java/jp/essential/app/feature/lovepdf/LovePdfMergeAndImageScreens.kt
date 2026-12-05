@@ -2,6 +2,7 @@ package jp.essential.app.feature.lovepdf
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -209,10 +210,8 @@ internal fun ImagesToPdfWorkspace(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var savedMessage by remember { mutableStateOf<String?>(null) }
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris: List<Uri> ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    fun handlePickedImageUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch {
             busy = true
             busyLabel = "画像を読み込み中..."
@@ -229,6 +228,18 @@ internal fun ImagesToPdfWorkspace(
         }
     }
 
+    val mediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50),
+    ) { uris: List<Uri> ->
+        handlePickedImageUris(uris)
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris: List<Uri> ->
+        handlePickedImageUris(uris)
+    }
+
     LovePdfScaffoldList(
         title = LovePdfTool.ImagesToPdf.title,
         onBack = onBack,
@@ -241,14 +252,26 @@ internal fun ImagesToPdfWorkspace(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     GlassButton(
-                        onClick = { picker.launch(arrayOf("image/*")) },
+                        onClick = {
+                            mediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
                         enabled = !busy,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("lovepdf-images-add"),
                         shape = RoundedCornerShape(20.dp),
                     ) {
-                        Text(if (items.isEmpty()) "画像を選択" else "画像を追加")
+                        Text(if (items.isEmpty()) "写真を選択" else "写真を追加")
+                    }
+                    GlassOutlinedButton(
+                        onClick = { filePicker.launch(arrayOf("image/*")) },
+                        enabled = !busy,
+                        modifier = Modifier.testTag("lovepdf-images-add-files"),
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text("ファイル")
                     }
                     if (items.isNotEmpty()) {
                         GlassOutlinedButton(

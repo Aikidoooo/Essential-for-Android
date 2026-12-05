@@ -69,19 +69,15 @@ internal class LovePdfEngine(private val context: Context) {
     /** 参照した画像の寸法とサムネイルを取得する。 */
     suspend fun inspectImageUri(uri: Uri): ImagePickedItem = withContext(Dispatchers.IO) {
         val (name, reportedSize) = queryDisplayNameAndSize(uri)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: error("画像を開けませんでした")
-        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "有効な画像ではありません" }
-        val thumb = PdfScanProEngine.decodeCorrectedSourceBitmap(context, uri, maxEdgePx = 320)
+        val decoded = PdfScanProEngine.decodeSourceImage(context, uri, maxEdgePx = 320)
         ImagePickedItem(
             id = UUID.randomUUID().toString(),
             uri = uri,
             name = name,
-            sizeBytes = reportedSize,
-            width = bounds.outWidth,
-            height = bounds.outHeight,
-            thumbnail = thumb,
+            sizeBytes = if (reportedSize > 0L) reportedSize else decoded.fileSizeBytes,
+            width = decoded.originalWidth,
+            height = decoded.originalHeight,
+            thumbnail = decoded.bitmap,
         )
     }
 

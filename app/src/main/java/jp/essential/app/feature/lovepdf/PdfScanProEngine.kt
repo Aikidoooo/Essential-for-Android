@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
@@ -12,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
@@ -23,6 +25,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -44,53 +47,161 @@ internal object PdfScanProEngine {
 
     private const val TARGET_PAGE_WIDTH_PT = 595f
 
+    /** デコード済み画像と、EXIF 回転反映後の元画像寸法・元データサイズ。 */
+    internal data class DecodedImageResult(
+        val bitmap: Bitmap,
+        val originalWidth: Int,
+        val originalHeight: Int,
+        val fileSizeBytes: Long,
+    )
+
+    /** ライブカメラ解析の 1 フレーム結果（回転後バッファ寸法を保持）。 */
+    internal data class LiveDocumentDetection(
+        val quad: NormalizedQuad?,
+        val rotatedWidth: Int,
+        val rotatedHeight: Int,
+    )
+
     /** 画像 URI を EXIF 回転補正付きで読み込む（最大長辺 maxEdgePx）。 */
     suspend fun decodeCorrectedSourceBitmap(
         context: Context,
         uri: Uri,
         maxEdgePx: Int = 2400,
-    ): Bitmap = withContext(Dispatchers.IO) {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: error("画像を開けませんでした")
-        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "有効な画像ではありません" }
+    ): Bitmap = decodeSourceImage(context, uri, maxEdgePx).bitmap
 
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / sample > maxEdgePx * 2) sample *= 2
-        val raw = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: error("画像を読み込めませんでした")
+    /**
+     * 画像 URI を一時キャッシュへ安全にコピーしたうえで、BitmapFactory および ImageDecoder (API 28+) で読み込む。
+     * 1 回限りの ContentProvider ストリームや HEIC/WebP 等の特殊形式にも対応する。
+     */
+    suspend fun decodeSourceImage(
+        context: Context,
+        uri: Uri,
+        maxEdgePx: Int = 2400,
+    ): DecodedImageResult = withContext(Dispatchers.IO) {
+        val tempFile = File(context.cacheDir, "Essential-imgsrc-${UUID.randomUUID()}")
+        try {
+            val copiedBytes = copyImageUriToTempFile(context, uri, tempFile)
+            require(copiedBytes > 0L) { "画像ファイルが空です" }
 
-        val rotation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { ExifInterface(it).rotationDegrees } ?: 0
-        }.getOrDefault(0)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+            val rotation = runCatching {
+                ExifInterface(tempFile.absolutePath).rotationDegrees
+            }.getOrDefault(0)
 
-        val rotated = if (rotation != 0) {
-            val m = Matrix().apply { postRotate(rotation.toFloat()) }
-            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).also {
-                if (it !== raw) raw.recycle()
+            var rawOrigW = bounds.outWidth
+            var rawOrigH = bounds.outHeight
+            var decoded: Bitmap? = null
+
+            if (rawOrigW > 0 && rawOrigH > 0) {
+                var sample = 1
+                while (max(rawOrigW, rawOrigH) / sample > maxEdgePx * 2) sample *= 2
+                val raw = BitmapFactory.decodeFile(
+                    tempFile.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                )
+                if (raw != null) {
+                    decoded = if (rotation != 0) {
+                        val m = Matrix().apply { postRotate(rotation.toFloat()) }
+                        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).also {
+                            if (it !== raw) raw.recycle()
+                        }
+                    } else {
+                        raw
+                    }
+                }
             }
-        } else raw
 
-        val longest = max(rotated.width, rotated.height)
-        if (longest > maxEdgePx) {
-            val scale = maxEdgePx.toFloat() / longest
-            val scaled = Bitmap.createScaledBitmap(
-                rotated,
-                (rotated.width * scale).roundToInt().coerceAtLeast(1),
-                (rotated.height * scale).roundToInt().coerceAtLeast(1),
-                true,
+            // HEIC / AVIF 等で BitmapFactory が失敗した場合は API 28+ の ImageDecoder にフォールバックする（EXIF 自動補正済み）。
+            var imageDecoderUsed = false
+            if (decoded == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                decoded = runCatching {
+                    val src = ImageDecoder.createSource(tempFile)
+                    ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val sw = info.size.width
+                        val sh = info.size.height
+                        if (sw > 0 && sh > 0) {
+                            rawOrigW = sw
+                            rawOrigH = sh
+                            val longest = max(sw, sh)
+                            if (longest > maxEdgePx) {
+                                val s = maxEdgePx.toFloat() / longest.toFloat()
+                                decoder.setTargetSize(
+                                    (sw * s).roundToInt().coerceAtLeast(1),
+                                    (sh * s).roundToInt().coerceAtLeast(1),
+                                )
+                            }
+                        }
+                    }
+                }.getOrNull()
+                if (decoded != null) imageDecoderUsed = true
+            }
+
+            val finalRaw = decoded ?: error("対応していない画像形式、または開けない画像です")
+            val rotatedOrigW: Int
+            val rotatedOrigH: Int
+            if (!imageDecoderUsed && (rotation == 90 || rotation == 270)) {
+                rotatedOrigW = rawOrigH.coerceAtLeast(finalRaw.width)
+                rotatedOrigH = rawOrigW.coerceAtLeast(finalRaw.height)
+            } else {
+                rotatedOrigW = rawOrigW.coerceAtLeast(finalRaw.width)
+                rotatedOrigH = rawOrigH.coerceAtLeast(finalRaw.height)
+            }
+
+            val longest = max(finalRaw.width, finalRaw.height)
+            val resultBitmap = if (longest > maxEdgePx) {
+                val scale = maxEdgePx.toFloat() / longest
+                val scaled = Bitmap.createScaledBitmap(
+                    finalRaw,
+                    (finalRaw.width * scale).roundToInt().coerceAtLeast(1),
+                    (finalRaw.height * scale).roundToInt().coerceAtLeast(1),
+                    true,
+                )
+                if (scaled !== finalRaw) finalRaw.recycle()
+                scaled
+            } else {
+                finalRaw
+            }
+
+            DecodedImageResult(
+                bitmap = resultBitmap,
+                originalWidth = rotatedOrigW,
+                originalHeight = rotatedOrigH,
+                fileSizeBytes = copiedBytes,
             )
-            if (scaled !== rotated) rotated.recycle()
-            scaled
-        } else {
-            rotated
+        } finally {
+            tempFile.delete()
         }
+    }
+
+    private fun copyImageUriToTempFile(context: Context, uri: Uri, dest: File): Long {
+        if (uri.scheme == "file") {
+            val filePath = uri.path ?: error("画像パスが無効です")
+            val srcFile = File(filePath)
+            require(srcFile.exists() && srcFile.canRead()) { "画像ファイルを開けませんでした" }
+            srcFile.inputStream().use { input ->
+                FileOutputStream(dest).use { out -> input.copyTo(out) }
+            }
+            return dest.length()
+        }
+        val opened = context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { out -> input.copyTo(out) }
+            true
+        } ?: false
+        if (!opened) error("画像を開けませんでした")
+        return dest.length()
     }
 
     /** 紙面らしき四角形輪郭を自動推定する（未検出時は余白付きデフォルト矩形を返す）。 */
     fun detectDocumentQuad(bitmap: Bitmap): NormalizedQuad {
-        val thumbEdge = 240
+        return detectLiveDocumentQuad(bitmap)
+            ?: NormalizedQuad(0.03f, 0.03f, 0.97f, 0.03f, 0.97f, 0.97f, 0.03f, 0.97f)
+    }
+
+    /** Bitmap から明確な書類四角形のみを検出する（未検出時は null）。 */
+    fun detectLiveDocumentQuad(bitmap: Bitmap): NormalizedQuad? {
+        val thumbEdge = 180
         val scale = thumbEdge.toFloat() / max(bitmap.width, bitmap.height).coerceAtLeast(1)
         val tw = (bitmap.width * scale).roundToInt().coerceIn(32, thumbEdge)
         val th = (bitmap.height * scale).roundToInt().coerceIn(32, thumbEdge)
@@ -102,91 +213,370 @@ internal object PdfScanProEngine {
                 val c = pixels[i]
                 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
             }
-            // 中央域の代表輝度を紙面候補として、外周の暗い背景との境界を探索する。
-            val cx0 = tw / 4
-            val cx1 = (tw * 3) / 4
-            val cy0 = th / 4
-            val cy1 = (th * 3) / 4
-            var sum = 0f
-            var cnt = 0
-            for (y in cy0 until cy1) {
-                for (x in cx0 until cx1) {
-                    sum += luma[y * tw + x]
-                    cnt++
-                }
-            }
-            val centerLuma = if (cnt > 0) sum / cnt else 200f
-            val borderThreshold = max(90f, centerLuma - 48f)
-
-            var minX = tw - 1
-            var maxX = 0
-            var minY = th - 1
-            var maxY = 0
-            var brightCount = 0
-            for (y in 2 until th - 2) {
-                for (x in 2 until tw - 2) {
-                    if (luma[y * tw + x] >= borderThreshold) {
-                        brightCount++
-                        if (x < minX) minX = x
-                        if (x > maxX) maxX = x
-                        if (y < minY) minY = y
-                        if (y > maxY) maxY = y
-                    }
-                }
-            }
-            if (brightCount < (tw * th) / 6 || maxX - minX < tw / 3 || maxY - minY < th / 3) {
-                return NormalizedQuad(0.03f, 0.03f, 0.97f, 0.03f, 0.97f, 0.97f, 0.03f, 0.97f)
-            }
-            // 四隅近傍の明るい紙面端を探して台形傾きにも追従させる。
-            fun cornerBrightnessScan(startX: Int, endX: Int, startY: Int, endY: Int, stepX: Int, stepY: Int): Pair<Float, Float>? {
-                var bx = -1
-                var by = -1
-                var bestScore = Float.NEGATIVE_INFINITY
-                var y = startY
-                while (if (stepY > 0) y <= endY else y >= endY) {
-                    var x = startX
-                    while (if (stepX > 0) x <= endX else x >= endX) {
-                        if (luma[y * tw + x] >= borderThreshold) {
-                            val score = -abs(x - startX).toFloat() - abs(y - startY).toFloat()
-                            if (score > bestScore) {
-                                bestScore = score
-                                bx = x
-                                by = y
-                            }
-                        }
-                        x += stepX
-                    }
-                    y += stepY
-                }
-                return if (bx >= 0) (bx.toFloat() / tw) to (by.toFloat() / th) else null
-            }
-
-            val tl = cornerBrightnessScan(0, tw / 2, 0, th / 2, 1, 1) ?: (minX.toFloat() / tw to minY.toFloat() / th)
-            val tr = cornerBrightnessScan(tw - 1, tw / 2, 0, th / 2, -1, 1) ?: (maxX.toFloat() / tw to minY.toFloat() / th)
-            val br = cornerBrightnessScan(tw - 1, tw / 2, th - 1, th / 2, -1, -1) ?: (maxX.toFloat() / tw to maxY.toFloat() / th)
-            val bl = cornerBrightnessScan(0, tw / 2, th - 1, th / 2, 1, -1) ?: (minX.toFloat() / tw to maxY.toFloat() / th)
-
-            val quad = NormalizedQuad(
-                topLeftX = tl.first.coerceIn(0f, 0.45f),
-                topLeftY = tl.second.coerceIn(0f, 0.45f),
-                topRightX = tr.first.coerceIn(0.55f, 1f),
-                topRightY = tr.second.coerceIn(0f, 0.45f),
-                bottomRightX = br.first.coerceIn(0.55f, 1f),
-                bottomRightY = br.second.coerceIn(0.55f, 1f),
-                bottomLeftX = bl.first.coerceIn(0f, 0.45f),
-                bottomLeftY = bl.second.coerceIn(0.55f, 1f),
-            )
-            // 面積が極端に狭い誤検出時は余白付きフルフレームを返す。
-            val wFrac = min(quad.topRightX - quad.topLeftX, quad.bottomRightX - quad.bottomLeftX)
-            val hFrac = min(quad.bottomLeftY - quad.topLeftY, quad.bottomRightY - quad.topRightY)
-            if (wFrac < 0.35f || hFrac < 0.35f) {
-                NormalizedQuad(0.02f, 0.02f, 0.98f, 0.02f, 0.98f, 0.98f, 0.02f, 0.98f)
-            } else {
-                quad
-            }
+            detectDocumentQuadFromLuma(luma, tw, th, requireStrictDocument = true)
         } finally {
             if (small !== bitmap) small.recycle()
         }
+    }
+
+    /** CameraX YUV_420_888 の Y プレーンから高速に正立縮小輝度を抽出し、書類四角形を認識する。 */
+    fun detectLiveDocumentQuadFromYPlane(
+        yBuffer: ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+    ): LiveDocumentDetection {
+        if (width < 16 || height < 16) {
+            return LiveDocumentDetection(null, width.coerceAtLeast(1), height.coerceAtLeast(1))
+        }
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val rotW = if (normRot == 90 || normRot == 270) height else width
+        val rotH = if (normRot == 90 || normRot == 270) width else height
+        val targetEdge = 160
+        val scale = targetEdge.toFloat() / max(rotW, rotH).coerceAtLeast(1)
+        val dw = (rotW * scale).roundToInt().coerceIn(32, targetEdge)
+        val dh = (rotH * scale).roundToInt().coerceIn(32, targetEdge)
+        val luma = FloatArray(dw * dh)
+        val limit = yBuffer.limit()
+
+        for (dy in 0 until dh) {
+            val ry = ((dy + 0.5f) / dh * rotH).toInt().coerceIn(0, rotH - 1)
+            for (dx in 0 until dw) {
+                val rx = ((dx + 0.5f) / dw * rotW).toInt().coerceIn(0, rotW - 1)
+                val sx: Int
+                val sy: Int
+                when (normRot) {
+                    90 -> {
+                        sx = ry
+                        sy = height - 1 - rx
+                    }
+                    180 -> {
+                        sx = width - 1 - rx
+                        sy = height - 1 - ry
+                    }
+                    270 -> {
+                        sx = width - 1 - ry
+                        sy = rx
+                    }
+                    else -> {
+                        sx = rx
+                        sy = ry
+                    }
+                }
+                val idx = sy * rowStride + sx * pixelStride
+                luma[dy * dw + dx] = if (idx in 0 until limit) (yBuffer.get(idx).toInt() and 0xFF).toFloat() else 0f
+            }
+        }
+        val quad = detectDocumentQuadFromLuma(luma, dw, dh, requireStrictDocument = true)
+        return LiveDocumentDetection(quad = quad, rotatedWidth = rotW, rotatedHeight = rotH)
+    }
+
+    /** PreviewView.ScaleType.FILL_CENTER と一致する座標へ正規化 4 頂点を変換する。 */
+    internal fun mapNormalizedQuadToFillCenter(
+        quad: NormalizedQuad,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        viewWidth: Float,
+        viewHeight: Float,
+    ): List<Pair<Float, Float>> {
+        val sw = sourceWidth.coerceAtLeast(1).toFloat()
+        val sh = sourceHeight.coerceAtLeast(1).toFloat()
+        val scale = max(viewWidth / sw, viewHeight / sh)
+        val drawnW = sw * scale
+        val drawnH = sh * scale
+        val offsetX = (viewWidth - drawnW) * 0.5f
+        val offsetY = (viewHeight - drawnH) * 0.5f
+        return listOf(
+            (offsetX + quad.topLeftX * drawnW) to (offsetY + quad.topLeftY * drawnH),
+            (offsetX + quad.topRightX * drawnW) to (offsetY + quad.topRightY * drawnH),
+            (offsetX + quad.bottomRightX * drawnW) to (offsetY + quad.bottomRightY * drawnH),
+            (offsetX + quad.bottomLeftX * drawnW) to (offsetY + quad.bottomLeftY * drawnH),
+        )
+    }
+
+    /** グレースケール配列から書類輪郭の 4 頂点を抽出する（JVM テスト兼用の純粋ロジック）。 */
+    internal fun detectDocumentQuadFromLuma(
+        luma: FloatArray,
+        width: Int,
+        height: Int,
+        requireStrictDocument: Boolean = true,
+    ): NormalizedQuad? {
+        if (width < 24 || height < 24 || luma.size < width * height) return null
+
+        // 3×3 ボックス平滑化で細かな文字・紙目ノイズを抑える。
+        val smooth = FloatArray(width * height)
+        for (y in 0 until height) {
+            val y0 = max(0, y - 1)
+            val y1 = min(height - 1, y + 1)
+            for (x in 0 until width) {
+                val x0 = max(0, x - 1)
+                val x1 = min(width - 1, x + 1)
+                var sum = 0f
+                var cnt = 0
+                for (yy in y0..y1) {
+                    val rowOff = yy * width
+                    for (xx in x0..x1) {
+                        sum += luma[rowOff + xx]
+                        cnt++
+                    }
+                }
+                smooth[y * width + x] = sum / cnt
+            }
+        }
+
+        val outerHist = IntArray(256)
+        var outerCount = 0
+        val innerHist = IntArray(256)
+        var innerCount = 0
+        val ringX = max(2, (width * 0.06f).roundToInt())
+        val ringY = max(2, (height * 0.06f).roundToInt())
+        val ix0 = width / 5
+        val ix1 = (width * 4) / 5
+        val iy0 = height / 5
+        val iy1 = (height * 4) / 5
+
+        for (y in 0 until height) {
+            val isOuterY = y < ringY || y >= height - ringY
+            val isInnerY = y in iy0 until iy1
+            val rowOff = y * width
+            for (x in 0 until width) {
+                val bin = smooth[rowOff + x].roundToInt().coerceIn(0, 255)
+                if (isOuterY || x < ringX || x >= width - ringX) {
+                    outerHist[bin]++
+                    outerCount++
+                }
+                if (isInnerY && x in ix0 until ix1) {
+                    innerHist[bin]++
+                    innerCount++
+                }
+            }
+        }
+
+        fun histogramPercentile(hist: IntArray, total: Int, p: Float): Float {
+            if (total <= 0) return 128f
+            val target = (total * p).roundToInt().coerceIn(1, total)
+            var acc = 0
+            for (i in 0 until 256) {
+                acc += hist[i]
+                if (acc >= target) return i.toFloat()
+            }
+            return 255f
+        }
+
+        val outerMedian = histogramPercentile(outerHist, outerCount, 0.50f)
+        val outerP75 = histogramPercentile(outerHist, outerCount, 0.75f)
+        val innerMedian = histogramPercentile(innerHist, innerCount, 0.50f)
+        val innerP75 = histogramPercentile(innerHist, innerCount, 0.75f)
+        val innerP25 = histogramPercentile(innerHist, innerCount, 0.25f)
+
+        val brightPaperDiff = innerP75 - outerMedian
+        val darkPaperDiff = outerMedian - innerP25
+
+        val isBrightPaper: Boolean
+        val threshold: Float
+        if (brightPaperDiff >= 18f && brightPaperDiff >= darkPaperDiff - 4f) {
+            isBrightPaper = true
+            val refPaper = max(innerMedian, innerP75)
+            threshold = max(outerMedian + 13f, outerMedian + (refPaper - outerMedian) * 0.42f)
+        } else if (darkPaperDiff >= 24f && outerP75 - innerP25 >= 24f) {
+            isBrightPaper = false
+            val refPaper = min(innerMedian, innerP25)
+            threshold = min(outerMedian - 14f, outerMedian - (outerMedian - refPaper) * 0.42f)
+        } else {
+            return null
+        }
+
+        // 前景マスク生成
+        val rawMask = BooleanArray(width * height)
+        for (i in rawMask.indices) {
+            rawMask[i] = if (isBrightPaper) smooth[i] >= threshold else smooth[i] <= threshold
+        }
+
+        // 3×3 多数決で微小ノイズを除去
+        val cleanMask = BooleanArray(width * height)
+        for (y in 1 until height - 1) {
+            for (x in 1 until width - 1) {
+                var hits = 0
+                for (yy in y - 1..y + 1) {
+                    val rowOff = yy * width
+                    for (xx in x - 1..x + 1) {
+                        if (rawMask[rowOff + xx]) hits++
+                    }
+                }
+                cleanMask[y * width + x] = hits >= 5
+            }
+        }
+
+        // 中央領域内の前景シードから最大連結成分のみ抽出して背景の反射等を除外する。
+        val visited = BooleanArray(width * height)
+        val queue = IntArray(width * height)
+        var bestComponent = IntArray(0)
+        var bestCount = 0
+
+        for (sy in iy0 until iy1) {
+            for (sx in ix0 until ix1) {
+                val startIdx = sy * width + sx
+                if (!cleanMask[startIdx] || visited[startIdx]) continue
+                var head = 0
+                var tail = 0
+                queue[tail++] = startIdx
+                visited[startIdx] = true
+                while (head < tail) {
+                    val cur = queue[head++]
+                    val cx = cur % width
+                    val cy = cur / width
+                    if (cx > 0) {
+                        val n = cur - 1
+                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                    }
+                    if (cx + 1 < width) {
+                        val n = cur + 1
+                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                    }
+                    if (cy > 0) {
+                        val n = cur - width
+                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                    }
+                    if (cy + 1 < height) {
+                        val n = cur + width
+                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                    }
+                }
+                if (tail > bestCount) {
+                    bestCount = tail
+                    bestComponent = queue.copyOf(tail)
+                }
+            }
+        }
+
+        val totalPx = (width * height).toFloat()
+        val areaFrac = bestCount / totalPx
+        if (areaFrac < 0.08f || areaFrac > 0.93f) return null
+
+        val compMask = BooleanArray(width * height)
+        for (idx in bestComponent) compMask[idx] = true
+
+        // 連結成分の境界ピクセル群を抽出し、対角投影で台形 4 頂点を求める。
+        val boundaryX = ArrayList<Int>(bestCount / 4)
+        val boundaryY = ArrayList<Int>(bestCount / 4)
+        for (idx in bestComponent) {
+            val x = idx % width
+            val y = idx / width
+            val isBorder = x <= 1 || x >= width - 2 || y <= 1 || y >= height - 2 ||
+                !compMask[idx - 1] || !compMask[idx + 1] || !compMask[idx - width] || !compMask[idx + width]
+            if (isBorder) {
+                boundaryX.add(x)
+                boundaryY.add(y)
+            }
+        }
+        if (boundaryX.size < 16) return null
+
+        val topK = (boundaryX.size * 0.015f).roundToInt().coerceIn(2, 6)
+        fun robustCorner(scoreFn: (Int, Int) -> Int): Pair<Float, Float> {
+            val scored = IntArray(boundaryX.size) { i -> scoreFn(boundaryX[i], boundaryY[i]) }
+            val order = (0 until boundaryX.size).sortedBy { scored[it] }
+            val picked = order.take(topK)
+            val xs = picked.map { boundaryX[it] }.sorted()
+            val ys = picked.map { boundaryY[it] }.sorted()
+            val mx = xs[xs.size / 2].toFloat() / max(1, width - 1)
+            val my = ys[ys.size / 2].toFloat() / max(1, height - 1)
+            return mx.coerceIn(0f, 1f) to my.coerceIn(0f, 1f)
+        }
+
+        val tl = robustCorner { x, y -> x + y }
+        val tr = robustCorner { x, y -> -(x - y) }
+        val br = robustCorner { x, y -> -(x + y) }
+        val bl = robustCorner { x, y -> x - y }
+
+        val quad = NormalizedQuad(
+            topLeftX = tl.first,
+            topLeftY = tl.second,
+            topRightX = tr.first,
+            topRightY = tr.second,
+            bottomRightX = br.first,
+            bottomRightY = br.second,
+            bottomLeftX = bl.first,
+            bottomLeftY = bl.second,
+        )
+
+        // 凸性・辺長・面積の妥当性検証
+        if (!isValidConvexDocumentQuad(quad)) return null
+
+        if (requireStrictDocument) {
+            // 4 辺の境界コントラストを検証し、無地の壁や単なる照明ムラでの誤反応を防ぐ。
+            val edgePairs = listOf(
+                tl to tr,
+                tr to br,
+                br to bl,
+                bl to tl,
+            )
+            var strongEdges = 0
+            for ((a, b) in edgePairs) {
+                val dx = b.first - a.first
+                val dy = b.second - a.second
+                val len = hypot(dx, dy).coerceAtLeast(1e-4f)
+                // 時計回り辺の内向き法線: (-dy, dx) 方向は右手/スクリーン座標で内側（y下向きなので ( -dy, dx ) は左折＝内向き）
+                val inNx = -dy / len
+                val inNy = dx / len
+                var diffSum = 0f
+                var samples = 0
+                for (step in 1..5) {
+                    val t = step / 6f
+                    val px = a.first + dx * t
+                    val py = a.second + dy * t
+                    val ix = ((px + inNx * 0.04f) * (width - 1)).roundToInt().coerceIn(0, width - 1)
+                    val iy = ((py + inNy * 0.04f) * (height - 1)).roundToInt().coerceIn(0, height - 1)
+                    val ox = ((px - inNx * 0.04f) * (width - 1)).roundToInt().coerceIn(0, width - 1)
+                    val oy = ((py - inNy * 0.04f) * (height - 1)).roundToInt().coerceIn(0, height - 1)
+                    // 画像端スレスレの辺はコントラスト検証で弾かず通過させる
+                    if (px < 0.03f || px > 0.97f || py < 0.03f || py > 0.97f) {
+                        diffSum += 20f
+                        samples++
+                    } else {
+                        diffSum += abs(smooth[iy * width + ix] - smooth[oy * width + ox])
+                        samples++
+                    }
+                }
+                if (samples > 0 && (diffSum / samples) >= 13f) strongEdges++
+            }
+            if (strongEdges < 3) return null
+        }
+
+        return quad
+    }
+
+    private fun isValidConvexDocumentQuad(q: NormalizedQuad): Boolean {
+        val pts = listOf(
+            q.topLeftX to q.topLeftY,
+            q.topRightX to q.topRightY,
+            q.bottomRightX to q.bottomRightY,
+            q.bottomLeftX to q.bottomLeftY,
+        )
+        // 各辺の長さチェック
+        for (i in 0 until 4) {
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            if (hypot(b.first - a.first, b.second - a.second) < 0.16f) return false
+        }
+        // スクリーン座標（Y下向き）での時計回り凸四角形チェック（外積が全て > 0）
+        for (i in 0 until 4) {
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            val c = pts[(i + 2) % 4]
+            val cross = (b.first - a.first) * (c.second - b.second) - (b.second - a.second) * (c.first - b.first)
+            if (cross <= 0.01f) return false
+        }
+        // Shoelace 面積チェック
+        var area = 0f
+        for (i in 0 until 4) {
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            area += a.first * b.second - b.first * a.second
+        }
+        val absArea = abs(area) * 0.5f
+        return absArea in 0.10f..0.94f
     }
 
     /** 4頂点座標で透視台形補正した高精細ドキュメント画像を生成する。 */
