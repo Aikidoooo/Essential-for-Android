@@ -59,9 +59,27 @@ class MiniGameImprovementsTest {
             .putExtra(MainActivity.EXTRA_OPEN_FEATURE, "mini_game"))
         try {
             compose.onNodeWithText("マインスイーパー").performClick()
-            compose.onNodeWithText("8 × 8").performClick()
-            compose.onAllNodesWithContentDescription("未開封").onFirst().assertExists()
+            compose.onNodeWithText("040").assertExists()
+            compose.onNodeWithText("⛏️ 開く").assertExists()
+            compose.onNodeWithText("12 × 24 マインスイーパー").assertExists()
+            compose.onAllNodesWithContentDescription("未開封").assertCountEquals(MinesweeperEngine.CELL_COUNT)
+
+            // 初回タップで周囲が開き、未開封マスへの長押しで旗を設置・解除できること
+            compose.onNodeWithTag("minesweeper-cell-66").performClick()
+            compose.onAllNodesWithContentDescription("未開封").onFirst().performTouchInput { longClick() }
+            compose.onNodeWithText("039").assertExists()
+            compose.onAllNodesWithContentDescription("旗").assertCountEquals(1)
             capture("mine-soft-grid.png")
+            compose.onAllNodesWithContentDescription("旗").onFirst().performTouchInput { longClick() }
+            compose.onNodeWithText("040").assertExists()
+
+            // モード切替とリセット確認
+            compose.onNodeWithTag("minesweeper-mode-button").performClick()
+            compose.onNodeWithText("🚩 旗モード").assertExists()
+            compose.onNodeWithTag("minesweeper-mode-button").performClick()
+            compose.onNodeWithText("⛏️ 開く").assertExists()
+            compose.onNodeWithTag("minesweeper-reset-button").performClick()
+            compose.onAllNodesWithContentDescription("未開封").assertCountEquals(MinesweeperEngine.CELL_COUNT)
         } finally { mines.close() }
     }
 }

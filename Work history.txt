@@ -11547,3 +11547,93 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `Essential-0.7.31-UPDATE-XIAOMI-arm64-v8a.apk` (`86,971,104 bytes`)
     - `SHA256SUMS.txt` (`769 bytes`)
     - `SIZE_REPORT.json` (`1,925 bytes`)
+
+## 2026-12-01 JST (追補5) — ミニゲーム内マインスイーパーを12×24固定・参照HTML準拠へ全面刷新
+- **変更内容**:
+  - [app/src/main/java/jp/essential/app/feature/minigame/MinesweeperGame.kt](app/src/main/java/jp/essential/app/feature/minigame/MinesweeperGame.kt)（新規）: 参照HTMLの仕様に沿った 12列×24行・地雷40個固定の状態管理とロジック（`MineCell`, `MinesweeperState`, `MinesweeperEngine`）を実装。初回タップ位置および周囲3×3を安全領域として除外してから40個配置する `placeMinesExcludingFirstTap`、再帰的開示相当のBFS開示 `revealSafeCells`、上限40個の `toggleFlag`、勝利時に全地雷開示＋旗リセット（残表示 `040`）を行う `checkWin`、モード保持の `reset` を実装。
+  - [app/src/main/java/jp/essential/app/feature/minigame/MiniGameScreen.kt](app/src/main/java/jp/essential/app/feature/minigame/MiniGameScreen.kt): サイズ選択画面（`MineDifficulty` / `MinesweeperSizeScreen`）を撤去し、メニューから直接 `12 × 24` マインスイーパーへ遷移するように変更。参照HTMLの配色・ベベル枠（`#B0B0B0` 外枠、`#1A1A1A` 3桁赤カウンター、`⛏️ 開く` / `🚩 旗モード` 切替、`😊` リセット、`#7D7D7D` 盤面、`#C0C0C0` 未開封、`#D4D4D4` 開封済み、`#FFD966` 旗、`#E04040` 地雷、1〜8のクラシック配色、下部 `#3A3A3A` メッセージピル）を実装し、`combinedClickable` の長押しでも触覚フィードバック付きで旗を設置・解除できるよう統合。
+  - [app/src/test/java/jp/essential/app/feature/minigame/MinesweeperGameTest.kt](app/src/test/java/jp/essential/app/feature/minigame/MinesweeperGameTest.kt)（新規）: 12×24初期化・初回3×3安全保証＋地雷40個配置・旗上限40・旗モード維持リセット・地雷踏破敗北・全安全マス開示勝利の6テストを追加。
+  - [app/src/androidTest/java/jp/essential/app/feature/minigame/MiniGameGlassTest.kt](app/src/androidTest/java/jp/essential/app/feature/minigame/MiniGameGlassTest.kt), [app/src/androidTest/java/jp/essential/app/feature/minigame/MiniGameImprovementsTest.kt](app/src/androidTest/java/jp/essential/app/feature/minigame/MiniGameImprovementsTest.kt): 直接 12×24 画面へ遷移する動線に合わせて更新し、未開封マス長押しによる旗設置・解除（`040`→`039`→`040`）、モード切替、リセットを実機UIテストへ組み込み。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 21s`）
+  - **全 JVM 単体テスト (`JUnitCore` / 130 クラス)**: **OK (503 tests)**（`2.283s`）
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`)**: `app-x86_64-debug.apk` SHA-256 `3BBD2EAB580FBD94A1E0A8CD02EBD9B060B1D0D9D9897449A81B13BF7CBDBCD7` 一致。`MiniGameGlassTest`・`MiniGameImprovementsTest`・`MiniGameAndSettingsUiTest` **OK (6 tests)**（`27.81s`）、`mini-game-mine-light.png` / `mini-game-mine-dark.png` / `mine-soft-grid.png` で12×24盤面・3Dベベル・長押し旗・数字色・1画面収まりを目視確認。
+
+## 2026-12-01 JST (追補6) — マインスイーパー12×24盤面をスマホ画面いっぱい表示へ調整
+- **変更内容**:
+  - [app/src/main/java/jp/essential/app/feature/minigame/MiniGameScreen.kt](app/src/main/java/jp/essential/app/feature/minigame/MiniGameScreen.kt): `MinesweeperScreen` の `widthIn(max = 316.dp)` と `LazyColumn` を撤去し、`fillMaxSize().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp)` の `Column` 内でカード・ヘッダー・`BoxWithConstraints` 盤面（縦方向 `weight(1f)` / 各セル `Modifier.weight(1f).fillMaxHeight()`）が画面の横幅・縦幅いっぱいにフィットするよう調整（横向き等 `maxHeight < 450.dp` 時のみ縦スクロール維持）。セル内文字サイズを `15.sp` へ引き上げ視認性を向上。
+- **検証結果**:
+  - **ビルド & Lint (`:app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 20s`）
+  - **全 JVM 単体テスト (`JUnitCore` / 130 クラス)**: **OK (503 tests)**（`2.997s`）
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`)**: `app-x86_64-debug.apk` SHA-256 `80C2B568B9961ADD211A62C5EAD267B52E9524E79E0153DC35C04134EF1629C4` 一致、`MiniGameGlassTest`・`MiniGameImprovementsTest`・`MiniGameAndSettingsUiTest` **OK (6 tests)**（`28.716s`）、`mine-soft-grid.png` / `mini-game-mine-light.png` にて横幅・縦幅いっぱいの12×24全マス表示を目視確認。
+
+
+## 2026-12-05 JST — 開発ディレクトリの移動（D:\#AI開発\大型アプリ\Essential\Android へ移行）
+- **移動概要**:
+  - 移動元: `D:\#AI開発\Android\Essential`
+  - 移動先: `D:\#AI開発\大型アプリ\Essential\Android`
+  - 移動対象: `.git`・`.gradle`・`.gradle-user-home`・`.idea`・`app`・`build`・`core-rust`・`docs`・`scripts`・`Essential-XP発行者`・`Essential-デザイン発行者`・`sample`・`promo-v070`・`CameraStyleAI_*`・`Work history.txt` 等全 39 項目（62,324 ファイル、合計 `14,906,687,815 bytes`）を同一ドライブ上で移動し、移動元が空（残存 0 件）であることを確認。なお旧空ディレクトリ `D:\#AI開発\Android\Essential` 自体は現在ワークスペース等として別プロセスが参照中のため未削除（新ワークスペースへ切り替え後に削除可能）。
+- **パス参照・設定の更新**:
+  - [scripts/New-XpQr.ps1](scripts/New-XpQr.ps1): デフォルト引数 `$OutputDirectory` / `$KeyDirectory` の固定旧パスを `(Join-Path (Split-Path $PSScriptRoot -Parent) ...)` による相対解決へ変更。
+  - [Essential-XP発行者/New-XpQr.ps1](Essential-XP発行者/New-XpQr.ps1): デフォルト引数 `$OutputDirectory` / `$KeyDirectory` を `(Join-Path $PSScriptRoot ...)` による相対解決へ変更。
+  - [Essential-XP発行者/使い方.md](Essential-XP発行者/使い方.md)・[docs/XP-QR.md](docs/XP-QR.md)・[docs/antigravity-handoff.md](docs/antigravity-handoff.md)・[docs/gemini-handoff.md](docs/gemini-handoff.md)・[docs/GIT_WORKTREE_SAFETY.md](docs/GIT_WORKTREE_SAFETY.md): 作業ディレクトリ記載を `D:\#AI開発\大型アプリ\Essential\Android`（スラッシュ表記箇所は `D:/#AI開発/大型アプリ/Essential/Android`）へ更新。
+- **検証結果**:
+  - **ファイル数・整合性**: 移動先で全 **62,324 ファイル**（`14,906,687,969 bytes`、パス更新による差分のみ）を確認。
+  - **Git 状態**: `git rev-parse --show-toplevel` が `D:/#AI開発/大型アプリ/Essential/Android`、`HEAD` が `5cb730c2c2682cea6c58a664bcdc6880504c3e78`、`git worktree list` が新パス `[main]` と一致することを確認。
+  - **PowerShell 構文検証 (`Parser::ParseFile`)**: `scripts/New-XpQr.ps1` および `Essential-XP発行者/New-XpQr.ps1` ともに構文エラー 0 件。
+  - **Gradle プロジェクト構成 (`.\gradlew.bat projects --offline --no-daemon`)**: 既定の環境変数 `JAVA_HOME=C:\Program Files\Java\jdk-27` では Kotlin DSL スクリプトコンパイラで `IllegalArgumentException: 27` が発生することを確認し、従来通り `JAVA_HOME=C:\Program Files\Java\jdk-23` および `GRADLE_USER_HOME=D:\#AI開発\大型アプリ\Essential\Android\.gradle-user-home` を指定して **BUILD SUCCESSFUL**（`Root project 'Essential'` / `:app`、17s）を確認。
+- **残る案内・制約**:
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+  - 今後の開発・ビルド・Android Studio 起動時は新ワークスペース `D:\#AI開発\大型アプリ\Essential\Android` を使用する（Gradle 実行時は JDK 23 を指定）。
+
+
+## 2026-12-05 JST (追補) — 新機能ウィジェット「L❤VE PDF」実装（全7ツール）
+- **実装ファイル**:
+  - [LovePdfModels.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfModels.kt): 7ツール種別 (`LovePdfTool`)・圧縮/回転/ページ/変換設定・`ScannedDocumentPage`（テキスト行/表/結合セル/罫線/塗りつぶし/切り抜き図版/四隅座標）モデルを定義。
+  - [PdfBinaryEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfBinaryEngine.kt): 純粋 Kotlin による PDF 1.x パーサー／ライター（XRef テーブル・PDF 1.5+ `/Type /XRef` ストリーム・`/Type /ObjStm`・`FlateDecode`＋PNG Predictor デコード対応）。ベクター・文字情報を保持したまま複数 PDF 結合、指定/全ページ回転、構造最適化＋画像ストリーム再最適化（サイズ削減時のみ置換）による圧縮、および ToUnicode CMap / WinAnsi / 罫線抽出を実装。
+  - [OoxmlDocumentEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/OoxmlDocumentEngine.kt): 追加依存なし・標準 ZIP + XML による OOXML（Word `.docx` / PowerPoint `.pptx` / Excel `.xlsx`）相互変換エンジンを実装。PDF 抽出構造および表・画像を含む構造化ドキュメントを各形式へ書き出し・解析可能化。
+  - [PdfScanProEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfScanProEngine.kt): 写真・撮影画像から文書領域自動検出・`Matrix.setPolyToPoly` 透視補正・適応的二値化・ML Kit 日本語 OCR (`JapaneseTextRecognizerOptions`)・水平/垂直罫線ランレングス＆結合セル表構造検出・非テキストイラスト/地図切り抜きを実行し、写真全体の貼り付けを排除して「選択・コピー可能な打ち直しテキスト＋ベクター図表＋切り抜き図版」の PDF へ再構築。
+  - [HtmlToPdfEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/HtmlToPdfEngine.kt): HTTPS URL および参照 HTML / ソース入力をオフスクリーン `WebView` (`enableSlowWholeDocumentDraw()`) で読み込み、要素境界を考慮した A4 マルチページ PDF へ変換。
+  - [LovePdfEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfEngine.kt): 全 7 機能の統括エンジン（`PdfBinaryEngine` + `PdfRenderer`/`PdfDocument` フォールバック、PDF ⇄ Word/PowerPoint/Excel/JPEG 相互変換・スキャン PDF 時自動 OCR 構造化、`MediaFileEngine.publishFile` 経由 `Downloads/Essential` 保存、SAF `CreateDocument` 別名保存、事前検証付き元 URI 安全上書き保存）。
+  - [LovePdfSharedUi.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfSharedUi.kt)・[LovePdfMergeAndImageScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfMergeAndImageScreens.kt)・[LovePdfOptimizeAndHtmlScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfOptimizeAndHtmlScreens.kt)・[LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt)・[LovePdfScreen.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScreen.kt): HyperOS 4 ソフトガラス質感 (`LiquidGlassStyle`) と Progressive Motion UI（段階登場・押下スケール・ドラッグ順番入替・回転スプリングプレビュー・4頂点クロップドラッグ・認識テキスト修正）を備えた全 7 ワークスペースとハブ画面を実装。
+  - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `EssentialSymbol.Pdf`・`FeatureRoute.LovePdf("love_pdf")`・ホームウィジェット `L❤VE PDF`・機能一覧 `CategoryPanel`・画面遷移ルーティングへ統合。
+  - テスト追加: [LovePdfEngineTest.kt](app/src/test/java/jp/essential/app/feature/lovepdf/LovePdfEngineTest.kt)（JVM 単体テスト 5 件）・[LovePdfIntegrationAndUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/lovepdf/LovePdfIntegrationAndUiTest.kt)（結合・UI テスト 3 件）。
+- **検証結果**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 37s`、Lint エラー 0 件）。
+  - **JVM 単体テスト (`JUnitCore`: `LovePdfEngineTest`, `AppIconManagerTest`, `RunRecordTest`)**: **OK (12 tests)**（`0.17s`）— PDF 結合・指定ページ回転・無劣化圧縮・Word/PowerPoint/Excel 往復・HTML 改ページスライスを検証。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`)**:
+    - ローカル `app-x86_64-debug.apk` と端末 `base.apk` の SHA-256 が `c87c1006d9d90ce9db2e2e08e77d7aee2662db73dcab292b780069f0bd483004` で一致（`MATCH=True`）。
+    - `LovePdfIntegrationAndUiTest`: **OK (3 tests)**（`11.842s`）— ホーム `L❤VE PDF` カード表示・全 7 ツール遷移、PDF 結合・回転・圧縮・DOCX/PPTX/XLSX 往復変換、PDF Scan Pro による表＋文字打ち直し＋図版切り抜き再構築を検証。
+    - 関連 UI 回帰（`HomeImageVisibilityTest`, `FeatureHeaderUiTest`, `LiquidGlassRenderingTest`, `SettingsCategoriesTest`、同コードベースの修正直前ビルドで実行）: **OK (11 tests)**（`41.437s`）。
+  - **スクリーンショット目視確認**: `lovepdf-home-widget.png`・`lovepdf-hub-screen.png`・`lovepdf-merge-screen.png`・`lovepdf-scanpro-screen.png`・`lovepdf-convert-screen.png` を確認済み。
+- **残る制約・未検証事項**:
+  - SAF ピッカー経由の実ファイル上書き保存・CameraX 実カメラ撮影・実 Web サイト（HTTPS）からの HTML to PDF 変換および Microsoft Office 実機アプリでの開封目視確認はエミュレータ／自動テスト外のため実機での最終確認が推奨される。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+
+## 2026-12-05 JST (追補2) — ホーム画面デフォルトウィジェット順の変更
+- **変更ファイル**:
+  - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `HomeScreen` の `orderedFeatures` 初期順序を以下の順へ変更（1. ダウンローダー、2. スキャナー、3. ファイル参照、4. ミニゲーム、5. L❤VE PDF、6. QR Create、7. チューニング、8. まんなか！、9. 日課、10. サブスク管理、11. その他［行程表、Videodesk、Photodesk、Lightdesk、Run、通知ログ］）。
+  - [LovePdfIntegrationAndUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/lovepdf/LovePdfIntegrationAndUiTest.kt): `homeWidgetOpensLovePdfHubAndAllToolsAreReachable` にて `home_widget_order` 未設定状態で全 16 ウィジェットの `positionInRoot` 座標順が期待通りであることを検証するよう更新し、3 行目配置に合わせたスクロールへ調整。
+- **検証結果**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`1m 1s`、Lint エラー 0 件）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug`)**:
+    - ローカル `app-x86_64-debug.apk` と端末 `base.apk` の SHA-256 が `b9499cd3b09a2791c2f510f44c32b2759a38acefac5efd8ec0ea268921d41c2f` で一致（`MATCH=True`）。
+    - `LovePdfIntegrationAndUiTest`: **OK (3 tests)**（`13.637s`）— 全 16 ウィジェットのデフォルト座標順一致と `L❤VE PDF` ハブ遷移を確認。
+    - ホーム・ウィジェット回帰テスト (`HomeImageVisibilityTest`, `ProgressiveScrollTest`, `NewWidgetsNavigationTest`, `NewWidgetsTest`): **OK (8 tests)**（`19.365s`）。
+    - スクリーンショット `lovepdf-home-widget.png` を確認し、ホーム上段 3 行が指定順に並んでいることを目視確認。
+- **残る制約・補足**:
+  - すでに長押しドラッグで `appearance` SharedPreferences (`home_widget_order`) を保存済みの環境では既存カスタム順が保持され、未設定・初期状態で本デフォルト順が適用される。
+  - `AGENTS.md` に従い GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+## 2026-12-06 JST — Essential v0.8.0 リリース公開準備
+- **バージョン調整の経緯**:
+  - 当初は `ver0.7.4` 指定だったが、直前公開版 `v0.7.31` のアプリ内アップデータ ([UpdatePolicy.kt](app/src/main/java/jp/essential/app/update/UpdatePolicy.kt)) が各セグメントを整数比較（`31 > 4`）するため `v0.7.4` では既存 `v0.7.31` 端末へ更新通知が届かないことを確認。ユーザー確認の上、`v0.7.31` 端末からも自動アップデートが有効になる **v0.8.0** (`versionCode = 35`) として公開する方針へ確定。
+- **変更内容**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `34` → `35`、`versionName` を `"0.7.31"` → `"0.8.0"` へ更新。
+  - [.github/release-notes/v0.8.0.md](.github/release-notes/v0.8.0.md)（新規）: v0.8.0 のリリースノート（`L❤VE PDF` 全 7 機能、ホーム画面デフォルトウィジェット順整理、マインスイーパー 12×24 刷新）を作成。
+- **ビルド・サイズ・テスト最終検証 (`0.8.0`)**:
+  - **フルビルド (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin :app:assembleRelease -PUPDATE_REPOSITORY=Aikidoooo/Essential-for-Android --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 32s`・124 tasks、`lintDebug`・`lintVitalRelease` エラー 0 件）。
+  - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（`arm64-v8a`: `87,085,948` bytes / 概算 `255,845,100` bytes、`armeabi-v7a`: `98,388,928` bytes / 概算 `246,715,771` bytes、`x86`: `109,875,688` bytes / 概算 `292,321,808` bytes、`x86_64`: `90,927,212` bytes / 概算 `275,683,474` bytes、上限 `400,000,000` bytes）。
+  - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (508 tests)**（`2.442s`）。
+  - **端末 (`emulator-5554` / `jp.essential.app.debug` / `0.8.0-debug`)**: ローカル `app-x86_64-debug.apk` と端末 `base.apk` の SHA-256 が `ee17a4d63c09088efcc6696ed3e23a601d427c60dff59825c68cb260661e5f8b` で一致（`MATCH=True`）。`LovePdfIntegrationAndUiTest`・`MiniGameGlassTest`・`MiniGameImprovementsTest` **OK (7 tests)**（`31.737s`）。

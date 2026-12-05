@@ -24,27 +24,38 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -64,14 +75,22 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -173,7 +192,7 @@ private fun MiniGameMenu(
         progressiveItem(3) {
             GameMenuCard(
                 title = "マインスイーパー",
-                description = "地雷を避けてすべてのマスを開こう",
+                description = "12×24盤面で地雷を避けてすべてのマスを開こう",
                 icon = "💣",
                 accent = Color(0xFF5A8DEE),
                 onClick = onMinesweeper,
@@ -242,292 +261,417 @@ private fun GameMenuCard(
     }
 }
 
-private data class MineCell(
-    val isMine: Boolean,
-    val adjacentMines: Int,
-    val revealed: Boolean = false,
-    val flagged: Boolean = false,
-)
-
-private enum class MinesweeperStatus { Playing, Won, Lost }
-
-private enum class MineDifficulty(
-    val label: String,
-    val description: String,
-    val columns: Int,
-    val rows: Int,
-    val mineCount: Int,
-    val xpReward: Int,
-) {
-    Compact("8 × 8", "テンポよく遊べる・地雷10個", 8, 8, 10, minesweeperXp(8, 8)),
-    Standard("9 × 9", "標準サイズ・地雷10個", 9, 9, 10, minesweeperXp(9, 9)),
-    Wide("12 × 12", "じっくり挑戦・地雷22個", 12, 12, 22, minesweeperXp(12, 12)),
-    Tall("12 × 24", "縦長盤面・地雷44個", 12, 24, 44, minesweeperXp(12, 24)),
-}
-
 @Composable
 private fun MinesweeperFlow(onBack: () -> Unit) {
-    var difficulty by remember { mutableStateOf<MineDifficulty?>(null) }
-    if (difficulty == null) {
-        MinesweeperSizeScreen(onBack = onBack, onSelect = { difficulty = it })
-    } else {
-        MinesweeperScreen(difficulty = difficulty!!, onBack = { difficulty = null })
-    }
+    MinesweeperScreen(onBack = onBack)
 }
 
 @Composable
-private fun MinesweeperSizeScreen(
-    onBack: () -> Unit,
-    onSelect: (MineDifficulty) -> Unit,
-) {
-    BackHandler(onBack = onBack)
-    LazyColumn(
-        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 22.dp, end = 20.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        fixedHeader {
-    FeatureHeader("マス目を選択", onBack)
-        }
-        MineDifficulty.entries.forEachIndexed { index, option ->
-            progressiveItem(index + 1) {
-                GameMenuCard(
-                    title = option.label,
-                    description = option.description,
-                    icon = when (option) {
-                        MineDifficulty.Compact -> "🌱"
-                        MineDifficulty.Standard -> "💣"
-                        MineDifficulty.Wide -> "⚡"
-                        MineDifficulty.Tall -> "🗺️"
-                    },
-                    accent = when (option) {
-                        MineDifficulty.Compact -> Color(0xFF27B99A)
-                        MineDifficulty.Standard -> Color(0xFF5A8DEE)
-                        MineDifficulty.Wide -> Color(0xFF9C6BFF)
-                        MineDifficulty.Tall -> Color(0xFFE37B32)
-                    },
-                    onClick = { onSelect(option) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MinesweeperScreen(difficulty: MineDifficulty, onBack: () -> Unit) {
+private fun MinesweeperScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val boardColumns = difficulty.columns
-    val boardRows = difficulty.rows
-    val mineCount = difficulty.mineCount
-    var cells by remember(difficulty) { mutableStateOf(createMineBoard(boardColumns, boardRows, mineCount)) }
-    var status by remember { mutableStateOf(MinesweeperStatus.Playing) }
-    var flagMode by remember { mutableStateOf(false) }
-    var xpAwarded by remember(difficulty) { mutableStateOf(false) }
-    GamePlayXp("minesweeper", status == MinesweeperStatus.Playing && cells.any { it.revealed || it.flagged }, 18)
-    val flags = cells.count { it.flagged }
-    val revealedSafe = cells.count { it.revealed && !it.isMine }
-    val safeCells = cells.count { !it.isMine }
+    val haptic = LocalHapticFeedback.current
+    var state by remember { mutableStateOf(MinesweeperEngine.createInitialState()) }
+    var xpAwarded by remember { mutableStateOf(false) }
+    var transientHint by remember { mutableStateOf<String?>(null) }
+    var modeHintNonce by remember { mutableStateOf(0) }
+
+    GamePlayXp("minesweeper", state.isPlaying, 18)
+
+    LaunchedEffect(state.gameWin) {
+        if (state.gameWin && !xpAwarded) {
+            AppProgressStore(context).addXp(
+                minesweeperXp(MinesweeperEngine.COLS, MinesweeperEngine.ROWS),
+            )
+            xpAwarded = true
+        }
+    }
+
+    LaunchedEffect(modeHintNonce) {
+        if (modeHintNonce == 0) return@LaunchedEffect
+        delay(1500)
+        if (!state.gameOver && !state.gameWin) {
+            transientHint = null
+        }
+    }
 
     fun restart() {
-        cells = createMineBoard(boardColumns, boardRows, mineCount)
-        status = MinesweeperStatus.Playing
-        flagMode = false
+        state = MinesweeperEngine.reset(state)
         xpAwarded = false
+        transientHint = null
     }
 
-    fun toggleFlag(index: Int) {
-        if (status == MinesweeperStatus.Playing && !cells[index].revealed) {
-            cells = cells.toMutableList().also { it[index] = it[index].copy(flagged = !it[index].flagged) }
-        }
-    }
-
-    fun open(index: Int) {
-        if (flagMode) {
-            toggleFlag(index)
-            return
-        }
-        if (status != MinesweeperStatus.Playing || cells[index].revealed || cells[index].flagged) return
-        if (cells[index].isMine) {
-            cells = cells.map { if (it.isMine) it.copy(revealed = true) else it }
-            status = MinesweeperStatus.Lost
-            return
-        }
-        cells = revealSafeCells(cells, index, boardColumns, boardRows)
-        if (cells.count { it.revealed && !it.isMine } == safeCells) {
-            status = MinesweeperStatus.Won
-            if (!xpAwarded) {
-                AppProgressStore(context).addXp(difficulty.xpReward)
-                xpAwarded = true
+    fun switchMode() {
+        val next = MinesweeperEngine.toggleMode(state)
+        state = next
+        if (!next.gameOver && !next.gameWin) {
+            transientHint = if (next.flagMode) {
+                MinesweeperEngine.FLAG_MODE_HINT
+            } else {
+                MinesweeperEngine.OPEN_MODE_HINT
             }
+            modeHintNonce += 1
         }
     }
 
-    LazyColumn(
-        overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 22.dp, end = 20.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    fun handleTap(index: Int) {
+        state = MinesweeperEngine.tapCell(state, index)
+        if (state.gameOver || state.gameWin) {
+            transientHint = null
+        }
+    }
+
+    fun handleLongPress(index: Int) {
+        val cell = state.board.getOrNull(index) ?: return
+        if (!cell.revealed && !state.gameOver && !state.gameWin) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        state = MinesweeperEngine.toggleFlag(state, index)
+        if (state.gameWin) {
+            transientHint = null
+        }
+    }
+
+    val messageText = when {
+        state.gameWin -> MinesweeperEngine.WIN_MESSAGE
+        state.gameOver -> MinesweeperEngine.GAME_OVER_MESSAGE
+        transientHint != null -> transientHint!!
+        else -> MinesweeperEngine.DEFAULT_MESSAGE
+    }
+    val messageColor = when {
+        state.gameWin -> Color(0xFFAAFFAA)
+        state.gameOver -> Color(0xFFFF8888)
+        else -> Color.White
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(start = 4.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        fixedHeader {
-    FeatureHeader("マインスイーパー", onBack)
-        }
-        progressiveItem(1) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlass(24.dp)
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+        FeatureHeader(
+            title = "マインスイーパー",
+            onBack = onBack,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .shadow(12.dp, RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFB0B0B0))
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // ヘッダー（残地雷カウンター・モード切替・リセット）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    when (status) {
-                        MinesweeperStatus.Playing -> "地雷 ${mineCount}個　・　旗 $flags　・　開いたマス $revealedSafe/$safeCells"
-                        MinesweeperStatus.Won -> "クリア！すべての安全なマスを開きました"
-                        MinesweeperStatus.Lost -> "ゲームオーバー　地雷を踏みました"
-                    },
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1A1A1A))
+                        .bevelRect(
+                            strokePx = 4f,
+                            topLeft = Color(0xFF4A4A4A),
+                            bottomRight = Color(0xFFDDDDDD),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("minesweeper-counter"),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    GlassButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = { flagMode = !flagMode },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (flagMode) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = if (flagMode) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSecondaryContainer,
-                        ),
-                    ) {
-                        Text(if (flagMode) "旗モード ON" else "旗モード OFF")
-                    }
-                    GlassButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = ::restart,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    ) { Text(if (status == MinesweeperStatus.Playing) "最初から" else "もう一度遊ぶ") }
+                    Text(
+                        text = state.formattedCounter,
+                        color = Color(0xFFFF3B3B),
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                    )
                 }
+
+                MinesweeperBevelButton(
+                    text = if (state.flagMode) "🚩 旗モード" else "⛏️ 開く",
+                    containerColor = if (state.flagMode) Color(0xFFFFD966) else Color(0xFFE0E0E0),
+                    contentColor = if (state.flagMode) Color(0xFFB00020) else Color(0xFF333333),
+                    topLeftBevel = if (state.flagMode) Color(0xFFFFF3C4) else Color.White,
+                    bottomRightBevel = if (state.flagMode) Color(0xFFB8860B) else Color(0xFF666666),
+                    fontSizeSp = 15f,
+                    onClick = ::switchMode,
+                    modifier = Modifier.testTag("minesweeper-mode-button"),
+                )
+
+                MinesweeperBevelButton(
+                    text = "😊",
+                    containerColor = Color(0xFFE0E0E0),
+                    contentColor = Color(0xFF333333),
+                    topLeftBevel = Color.White,
+                    bottomRightBevel = Color(0xFF666666),
+                    fontSizeSp = 18f,
+                    onClick = ::restart,
+                    modifier = Modifier.testTag("minesweeper-reset-button"),
+                )
             }
-        }
-        progressiveItem(2) {
-            Column(
+
+            // 12×24 盤面（画面いっぱいに合わせて伸縮し、横向き等の極小画面時のみスクロール）
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlass(20.dp)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF7D7D7D))
+                    .bevelRect(
+                        strokePx = 6f,
+                        topLeft = Color(0xFF555555),
+                        bottomRight = Color(0xFFBBBBBB),
+                    )
+                    .padding(4.dp),
             ) {
-                repeat(boardRows) { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        repeat(boardColumns) { column ->
-                            val index = row * boardColumns + column
-                            MineCellView(cells[index], index, ::open, ::toggleFlag)
+                val fitsVertically = maxHeight >= 450.dp
+                Column(
+                    modifier = if (fitsVertically) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    },
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    for (row in 0 until MinesweeperEngine.ROWS) {
+                        Row(
+                            modifier = if (fitsVertically) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp)
+                            },
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            for (column in 0 until MinesweeperEngine.COLS) {
+                                val index = row * MinesweeperEngine.COLS + column
+                                MineCellView(
+                                    cell = state.board[index],
+                                    index = index,
+                                    onTap = ::handleTap,
+                                    onLongPress = ::handleLongPress,
+                                    modifier = if (fitsVertically) {
+                                        Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                    } else {
+                                        Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        progressiveItem(3) {
-            Text(
-                if (flagMode) "旗モード中：タップで旗を立てる／外す"
-                else "タップ：開く　／　長押し：旗を立てる",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
 
-@Composable
-private fun RowScope.MineCellView(
-    cell: MineCell,
-    index: Int,
-    onOpen: (Int) -> Unit,
-    onFlag: (Int) -> Unit,
-) {
-    val label = when {
-        cell.revealed && cell.isMine -> "地雷"
-        cell.revealed -> if (cell.adjacentMines == 0) "空白" else "隣接地雷${cell.adjacentMines}"
-        cell.flagged -> "旗"
-        else -> "未開封"
-    }
-    Box(
-        modifier = Modifier
-            .weight(1f)
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(7.dp))
-            .background(
-                if (cell.revealed) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f)
-                else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .65f),
-            )
-            .border(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f),
-                RoundedCornerShape(7.dp),
-            )
-            .semantics { contentDescription = label }
-            .combinedClickable(onClick = { onOpen(index) }, onLongClick = { onFlag(index) }),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            when {
-                cell.revealed && cell.isMine -> "💣"
-                cell.revealed && cell.adjacentMines > 0 -> cell.adjacentMines.toString()
-                cell.flagged -> "⚑"
-                else -> ""
-            },
-            color = when {
-                cell.flagged -> MaterialTheme.colorScheme.error
-                cell.adjacentMines == 1 -> MaterialTheme.colorScheme.primary
-                cell.adjacentMines == 2 -> MaterialTheme.colorScheme.tertiary
-                cell.adjacentMines == 3 -> MaterialTheme.colorScheme.onSurfaceVariant
-                cell.adjacentMines >= 4 -> MaterialTheme.colorScheme.error
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            fontWeight = FontWeight.Bold,
-            fontSize = 17.sp,
-        )
-    }
-}
-
-private fun createMineBoard(columns: Int, rows: Int, mineCount: Int): List<MineCell> {
-    val cellCount = columns * rows
-    val mineIndexes = (0 until cellCount).shuffled().take(mineCount.coerceAtMost(cellCount - 1)).toSet()
-    return (0 until cellCount).map { index ->
-        MineCell(index in mineIndexes, adjacentMineCount(index, mineIndexes, columns, rows))
-    }
-}
-
-private fun adjacentMineCount(index: Int, mineIndexes: Set<Int>, columns: Int, rows: Int): Int =
-    neighbors(index, columns, rows).count { it in mineIndexes }
-
-private fun neighbors(index: Int, columns: Int, rows: Int): List<Int> {
-    val row = index / columns
-    val column = index % columns
-    return buildList {
-        for (rowOffset in -1..1) for (columnOffset in -1..1) {
-            if (rowOffset == 0 && columnOffset == 0) continue
-            val nextRow = row + rowOffset
-            val nextColumn = column + columnOffset
-            if (nextRow in 0 until rows && nextColumn in 0 until columns) {
-                add(nextRow * columns + nextColumn)
+            // 下部ステータスバー
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(30.dp))
+                    .background(Color(0xFF3A3A3A))
+                    .border(1.dp, Color(0xFF1F1F1F), RoundedCornerShape(30.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("minesweeper-message"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = messageText,
+                    color = messageColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
 
-private fun revealSafeCells(source: List<MineCell>, start: Int, columns: Int, rows: Int): List<MineCell> {
-    val result = source.toMutableList()
-    val pending = ArrayDeque<Int>()
-    pending.add(start)
-    while (pending.isNotEmpty()) {
-        val index = pending.removeFirst()
-        val cell = result[index]
-        if (cell.revealed || cell.flagged || cell.isMine) continue
-        result[index] = cell.copy(revealed = true)
-        if (cell.adjacentMines == 0) neighbors(index, columns, rows).forEach { pending.add(it) }
+@Composable
+private fun MinesweeperBevelButton(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    topLeftBevel: Color,
+    bottomRightBevel: Color,
+    fontSizeSp: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 900f),
+        label = "minesweeper_button_scale",
+    )
+    val pressOffset by animateDpAsState(
+        targetValue = if (pressed) 2.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 900f),
+        label = "minesweeper_button_offset",
+    )
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationY = pressOffset.toPx()
+            }
+            .shadow(if (pressed) 0.dp else 2.dp, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .background(containerColor)
+            .bevelRect(
+                strokePx = 6f,
+                topLeft = if (pressed) bottomRightBevel else topLeftBevel,
+                bottomRight = if (pressed) topLeftBevel else bottomRightBevel,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = contentColor,
+            fontSize = fontSizeSp.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
     }
-    return result
+}
+
+@Composable
+private fun MineCellView(
+    cell: MineCell,
+    index: Int,
+    onTap: (Int) -> Unit,
+    onLongPress: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = when {
+        cell.revealed && cell.isMine -> "地雷"
+        cell.revealed -> if (cell.neighborMines == 0) "空白" else "隣接地雷${cell.neighborMines}"
+        cell.flagged -> "旗"
+        else -> "未開封"
+    }
+    val cellShape = RoundedCornerShape(3.dp)
+    val backgroundColor = when {
+        cell.revealed && cell.isMine -> Color(0xFFE04040)
+        cell.revealed -> Color(0xFFD4D4D4)
+        cell.flagged -> Color(0xFFFFD966)
+        else -> Color(0xFFC0C0C0)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(cellShape)
+            .background(backgroundColor)
+            .then(
+                if (cell.revealed) {
+                    Modifier.border(1.dp, Color(0xFF7D7D7D), cellShape)
+                } else {
+                    Modifier.bevelRect(
+                        strokePx = 4f,
+                        topLeft = if (cell.flagged) Color(0xFFFFF3C4) else Color(0xFFE8E8E8),
+                        bottomRight = if (cell.flagged) Color(0xFFB89B35) else Color(0xFF707070),
+                    )
+                },
+            )
+            .testTag("minesweeper-cell-$index")
+            .semantics { contentDescription = label }
+            .combinedClickable(
+                onClick = { onTap(index) },
+                onLongClick = { onLongPress(index) },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        val textValue = when {
+            cell.revealed && cell.isMine -> "💣"
+            cell.revealed && cell.neighborMines > 0 -> cell.neighborMines.toString()
+            cell.flagged -> "🚩"
+            else -> ""
+        }
+        if (textValue.isNotEmpty()) {
+            Text(
+                text = textValue,
+                color = when {
+                    cell.revealed && cell.isMine -> Color.White
+                    cell.flagged -> Color(0xFFB00020)
+                    cell.neighborMines == 1 -> Color(0xFF0000FF)
+                    cell.neighborMines == 2 -> Color(0xFF008000)
+                    cell.neighborMines == 3 -> Color(0xFFFF0000)
+                    cell.neighborMines == 4 -> Color(0xFF000080)
+                    cell.neighborMines == 5 -> Color(0xFF800000)
+                    cell.neighborMines == 6 -> Color(0xFF008080)
+                    cell.neighborMines == 7 -> Color(0xFF000000)
+                    cell.neighborMines == 8 -> Color(0xFF808080)
+                    else -> Color(0xFF222222)
+                },
+                fontFamily = if (cell.revealed && !cell.isMine) FontFamily.Monospace else FontFamily.Default,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                lineHeight = 16.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** CSSの outset / inset 風ベベル枠を単一描画パスで描く。 */
+private fun Modifier.bevelRect(
+    strokePx: Float,
+    topLeft: Color,
+    bottomRight: Color,
+): Modifier = drawBehind {
+    val w = size.width
+    val h = size.height
+    val s = strokePx.coerceAtMost(minOf(w, h) / 2f)
+
+    // 上辺・左辺のハイライト
+    val topLeftPath = Path().apply {
+        moveTo(0f, h)
+        lineTo(0f, 0f)
+        lineTo(w, 0f)
+        lineTo(w - s, s)
+        lineTo(s, s)
+        lineTo(s, h - s)
+        close()
+    }
+    drawPath(topLeftPath, color = topLeft)
+
+    // 下辺・右辺のシャドウ
+    val bottomRightPath = Path().apply {
+        moveTo(w, 0f)
+        lineTo(w, h)
+        lineTo(0f, h)
+        lineTo(s, h - s)
+        lineTo(w - s, h - s)
+        lineTo(w - s, s)
+        close()
+    }
+    drawPath(bottomRightPath, color = bottomRight)
 }
 
 @SuppressLint("SetJavaScriptEnabled")

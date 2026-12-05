@@ -4,10 +4,10 @@
 
 ## 発行
 
-`D:\#AI開発\Android\Essential\Essential-XP発行者` に生成ツールを配置しています。`Issue-XpQr.cmd` をダブルクリックし、XPと有効日数を入力すると発行できます。Windows PowerShellで以下を実行する方法もあります。
+`D:\#AI開発\大型アプリ\Essential\Android\Essential-XP発行者` に生成ツールを配置しています。`Issue-XpQr.cmd` をダブルクリックし、XPと有効日数を入力すると発行できます。Windows PowerShellで以下を実行する方法もあります。
 
 ```powershell
-& "D:\#AI開発\Android\Essential\Essential-XP発行者\New-XpQr.ps1" -Points 1200 -Days 30
+& "D:\#AI開発\大型アプリ\Essential\Android\Essential-XP発行者\New-XpQr.ps1" -Points 1200 -Days 30
 ```
 
 Pointsは1〜1,000,000、Daysは1〜366です。指定しない場合の期限は30日です。出力は同じフォルダーの「配布QR」にPNGと署名済みテキストで保存されます。実行するたびに異なる配布IDが発行されるため、同じポイント数でも別QRとして受け取れます。既存QRの期限・ポイントを書き換えると署名が無効になります。
@@ -18,7 +18,7 @@ Java 23とZXing 3.5.3を使用します。このPCのJava配置を変更した�
 
 RSA 3072bit・SHA-256・PKCS#1 v1.5で、固定バージョン・対象アプリ・ランダムUUID・XP・発行時刻・期限を署名します。APKは固定公開鍵だけを含み、QRから鍵や署名方式を選ばせません。URL-safe Base64の正規表現・正規エンコード・長さ・各値の範囲も検査します。
 
-秘密鍵は`D:\#AI開発\Android\Essential\Essential-XP発行者\秘密鍵\issuer.dpapi` に保存します。DPAPI CurrentUserで暗号化しているため、通常は同じWindowsユーザーだけが復号できます。同じアカウントで動く不正プログラムまで防ぐものではありません。秘密鍵をGit・APK・配布先へ含めないでください。この鍵を失うと現在の公開鍵に対応した新規QRを発行できなくなるため、Windowsアカウントを含む復元可能なバックアップを管理してください。
+秘密鍵は`D:\#AI開発\大型アプリ\Essential\Android\Essential-XP発行者\秘密鍵\issuer.dpapi` に保存します。DPAPI CurrentUserで暗号化しているため、通常は同じWindowsユーザーだけが復号できます。同じアカウントで動く不正プログラムまで防ぐものではありません。秘密鍵をGit・APK・配布先へ含めないでください。この鍵を失うと現在の公開鍵に対応した新規QRを発行できなくなるため、Windowsアカウントを含む復元可能なバックアップを管理してください。
 
 ## 一回だけの受取
 

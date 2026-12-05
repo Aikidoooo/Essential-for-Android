@@ -228,6 +228,7 @@ private enum class EssentialSymbol {
     Filter,
     TextScan,
     Bars,
+    Pdf,
 }
 
 private enum class FeatureRoute(val requestId: String) {
@@ -246,6 +247,7 @@ private enum class FeatureRoute(val requestId: String) {
     PhotoEdit("photo_edit"),
     LightEdit("light_edit"),
     Run("run"),
+    LovePdf("love_pdf"),
 }
 
 // 旧ショートカットとクイック設定からも、最後に使った統合モードを開く。
@@ -639,6 +641,7 @@ private fun EssentialApp(
                         launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Lightroom,
                     )
                     FeatureRoute.Run -> jp.essential.app.feature.run.RunScreen { activeFeature = null }
+                    FeatureRoute.LovePdf -> jp.essential.app.feature.lovepdf.LovePdfScreen { activeFeature = null }
                     null -> TabMotionPages(tabMotion, destination.ordinal) { page ->
                         val current = Destination.entries[page]
                         val motionCycle = tabMotionCycles[current] ?: 0L
@@ -930,19 +933,21 @@ private fun HomeScreen(
         listOf(
             FeatureItem("ダウンローダー", "動画・音声・画像を端末へ", EssentialSymbol.Download, EssentialOrange, FeatureRoute.Downloader),
             FeatureItem("スキャナー", "QRコード・写真の文字を読み取る", EssentialSymbol.Qr, EssentialLime, FeatureRoute.Scanner),
-            FeatureItem("行程表", "経由地を含めて3形式へ", EssentialSymbol.Calendar, EssentialYellow, FeatureRoute.Schedule),
             FeatureItem("ファイル参照", "圧縮・変換・背景透過", EssentialSymbol.Media, EssentialRed, FeatureRoute.Files),
+            FeatureItem("ミニゲーム", "言葉遊び・マインスイーパー", EssentialSymbol.Game, Color(0xFF9C6BFF), FeatureRoute.MiniGame),
+            FeatureItem("L❤VE PDF", "PDF結合・変換・スキャン", EssentialSymbol.Pdf, FeatureRoute.LovePdf.accentColor(), FeatureRoute.LovePdf),
+            FeatureItem("QR Create", "URLからQRを作成・保存・共有", EssentialSymbol.Qr, EssentialLime, FeatureRoute.QrCreate),
+            FeatureItem("チューニング", "ギター・ウクレレの音程を調整", EssentialSymbol.Media, Color(0xFFB09AF5), FeatureRoute.Tuning),
+            FeatureItem("まんなか！", "みんなの駅から集合・遊びを提案", EssentialSymbol.Spark, Color(0xFFFF90B5), FeatureRoute.Mannaka),
+            FeatureItem("日課", "カレンダーでタスクとXPを管理", EssentialSymbol.Routine, Color(0xFF27B99A), FeatureRoute.Routine),
+            FeatureItem("サブスク管理", subscriptionSummary, EssentialSymbol.Calendar, Color(0xFF69C9B0), FeatureRoute.Subscriptions),
+            // その他
+            FeatureItem("行程表", "経由地を含めて3形式へ", EssentialSymbol.Calendar, EssentialYellow, FeatureRoute.Schedule),
             FeatureItem("Videodesk", "動画編集", EssentialSymbol.VideoEdit, FeatureRoute.FastEdit.accentColor(), FeatureRoute.FastEdit),
             FeatureItem("Photodesk", "画像編集", EssentialSymbol.PhotoEdit, FeatureRoute.PhotoEdit.accentColor(), FeatureRoute.PhotoEdit),
             FeatureItem("Lightdesk", "フィルターなど", EssentialSymbol.Filter, FeatureRoute.LightEdit.accentColor(), FeatureRoute.LightEdit),
             FeatureItem("Run", "歩数・距離・カロリーと日々のメモ", EssentialSymbol.Run, FeatureRoute.Run.accentColor(), FeatureRoute.Run),
-            FeatureItem("ミニゲーム", "言葉遊び・マインスイーパー", EssentialSymbol.Game, Color(0xFF9C6BFF), FeatureRoute.MiniGame),
-            FeatureItem("日課", "カレンダーでタスクとXPを管理", EssentialSymbol.Routine, Color(0xFF27B99A), FeatureRoute.Routine),
-            FeatureItem("まんなか！", "みんなの駅から集合・遊びを提案", EssentialSymbol.Spark, Color(0xFFFF90B5), FeatureRoute.Mannaka),
             FeatureItem("通知ログ", "通知を秒単位で記録・keep", EssentialSymbol.Notification, Color(0xFF78D9EF), FeatureRoute.NotificationLog),
-            FeatureItem("サブスク管理", subscriptionSummary, EssentialSymbol.Calendar, Color(0xFF69C9B0), FeatureRoute.Subscriptions),
-            FeatureItem("チューニング", "ギター・ウクレレの音程を調整", EssentialSymbol.Media, Color(0xFFB09AF5), FeatureRoute.Tuning),
-            FeatureItem("QR Create", "URLからQRを作成・保存・共有", EssentialSymbol.Qr, EssentialLime, FeatureRoute.QrCreate),
         ).sortedBy { widgetOrder.indexOf(it.route?.requestId).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
     }
     LazyColumn(
@@ -1376,6 +1381,11 @@ private fun FeaturesScreen(
                     CategoryPanel(title = "QR Create", description = "URLをQRコードへ変換して画像保存・共有",
                         symbol = EssentialSymbol.Qr, accent = EssentialLime,
                         onClick = { onOpenFeature(FeatureRoute.QrCreate) })
+                }
+                ProgressiveWidget(17) {
+                    CategoryPanel(title = "L❤VE PDF", description = "結合・画像PDF・圧縮・回転・HTML・Scan Pro・相互変換",
+                        symbol = EssentialSymbol.Pdf, accent = FeatureRoute.LovePdf.accentColor(),
+                        onClick = { onOpenFeature(FeatureRoute.LovePdf) })
                 }
             }
         }
@@ -3119,6 +3129,30 @@ private fun EssentialSymbol(
                     Offset(size.width * 0.58f, size.height * 0.60f), Offset(size.width * 0.86f, size.height * 0.22f))
                 points.zipWithNext().forEach { (start, end) -> drawLine(tint, start, end, stroke.width, StrokeCap.Round) }
             }
+            EssentialSymbol.Pdf -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(size.width * 0.18f, size.height * 0.12f),
+                    size = Size(size.width * 0.64f, size.height * 0.76f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.minDimension * 0.14f),
+                    style = stroke,
+                )
+                val heart = Path().apply {
+                    moveTo(center.x, size.height * 0.64f)
+                    cubicTo(
+                        size.width * 0.31f, size.height * 0.51f,
+                        size.width * 0.32f, size.height * 0.34f,
+                        center.x, size.height * 0.43f,
+                    )
+                    cubicTo(
+                        size.width * 0.68f, size.height * 0.34f,
+                        size.width * 0.69f, size.height * 0.51f,
+                        center.x, size.height * 0.64f,
+                    )
+                    close()
+                }
+                drawPath(heart, tint)
+            }
         }
     }
 }
@@ -3139,6 +3173,7 @@ private fun FeatureRoute.displayName(): String = when (this) {
     FeatureRoute.Files -> "ファイル参照"
     FeatureRoute.MiniGame -> "ミニゲーム"
     FeatureRoute.Routine -> "日課"
+    FeatureRoute.LovePdf -> "L❤VE PDF"
 }
 
 @Composable
@@ -3161,6 +3196,7 @@ private fun FeatureRoute.accentColor(): Color = when (this) {
     FeatureRoute.Subscriptions -> Color(0xFF69C9B0)
     FeatureRoute.Tuning -> Color(0xFFB09AF5)
     FeatureRoute.QrCreate -> EssentialLime
+    FeatureRoute.LovePdf -> jp.essential.app.feature.lovepdf.LovePdfAccent
 }
 
 @Composable
@@ -3182,6 +3218,7 @@ private fun FeatureRoute.symbol(): EssentialSymbol = when (this) {
     FeatureRoute.Files -> EssentialSymbol.Media
     FeatureRoute.MiniGame -> EssentialSymbol.Game
     FeatureRoute.Routine -> EssentialSymbol.Routine
+    FeatureRoute.LovePdf -> EssentialSymbol.Pdf
 }
 
 @Preview(showBackground = true, widthDp = 390, heightDp = 844)

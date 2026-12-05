@@ -2,9 +2,9 @@
     [switch]$Initialize,
     [int]$Points = 0,
     [int]$Days = 30,
-    [string]$OutputDirectory = 'D:\#AI開発\Android\Essential\Essential-XP発行者\配布QR',
+    [string]$OutputDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'Essential-XP発行者\配布QR'),
     [string]$PublicKeyPath = '',
-    [string]$KeyDirectory = 'D:\#AI開発\Android\Essential\Essential-XP発行者\秘密鍵'
+    [string]$KeyDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'Essential-XP発行者\秘密鍵')
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
