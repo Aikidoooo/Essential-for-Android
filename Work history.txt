@@ -11637,3 +11637,19 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（`arm64-v8a`: `87,085,948` bytes / 概算 `255,845,100` bytes、`armeabi-v7a`: `98,388,928` bytes / 概算 `246,715,771` bytes、`x86`: `109,875,688` bytes / 概算 `292,321,808` bytes、`x86_64`: `90,927,212` bytes / 概算 `275,683,474` bytes、上限 `400,000,000` bytes）。
   - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (508 tests)**（`2.442s`）。
   - **端末 (`emulator-5554` / `jp.essential.app.debug` / `0.8.0-debug`)**: ローカル `app-x86_64-debug.apk` と端末 `base.apk` の SHA-256 が `ee17a4d63c09088efcc6696ed3e23a601d427c60dff59825c68cb260661e5f8b` で一致（`MATCH=True`）。`LovePdfIntegrationAndUiTest`・`MiniGameGlassTest`・`MiniGameImprovementsTest` **OK (7 tests)**（`31.737s`）。
+## 2026-12-06 JST (追補) — GitHub Release v0.8.0 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `a5b197b` (`main`)
+  - タグ: `v0.8.0`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `47536115925`): **success**（`17m50s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース作成すべて完了）
+  - 公開 Release: `Essential v0.8.0`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.0`、`Latest`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-12-05T15:43:11Z`）
+  - 添付アセット（全 9 ファイル）:
+    - `Essential-0.8.0-FIRST-INSTALL-ANDROID.apk` (`87,106,372 bytes`)
+    - `Essential-0.8.0-FIRST-INSTALL-XIAOMI.apk` (`87,106,284 bytes`)
+    - `Essential-0.8.0-UPDATE-ANDROID-arm64-v8a.apk` (`87,106,372 bytes`)
+    - `Essential-0.8.0-UPDATE-ANDROID-armeabi-v7a.apk` (`98,407,212 bytes`)
+    - `Essential-0.8.0-UPDATE-ANDROID-x86.apk` (`109,889,276 bytes`)
+    - `Essential-0.8.0-UPDATE-ANDROID-x86_64.apk` (`90,945,128 bytes`)
+    - `Essential-0.8.0-UPDATE-XIAOMI-arm64-v8a.apk` (`87,106,284 bytes`)
+    - `SHA256SUMS.txt` (`762 bytes`)
+    - `SIZE_REPORT.json` (`1,918 bytes`)
