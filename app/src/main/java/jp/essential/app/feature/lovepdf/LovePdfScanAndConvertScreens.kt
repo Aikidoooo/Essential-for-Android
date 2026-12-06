@@ -3,6 +3,7 @@ package jp.essential.app.feature.lovepdf
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -72,8 +74,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import jp.essential.app.ui.GlassBackButton
@@ -88,7 +94,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.hypot
-import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * PDF Scan Pro ワークスペース。
@@ -112,6 +118,7 @@ internal fun PdfScanProWorkspace(
     var previewIndex by remember { mutableIntStateOf(0) }
     var showOriginalSource by remember { mutableStateOf(false) }
     var renderedPdfPreview by remember { mutableStateOf<Bitmap?>(null) }
+    var zoomedPreview by remember { mutableStateOf(false) }
     var editingLinePair by remember { mutableStateOf<Pair<String, ScannedTextLine>?>(null) }
     var editingLineText by remember { mutableStateOf("") }
 
@@ -162,7 +169,7 @@ internal fun PdfScanProWorkspace(
         }
         val outFile = File(context.cacheDir, "Essential-ScanPro-${UUID.randomUUID()}.pdf")
         PdfScanProEngine.renderScannedPagesToPdf(scannedPages.toList(), outFile)
-        val previewBmp = engine.renderLocalPdfPreview(outFile.absolutePath, previewIndex.coerceIn(0, scannedPages.lastIndex), maxEdgePx = 960)
+        val previewBmp = engine.renderLocalPdfPreview(outFile.absolutePath, previewIndex.coerceIn(0, scannedPages.lastIndex), maxEdgePx = 1500)
         renderedPdfPreview = previewBmp
         output = PdfTempOutput(
             filePath = outFile.absolutePath,
@@ -176,7 +183,7 @@ internal fun PdfScanProWorkspace(
     LaunchedEffect(scannedPages.size, previewIndex) {
         if (scannedPages.isNotEmpty() && output != null) {
             renderedPdfPreview = runCatching {
-                engine.renderLocalPdfPreview(output!!.filePath, previewIndex.coerceIn(0, scannedPages.lastIndex), maxEdgePx = 960)
+                engine.renderLocalPdfPreview(output!!.filePath, previewIndex.coerceIn(0, scannedPages.lastIndex), maxEdgePx = 1500)
             }.getOrNull()
         }
     }
@@ -261,7 +268,61 @@ internal fun PdfScanProWorkspace(
         pendingSourceBitmap?.takeIf { !it.isRecycled }?.let { srcBmp ->
             item(key = "scan-crop-editor") {
                 LovePdfGlassSection {
-                    Text("範囲・傾き調整", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("範囲・傾き調整", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LovePdfSelectableTile(
+                                label = "自動枠",
+                                selected = false,
+                                onClick = {
+                                    if (!busy) {
+                                        scope.launch {
+                                            cropQuad = withContext(Dispatchers.Default) {
+                                                PdfScanProEngine.detectDocumentQuad(srcBmp)
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                            LovePdfSelectableTile(
+                                label = "全体",
+                                selected = false,
+                                onClick = {
+                                    cropQuad = NormalizedQuad(0.02f, 0.02f, 0.98f, 0.02f, 0.98f, 0.98f, 0.02f, 0.98f)
+                                },
+                            )
+                            LovePdfSelectableTile(
+                                label = "90°回転",
+                                selected = false,
+                                onClick = {
+                                    if (!busy) {
+                                        val m = Matrix().apply { postRotate(90f) }
+                                        val rotated = Bitmap.createBitmap(srcBmp, 0, 0, srcBmp.width, srcBmp.height, m, true)
+                                        val oldQuad = cropQuad
+                                        // 時計回り 90° 回転: (x, y) -> (1 - y, x)
+                                        cropQuad = NormalizedQuad(
+                                            topLeftX = 1f - oldQuad.bottomLeftY,
+                                            topLeftY = oldQuad.bottomLeftX,
+                                            topRightX = 1f - oldQuad.topLeftY,
+                                            topRightY = oldQuad.topLeftX,
+                                            bottomRightX = 1f - oldQuad.topRightY,
+                                            bottomRightY = oldQuad.topRightX,
+                                            bottomLeftX = 1f - oldQuad.bottomRightY,
+                                            bottomLeftY = oldQuad.bottomRightX,
+                                        )
+                                        if (rotated !== srcBmp) {
+                                            pendingSourceBitmap = rotated
+                                            srcBmp.recycle()
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
                     QuadCropEditor(
                         bitmap = srcBmp,
                         quad = cropQuad,
@@ -286,7 +347,7 @@ internal fun PdfScanProWorkspace(
                             onClick = {
                                 scope.launch {
                                     busy = true
-                                    busyLabel = "レイアウト・文字・図表をデータ化中..."
+                                    busyLabel = "照明補正・レイアウト・図表をデータ化中..."
                                     errorMessage = null
                                     savedMessage = null
                                     runCatching {
@@ -294,6 +355,9 @@ internal fun PdfScanProWorkspace(
                                             PdfScanProEngine.warpDocumentPerspective(srcBmp, cropQuad)
                                         }
                                         val reconstructed = PdfScanProEngine.analyzeAndReconstruct(warped)
+                                        if (warped !== reconstructed.correctedPreview && !warped.isRecycled) {
+                                            warped.recycle()
+                                        }
                                         scannedPages.add(reconstructed)
                                         previewIndex = scannedPages.lastIndex
                                         rebuildPdfFromScannedPages()
@@ -350,14 +414,67 @@ internal fun PdfScanProWorkspace(
                         val img = remember(displayBmp) { displayBmp.asImageBitmap() }
                         Image(
                             bitmap = img,
-                            contentDescription = "スキャンデータ化プレビュー",
+                            contentDescription = "スキャンデータ化プレビュー（タップで拡大）",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(320.dp)
+                                .height(360.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White),
+                                .background(Color.White)
+                                .clickable { zoomedPreview = true },
                         )
+                    }
+
+                    if (zoomedPreview) {
+                        Dialog(
+                            onDismissRequest = { zoomedPreview = false },
+                            properties = DialogProperties(usePlatformDefaultWidth = false),
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.92f))
+                                    .padding(16.dp),
+                                color = Color.Transparent,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .safeDrawingPadding(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        LovePdfSelectableTile(
+                                            label = if (showOriginalSource) "データ化PDF" else "補正画像",
+                                            selected = showOriginalSource,
+                                            onClick = { showOriginalSource = !showOriginalSource },
+                                        )
+                                        GlassOutlinedButton(
+                                            onClick = { zoomedPreview = false },
+                                            shape = RoundedCornerShape(18.dp),
+                                        ) { Text("閉じる") }
+                                    }
+                                    val fullBmp = if (showOriginalSource) activePage.correctedPreview else (renderedPdfPreview ?: activePage.correctedPreview)
+                                    if (!fullBmp.isRecycled) {
+                                        val fullImg = remember(fullBmp) { fullBmp.asImageBitmap() }
+                                        Image(
+                                            bitmap = fullImg,
+                                            contentDescription = "拡大プレビュー",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(Color.White),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     val totalLines = activePage.blocks.sumOf { it.lines.size }
@@ -447,7 +564,7 @@ internal fun PdfScanProWorkspace(
                     }
                 }
 
-                itemsIndexed(allLines.take(40), key = { _, pair -> pair.second.id }) { _, (blockId, line) ->
+                itemsIndexed(allLines, key = { _, pair -> pair.second.id }) { _, (blockId, line) ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -496,7 +613,7 @@ internal fun PdfScanProWorkspace(
     }
 }
 
-/** 4隅ハンドルをドラッグして文書領域をリアルタイム調整できるビュー。 */
+/** 4隅と4辺中点をドラッグして文書領域をリアルタイム調整できるビュー（ドラッグ中は拡大ルーペ表示）。 */
 @Composable
 private fun QuadCropEditor(
     bitmap: Bitmap,
@@ -505,7 +622,7 @@ private fun QuadCropEditor(
 ) {
     val density = LocalDensity.current
     val hitRadiusPx = with(density) { 28.dp.toPx() }
-    var activeHandle by remember { mutableIntStateOf(-1) } // 0:TL, 1:TR, 2:BR, 3:BL
+    var activeHandle by remember { mutableIntStateOf(-1) } // 0..3: TL/TR/BR/BL, 4..7: 上/右/下/左辺
     val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 1.8f)
 
     Box(
@@ -528,15 +645,23 @@ private fun QuadCropEditor(
                 .pointerInput(quad) {
                     detectDragGestures(
                         onDragStart = { pos ->
-                            val pts = listOf(
-                                Offset(quad.topLeftX * size.width, quad.topLeftY * size.height),
-                                Offset(quad.topRightX * size.width, quad.topRightY * size.height),
-                                Offset(quad.bottomRightX * size.width, quad.bottomRightY * size.height),
-                                Offset(quad.bottomLeftX * size.width, quad.bottomLeftY * size.height),
+                            val tl = Offset(quad.topLeftX * size.width, quad.topLeftY * size.height)
+                            val tr = Offset(quad.topRightX * size.width, quad.topRightY * size.height)
+                            val br = Offset(quad.bottomRightX * size.width, quad.bottomRightY * size.height)
+                            val bl = Offset(quad.bottomLeftX * size.width, quad.bottomLeftY * size.height)
+                            val handles = listOf(
+                                tl,
+                                tr,
+                                br,
+                                bl,
+                                Offset((tl.x + tr.x) * 0.5f, (tl.y + tr.y) * 0.5f),
+                                Offset((tr.x + br.x) * 0.5f, (tr.y + br.y) * 0.5f),
+                                Offset((br.x + bl.x) * 0.5f, (br.y + bl.y) * 0.5f),
+                                Offset((bl.x + tl.x) * 0.5f, (bl.y + tl.y) * 0.5f),
                             )
-                            activeHandle = pts.indices
-                                .minByOrNull { hypot(pts[it].x - pos.x, pts[it].y - pos.y) }
-                                ?.takeIf { hypot(pts[it].x - pos.x, pts[it].y - pos.y) <= hitRadiusPx * 1.6f }
+                            activeHandle = handles.indices
+                                .minByOrNull { hypot(handles[it].x - pos.x, handles[it].y - pos.y) }
+                                ?.takeIf { hypot(handles[it].x - pos.x, handles[it].y - pos.y) <= hitRadiusPx * 1.65f }
                                 ?: -1
                         },
                         onDragEnd = { activeHandle = -1 },
@@ -546,22 +671,39 @@ private fun QuadCropEditor(
                             change.consume()
                             val dx = dragAmount.x / size.width.coerceAtLeast(1)
                             val dy = dragAmount.y / size.height.coerceAtLeast(1)
+                            val minGap = 0.08f
                             val updated = when (activeHandle) {
                                 0 -> quad.copy(
-                                    topLeftX = (quad.topLeftX + dx).coerceIn(0f, quad.topRightX - 0.1f),
-                                    topLeftY = (quad.topLeftY + dy).coerceIn(0f, quad.bottomLeftY - 0.1f),
+                                    topLeftX = (quad.topLeftX + dx).coerceIn(0f, quad.topRightX - minGap),
+                                    topLeftY = (quad.topLeftY + dy).coerceIn(0f, quad.bottomLeftY - minGap),
                                 )
                                 1 -> quad.copy(
-                                    topRightX = (quad.topRightX + dx).coerceIn(quad.topLeftX + 0.1f, 1f),
-                                    topRightY = (quad.topRightY + dy).coerceIn(0f, quad.bottomRightY - 0.1f),
+                                    topRightX = (quad.topRightX + dx).coerceIn(quad.topLeftX + minGap, 1f),
+                                    topRightY = (quad.topRightY + dy).coerceIn(0f, quad.bottomRightY - minGap),
                                 )
                                 2 -> quad.copy(
-                                    bottomRightX = (quad.bottomRightX + dx).coerceIn(quad.bottomLeftX + 0.1f, 1f),
-                                    bottomRightY = (quad.bottomRightY + dy).coerceIn(quad.topRightY + 0.1f, 1f),
+                                    bottomRightX = (quad.bottomRightX + dx).coerceIn(quad.bottomLeftX + minGap, 1f),
+                                    bottomRightY = (quad.bottomRightY + dy).coerceIn(quad.topRightY + minGap, 1f),
+                                )
+                                3 -> quad.copy(
+                                    bottomLeftX = (quad.bottomLeftX + dx).coerceIn(0f, quad.bottomRightX - minGap),
+                                    bottomLeftY = (quad.bottomLeftY + dy).coerceIn(quad.topLeftY + minGap, 1f),
+                                )
+                                4 -> quad.copy(
+                                    topLeftY = (quad.topLeftY + dy).coerceIn(0f, quad.bottomLeftY - minGap),
+                                    topRightY = (quad.topRightY + dy).coerceIn(0f, quad.bottomRightY - minGap),
+                                )
+                                5 -> quad.copy(
+                                    topRightX = (quad.topRightX + dx).coerceIn(quad.topLeftX + minGap, 1f),
+                                    bottomRightX = (quad.bottomRightX + dx).coerceIn(quad.bottomLeftX + minGap, 1f),
+                                )
+                                6 -> quad.copy(
+                                    bottomLeftY = (quad.bottomLeftY + dy).coerceIn(quad.topLeftY + minGap, 1f),
+                                    bottomRightY = (quad.bottomRightY + dy).coerceIn(quad.topRightY + minGap, 1f),
                                 )
                                 else -> quad.copy(
-                                    bottomLeftX = (quad.bottomLeftX + dx).coerceIn(0f, quad.bottomRightX - 0.1f),
-                                    bottomLeftY = (quad.bottomLeftY + dy).coerceIn(quad.topLeftY + 0.1f, 1f),
+                                    topLeftX = (quad.topLeftX + dx).coerceIn(0f, quad.topRightX - minGap),
+                                    bottomLeftX = (quad.bottomLeftX + dx).coerceIn(0f, quad.bottomRightX - minGap),
                                 )
                             }
                             onQuadChange(updated)
@@ -581,15 +723,87 @@ private fun QuadCropEditor(
                 lineTo(bl.x, bl.y)
                 close()
             }
-            drawPath(quadPath, LovePdfAccent.copy(alpha = 0.14f))
+            val outerShade = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(0f, 0f, size.width, size.height))
+                addPath(quadPath)
+            }
+            drawPath(outerShade, Color.Black.copy(alpha = 0.42f))
+            drawPath(quadPath, LovePdfAccent.copy(alpha = 0.08f))
+            drawPath(
+                quadPath,
+                Color.Black.copy(alpha = 0.45f),
+                style = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
             drawPath(
                 quadPath,
                 LovePdfAccent,
                 style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
-            listOf(tl, tr, br, bl).forEach { pt ->
-                drawCircle(Color.White, radius = 9.dp.toPx(), center = pt)
-                drawCircle(LovePdfAccent, radius = 6.dp.toPx(), center = pt)
+
+            // 4隅のハンドル
+            listOf(tl, tr, br, bl).forEachIndexed { idx, pt ->
+                val isSelected = activeHandle == idx
+                drawCircle(Color.White, radius = (if (isSelected) 12f else 9.5f).dp.toPx(), center = pt)
+                drawCircle(LovePdfAccent, radius = (if (isSelected) 8f else 6f).dp.toPx(), center = pt)
+            }
+            // 4辺の中点ハンドル（辺平行移動用）
+            val mids = listOf(
+                Offset((tl.x + tr.x) * 0.5f, (tl.y + tr.y) * 0.5f),
+                Offset((tr.x + br.x) * 0.5f, (tr.y + br.y) * 0.5f),
+                Offset((br.x + bl.x) * 0.5f, (br.y + bl.y) * 0.5f),
+                Offset((bl.x + tl.x) * 0.5f, (bl.y + tl.y) * 0.5f),
+            )
+            mids.forEachIndexed { idx, pt ->
+                val isSelected = activeHandle == idx + 4
+                drawCircle(Color.White, radius = (if (isSelected) 8.5f else 6.5f).dp.toPx(), center = pt)
+                drawCircle(LovePdfAccent, radius = (if (isSelected) 5.5f else 4f).dp.toPx(), center = pt)
+            }
+
+            // ドラッグ中は指に隠れない反対側上隅に 2.4 倍拡大ルーペを表示する。
+            if (activeHandle in 0..7) {
+                val focusNorm = when (activeHandle) {
+                    0 -> quad.topLeftX to quad.topLeftY
+                    1 -> quad.topRightX to quad.topRightY
+                    2 -> quad.bottomRightX to quad.bottomRightY
+                    3 -> quad.bottomLeftX to quad.bottomLeftY
+                    4 -> ((quad.topLeftX + quad.topRightX) * 0.5f) to ((quad.topLeftY + quad.topRightY) * 0.5f)
+                    5 -> ((quad.topRightX + quad.bottomRightX) * 0.5f) to ((quad.topRightY + quad.bottomRightY) * 0.5f)
+                    6 -> ((quad.bottomRightX + quad.bottomLeftX) * 0.5f) to ((quad.bottomRightY + quad.bottomLeftY) * 0.5f)
+                    else -> ((quad.bottomLeftX + quad.topLeftX) * 0.5f) to ((quad.bottomLeftY + quad.topLeftY) * 0.5f)
+                }
+                val loupeSizePx = 104.dp.toPx()
+                val loupePadPx = 10.dp.toPx()
+                val loupeLeft = if (focusNorm.first < 0.5f) size.width - loupeSizePx - loupePadPx else loupePadPx
+                val loupeTop = loupePadPx
+                val loupeRect = Rect(loupeLeft, loupeTop, loupeLeft + loupeSizePx, loupeTop + loupeSizePx)
+                val loupeClip = Path().apply {
+                    addRoundRect(androidx.compose.ui.geometry.RoundRect(loupeRect, 18.dp.toPx(), 18.dp.toPx()))
+                }
+                val sampleRadiusX = (bitmap.width * 0.11f).roundToInt().coerceAtLeast(16)
+                val sampleRadiusY = (bitmap.height * 0.11f).roundToInt().coerceAtLeast(16)
+                val cx = (focusNorm.first * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+                val cy = (focusNorm.second * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+                val sx0 = (cx - sampleRadiusX).coerceIn(0, (bitmap.width - 2).coerceAtLeast(0))
+                val sy0 = (cy - sampleRadiusY).coerceIn(0, (bitmap.height - 2).coerceAtLeast(0))
+                val sw = ((cx + sampleRadiusX).coerceAtMost(bitmap.width) - sx0).coerceAtLeast(1)
+                val sh = ((cy + sampleRadiusY).coerceAtMost(bitmap.height) - sy0).coerceAtLeast(1)
+
+                clipPath(loupeClip) {
+                    drawImage(
+                        image = img,
+                        srcOffset = IntOffset(sx0, sy0),
+                        srcSize = IntSize(sw, sh),
+                        dstOffset = IntOffset(loupeLeft.roundToInt(), loupeTop.roundToInt()),
+                        dstSize = IntSize(loupeSizePx.roundToInt(), loupeSizePx.roundToInt()),
+                    )
+                    val mx = loupeLeft + loupeSizePx * ((cx - sx0).toFloat() / sw.toFloat())
+                    val my = loupeTop + loupeSizePx * ((cy - sy0).toFloat() / sh.toFloat())
+                    drawLine(LovePdfAccent, Offset(loupeLeft, my), Offset(loupeLeft + loupeSizePx, my), strokeWidth = 1.6.dp.toPx())
+                    drawLine(LovePdfAccent, Offset(mx, loupeTop), Offset(mx, loupeTop + loupeSizePx), strokeWidth = 1.6.dp.toPx())
+                    drawCircle(Color.White, radius = 4.dp.toPx(), center = Offset(mx, my), style = Stroke(width = 1.8.dp.toPx()))
+                }
+                drawPath(loupeClip, Color.White.copy(alpha = 0.92f), style = Stroke(width = 2.dp.toPx()))
             }
         }
     }

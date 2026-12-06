@@ -235,6 +235,156 @@ class LovePdfIntegrationAndUiTest {
     }
 
     @Test
+    fun scanProHandlesClutteredWarmPhotoWithHeaderBoxTwoColumnsAndGeometry() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            // ユーザー撮影写真と同様の「暖色・右影照明・上部に小物と白クリアファイル・下部は暗机・2段組・黒帯見出し・表・赤ペン・幾何図形」シーンを構築
+            val srcW = 1080
+            val srcH = 1440
+            val photo = Bitmap.createBitmap(srcW, srcH, Bitmap.Config.ARGB_8888)
+            val c = Canvas(photo)
+            c.drawColor(Color.rgb(125, 118, 122))
+            // 上部の白いクリアファイル・ピンクケース・茶色の置物
+            c.drawRect(480f, 10f, 1070f, 295f, Paint().apply { color = Color.rgb(218, 206, 210) })
+            c.drawRect(580f, 20f, 1040f, 100f, Paint().apply { color = Color.rgb(228, 128, 152) })
+            c.drawCircle(320f, 140f, 110f, Paint().apply { color = Color.rgb(156, 98, 72) })
+            // 下部の黒いテーブル
+            c.drawRect(0f, 1180f, srcW.toFloat(), srcH.toFloat(), Paint().apply { color = Color.rgb(22, 22, 26) })
+
+            // 書類用紙の4頂点（わずかに台形歪みあり）
+            val pQuad = NormalizedQuad(0.11f, 0.21f, 0.87f, 0.20f, 0.83f, 0.84f, 0.12f, 0.83f)
+            val paperBmp = Bitmap.createBitmap(1000, 1280, Bitmap.Config.ARGB_8888)
+            val pc = Canvas(paperBmp)
+            // 紙地に暖色＋左から右への照明影
+            val bgShader = android.graphics.LinearGradient(
+                0f, 0f, 1000f, 0f,
+                Color.rgb(240, 216, 220),
+                Color.rgb(206, 184, 188),
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+            pc.drawRect(0f, 0f, 1000f, 1280f, Paint().apply { shader = bgShader })
+
+            // 黒帯タイトル（左・右列）＋ 白抜き文字
+            val darkBanner = Paint().apply { color = Color.rgb(65, 65, 70) }
+            pc.drawRect(60f, 70f, 460f, 125f, darkBanner)
+            pc.drawRect(540f, 70f, 940f, 125f, darkBanner)
+            val whiteHeader = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 28f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            pc.drawText("第8回 ベクトル", 78f, 108f, whiteHeader)
+            pc.drawText("第9回 空間図形", 558f, 108f, whiteHeader)
+
+            // 2列分の表枠と黒印刷テキスト
+            val rule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(30, 30, 34)
+                strokeWidth = 3f
+                style = Paint.Style.STROKE
+            }
+            pc.drawRect(60f, 130f, 460f, 220f, rule)
+            pc.drawLine(200f, 130f, 200f, 220f, rule)
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(34, 34, 38)
+                textSize = 24f
+            }
+            pc.drawText("目標 15分", 72f, 182f, bodyPaint)
+            pc.drawText("得点 / 100", 218f, 182f, bodyPaint)
+            pc.drawText("次のベクトルを求めよ", 68f, 310f, bodyPaint)
+            pc.drawText("三角錐の体積を求めよ", 548f, 310f, bodyPaint)
+
+            // 赤ペン手書き線と幾何図形（三角形）
+            val redPen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(212, 52, 62)
+                strokeWidth = 4f
+                style = Paint.Style.STROKE
+            }
+            val geoPath = android.graphics.Path().apply {
+                moveTo(740f, 440f)
+                lineTo(620f, 650f)
+                lineTo(880f, 650f)
+                close()
+            }
+            pc.drawPath(geoPath, rule)
+            pc.drawCircle(240f, 520f, 60f, redPen)
+
+            // 書類画像をカメラ枠へ透視配置＋境界に細い紙厚影線を描画
+            val dstQuad = floatArrayOf(
+                pQuad.topLeftX * srcW, pQuad.topLeftY * srcH,
+                pQuad.topRightX * srcW, pQuad.topRightY * srcH,
+                pQuad.bottomRightX * srcW, pQuad.bottomRightY * srcH,
+                pQuad.bottomLeftX * srcW, pQuad.bottomLeftY * srcH,
+            )
+            val srcRectPts = floatArrayOf(0f, 0f, 1000f, 0f, 1000f, 1280f, 0f, 1280f)
+            val mat = android.graphics.Matrix().apply { setPolyToPoly(srcRectPts, 0, dstQuad, 0, 4) }
+            val edgeShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(90, 82, 85)
+                strokeWidth = 8f
+                style = Paint.Style.STROKE
+            }
+            val borderPath = android.graphics.Path().apply {
+                moveTo(dstQuad[0], dstQuad[1])
+                lineTo(dstQuad[2], dstQuad[3])
+                lineTo(dstQuad[4], dstQuad[5])
+                lineTo(dstQuad[6], dstQuad[7])
+                close()
+            }
+            c.drawBitmap(paperBmp, mat, Paint(Paint.FILTER_BITMAP_FLAG))
+            c.drawPath(borderPath, edgeShadow)
+            paperBmp.recycle()
+
+            val outPdf = File(context.cacheDir, "scanpro-cluttered-verify.pdf")
+            try {
+                // 1) 四角形認識が小物・右上クリアファイルへ引っ張られず実際の書類 4 隅に合うこと
+                val detected = PdfScanProEngine.detectLiveDocumentQuad(photo)
+                assertTrue("detected=$detected", detected != null)
+                val q = detected!!
+                assertTrue("topLeftY=${q.topLeftY}", kotlin.math.abs(q.topLeftY - pQuad.topLeftY) < 0.08f)
+                assertTrue("topRightX=${q.topRightX}", kotlin.math.abs(q.topRightX - pQuad.topRightX) < 0.08f)
+                assertTrue("topRightY=${q.topRightY}", kotlin.math.abs(q.topRightY - pQuad.topRightY) < 0.08f)
+                assertTrue("bottomLeftY=${q.bottomLeftY}", kotlin.math.abs(q.bottomLeftY - pQuad.bottomLeftY) < 0.08f)
+
+                // 2) 透視補正 → 照明正規化・再構築 → PDF化
+                val warped = PdfScanProEngine.warpDocumentPerspective(photo, q)
+                val page = PdfScanProEngine.analyzeAndReconstruct(warped)
+                if (warped !== page.correctedPreview) warped.recycle()
+
+                assertTrue("text lines >= 4, got ${page.blocks.sumOf { it.lines.size }}", page.blocks.sumOf { it.lines.size } >= 4)
+                assertTrue("fills or tables detected", page.fills.isNotEmpty() || page.tables.isNotEmpty())
+                assertTrue("geometric/red graphics preserved", page.graphics.isNotEmpty())
+
+                PdfScanProEngine.renderScannedPagesToPdf(listOf(page), outPdf)
+                assertTrue(outPdf.exists() && outPdf.length() > 0L)
+
+                // 3) 出力 PDF をレンダリングして目視検証用 PNG を保存
+                val engine = LovePdfEngine(context)
+                val preview = engine.renderLocalPdfPreview(outPdf.absolutePath, 0, maxEdgePx = 1200)
+                if (preview != null) {
+                    FileOutputStream(File(context.getExternalFilesDir(null), "lovepdf-scanpro-reconstructed.png")).use {
+                        preview.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    preview.recycle()
+                }
+                FileOutputStream(File(context.getExternalFilesDir(null), "lovepdf-scanpro-normalized.png")).use {
+                    page.correctedPreview.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+
+                // 4) 照明正規化が左右影差を解消し純白背景＋赤ペン色維持すること（内側余白で確認）
+                val leftMarginPx = page.correctedPreview.getPixel(36, 36)
+                val rightMarginPx = page.correctedPreview.getPixel(page.correctedPreview.width - 36, 36)
+                assertTrue(
+                    "left=($leftMarginPx) right=($rightMarginPx)",
+                    Color.red(leftMarginPx) >= 240 && Color.green(leftMarginPx) >= 240 && Color.blue(leftMarginPx) >= 240 &&
+                        Color.red(rightMarginPx) >= 240 && Color.green(rightMarginPx) >= 240 && Color.blue(rightMarginPx) >= 240,
+                )
+            } finally {
+                photo.recycle()
+                outPdf.delete()
+            }
+        }
+    }
+
+    @Test
     fun imageUriInspectionAndConversionWorkViaFileAndContentMediaStore() {
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Context>()

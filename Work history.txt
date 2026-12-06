@@ -11724,3 +11724,69 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:compileDebugUnitTestKotlin :app:assembleRelease --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 28s`、`97 actionable tasks`、Lint エラー 0 件、R8 難読化・リソース縮小含む Release APK 生成成功）。
   - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (510 tests)**（`2.898s`）。
   - 続いて、`v0.8.1` のコミット・タグ作成・GitHub へのプッシュおよび GitHub Actions リリースビルドを実行する。
+
+
+## 2026-12-06 JST (追補) — GitHub Release v0.8.1 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `554ac5a` (`main`)
+  - タグ: `v0.8.1`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `47542196653`): **success**（`16m27s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース作成すべて完了）
+  - 公開 Release: `Essential v0.8.1`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.1`、`Latest`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-12-05T16:44:37Z`）
+  - 添付アセット（全 9 ファイル）:
+    - `Essential-0.8.1-FIRST-INSTALL-ANDROID.apk` (`87,100,848 bytes`)
+    - `Essential-0.8.1-FIRST-INSTALL-XIAOMI.apk` (`87,100,768 bytes`)
+    - `Essential-0.8.1-UPDATE-ANDROID-arm64-v8a.apk` (`87,100,848 bytes`)
+    - `Essential-0.8.1-UPDATE-ANDROID-armeabi-v7a.apk` (`98,401,684 bytes`)
+    - `Essential-0.8.1-UPDATE-ANDROID-x86.apk` (`109,883,748 bytes`)
+    - `Essential-0.8.1-UPDATE-ANDROID-x86_64.apk` (`90,939,604 bytes`)
+    - `Essential-0.8.1-UPDATE-XIAOMI-arm64-v8a.apk` (`87,100,768 bytes`)
+    - `SHA256SUMS.txt` (`762 bytes`)
+    - `SIZE_REPORT.json` (`1,918 bytes`)
+
+
+## 2026-12-06 JST (追補2) — PDF Scan Pro 書類輪郭認識＆PDFデータ化精度の抜本改修
+- **課題特定（ユーザー報告スクリーンショット・再構築可視化より）**:
+  - **輪郭四角形認識**: 従来の単純大域輝度しきい値＋連結成分極値方式 (`x±y`) のみでは、書類上側・右上に白いクリアファイルや小物・別ページが接している場合に連結成分が融合し、さらに画像外周スレスレ辺 (`px < 0.03`) へ無条件加算点を与えていたため、画面右上端や左端に枠が引っ張られる問題があった。
+  - **PDFデータ化（再構築）**:
+    - 透視補正後の照明ムラ・暖色かぶり（ピンク系照明）・影が未補正のまま OCR・色推定・図版切り抜きに渡されていた。
+    - 2段組・左右列のテキスト行が 1 本の文字列へ連結されて座標や文字サイズが崩れていた。
+    - 文字色平均にアンチエイリアス灰縁が混ざって本文文字が薄いグレーになり、黒帯見出し上の白抜き文字が黒文字または二重切り抜き画像になっていた。
+    - 水平線統合の固定太さ上限によりわずかに傾いた長罫線が落ち、逆に短い曲線（円の上下など）が単独直線に誤判定・マスク削除されて図形が欠け、スキャン外周の縁影がゴミ縦棒として切り抜かれていた。
+- **変更内容**:
+  - [PdfScanProEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfScanProEngine.kt):
+    - **ハイブリッド書類四角形検出 (`detectDocumentQuadInternal`)**: 3×3 メディアン＋平滑化、輝度＋彩度 Sobel 勾配・4方向 NMS、勾配方向整合付き Oriented Hough 変換による 4 直線交点候補、複数しきい値連結成分＋IRLS（反復加重線形回帰）輪郭フィット候補を生成し、共通スコアリング（辺方向エッジ支持率・境界内外段差・内角 50°〜130°・画像端無条件加点廃止・内部小物／高彩度ペナルティ）で最適 4 頂点を選択するよう刷新。静止画読み込みは長辺 `280px`、ライブ Y プレーンは `200px` へ解像度を強化。
+    - **照明・色かぶり正規化 (`normalizeDocumentLighting` / `normalizeDocumentLightingPixels`)**: `24×24` グリッドの 90% 紙地推定から暗所・黒帯セルを除外し、周辺有効セルの逆距離2乗補間＋3×3平滑化でピンク残差シミのない純白基準紙面を生成してから ML Kit 日本語 OCR・二値化・色推定・図版切り抜きを実行。
+    - **高精度レイアウト再構築**: `warpDocumentPerspective` デフォルト最大長辺を `2400px` へ引き上げ、ML Kit `element` 単位（ギャップおよび縦罫線交差）による 2 段組・表セル分割、本文フォントサイズ統一、最頻色ベース背景判定＆黒帯白抜き文字、最暗上位 38% による鮮明インク色判定、外周 2.5% ノイズ除外、Word 風水平／垂直スナップ、実際に採用されたベクター線分のみマスク除外（円・三角形の欠損解消）、背景透過切り抜き図版化を実装。
+  - [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt):
+    - `QuadCropEditor` に 4 隅ハンドルに加えて **4 辺中央の平行移動ハンドル**、ドラッグ中の **2.4 倍拡大ルーペ（十字照準付き）**、**「自動枠」「全体」「90°回転」** クイックボタンを追加。
+    - スキャン結果プレビューを `1500px` 解像度＋タップで開く全画面拡大比較ダイアログへ強化し、全行タップテキスト修正に対応。
+  - テスト追加: [LovePdfEngineTest.kt](app/src/test/java/jp/essential/app/feature/lovepdf/LovePdfEngineTest.kt)（上側・右上に明るい下敷きと小物凹凸がある悪条件での Luma 輪郭認識テスト追加）、[LovePdfIntegrationAndUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/lovepdf/LovePdfIntegrationAndUiTest.kt)（暖色右影・周辺小物・黒帯白文字・2段組・結合セル表・赤円・三角形を含む `scanProHandlesClutteredWarmPhotoWithHeaderBoxTwoColumnsAndGeometry` 結合テスト追加）。
+- **検証結果**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin :app:bundleDebugClassesToRuntimeJar :app:assembleRelease --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 39s`、`125 actionable tasks`、Lint エラー 0 件、Release APK 生成成功）。
+  - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (510 tests)**（`2.809s`）。
+  - **端末 (`emulator-5554` / `Pixel_10a` / `jp.essential.app.debug`)**:
+    - ローカル `app-x86_64-debug.apk` と端末 `base.apk` の SHA-256 が `1fb8e2bf008c8077c2bbce805cbc5451f2b07c05e63197e2c12baa4a8909b3c6` で一致（`MATCH=True`）。
+    - `LovePdfIntegrationAndUiTest`: **OK (7 tests)**（`17.328s`）。
+    - 目視確認: `lovepdf-scanpro-normalized2.png` および `lovepdf-scanpro-reconstructed4.png` でピンクシミ解消・黒帯＋白文字・2段組分離・濃黒文字・赤い円完全再現・外周ゴミ縦棒ゼロを確認。
+- **残る制約・補足**:
+  - ユーザー実写端末上の物理カメラ映像そのもの（手持ちブレや多様な室光・折れ曲がり条件）での撮影確認はエミュレーター上では実施できないため、実機での確認を推奨。
+  - `AGENTS.md` に従い、今回修正分の GitHub への commit / push / タグ作成 / リリース公開は未実施。
+
+
+## 2026-12-06 JST (追補3) — Pixel_10a エミュレーター起動停止の復旧対応
+- **原因特定**:
+  - Android Studio から起動中だった `Pixel_10a` (`emulator-5554`, `PID 4932` / `39632`) は `adb shell` 応答まで停止するハング状態だった。
+  - `C:\Users\waki1\.android\avd\Pixel_10a.avd\snapshots\default_boot` 内に旧日付の `ram.img` (`2026/12/01`) と当日更新の `ram.img.dirty`・`compatible.pb (0 bytes)` が混在して QuickBoot スナップショットが不整合状態となり、`*.lock` も残っていたことが原因と特定。
+- **対処と確認**:
+  - ハングしていたエミュレータープロセス (`PID 39632`, `4932`) を停止し、AVD 内の `*.lock` および破損した `snapshots\default_boot` を削除。
+  - ウィンドウ表示ありのコールドブート（`-avd Pixel_10a -port 5554 -no-snapshot-load -no-audio`）で起動し、`sys.boot_completed = 1`・`init.svc.bootanim = stopped`・`NexusLauncherActivity` フォーカスおよびホーム画面スクリーンショットの正常描画を確認。導入済みパッケージ（`jp.essential.app`, `jp.essential.app.debug`）もそのまま保持されている。
+
+
+## 2026-12-07 JST — Essential v0.8.2 リリース公開準備
+- **バージョン更新とリリースノート作成**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `36` → `37`、`versionName` を `"0.8.1"` → `"0.8.2"` へ更新（`UpdatePolicy.kt` の整数セグメント比較 `0.8.2 > 0.8.1` により `v0.8.1` 以前からのアプリ内自動アップデート対象）。
+  - [.github/release-notes/v0.8.2.md](.github/release-notes/v0.8.2.md)（新規）: PDF Scan Pro のハイブリッド書類輪郭認識・拡大ルーペ／4辺ハンドル／90°回転、および照明正規化・2段組分割・黒帯白抜き文字・円／図形保護・全行編集＆拡大プレビューを含むリリースノートを作成。
+- **ビルド・テスト最終検証 (`0.8.2`)**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:compileDebugUnitTestKotlin :app:bundleDebugClassesToRuntimeJar :app:assembleRelease --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 20s`、`98 actionable tasks`、Lint エラー 0 件、R8 縮小含む Release APK 生成成功）。
+  - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (510 tests)**（`2.991s`）。
+  - 続いて、`v0.8.2` のコミット・タグ作成・GitHub へのプッシュおよび GitHub Actions リリースビルドを実行する。

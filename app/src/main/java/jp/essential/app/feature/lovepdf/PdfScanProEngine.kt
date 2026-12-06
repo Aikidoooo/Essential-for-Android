@@ -195,13 +195,21 @@ internal object PdfScanProEngine {
 
     /** 紙面らしき四角形輪郭を自動推定する（未検出時は余白付きデフォルト矩形を返す）。 */
     fun detectDocumentQuad(bitmap: Bitmap): NormalizedQuad {
-        return detectLiveDocumentQuad(bitmap)
-            ?: NormalizedQuad(0.03f, 0.03f, 0.97f, 0.03f, 0.97f, 0.97f, 0.03f, 0.97f)
+        return detectDocumentQuadFromBitmapInternal(bitmap, requireStrictDocument = true)
+            ?: detectDocumentQuadFromBitmapInternal(bitmap, requireStrictDocument = false)
+            ?: NormalizedQuad(0.04f, 0.04f, 0.96f, 0.04f, 0.96f, 0.96f, 0.04f, 0.96f)
     }
 
     /** Bitmap から明確な書類四角形のみを検出する（未検出時は null）。 */
     fun detectLiveDocumentQuad(bitmap: Bitmap): NormalizedQuad? {
-        val thumbEdge = 180
+        return detectDocumentQuadFromBitmapInternal(bitmap, requireStrictDocument = true)
+    }
+
+    private fun detectDocumentQuadFromBitmapInternal(
+        bitmap: Bitmap,
+        requireStrictDocument: Boolean,
+    ): NormalizedQuad? {
+        val thumbEdge = 280
         val scale = thumbEdge.toFloat() / max(bitmap.width, bitmap.height).coerceAtLeast(1)
         val tw = (bitmap.width * scale).roundToInt().coerceIn(32, thumbEdge)
         val th = (bitmap.height * scale).roundToInt().coerceIn(32, thumbEdge)
@@ -209,11 +217,23 @@ internal object PdfScanProEngine {
         return try {
             val pixels = IntArray(tw * th)
             small.getPixels(pixels, 0, tw, 0, 0, tw, th)
-            val luma = FloatArray(pixels.size) { i ->
+            val luma = FloatArray(pixels.size)
+            val chroma = FloatArray(pixels.size)
+            for (i in pixels.indices) {
                 val c = pixels[i]
-                0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
+                chroma[i] = (max(r, max(g, b)) - min(r, min(g, b))).toFloat()
             }
-            detectDocumentQuadFromLuma(luma, tw, th, requireStrictDocument = true)
+            detectDocumentQuadInternal(
+                luma = luma,
+                chroma = chroma,
+                width = tw,
+                height = th,
+                requireStrictDocument = requireStrictDocument,
+            )
         } finally {
             if (small !== bitmap) small.recycle()
         }
@@ -234,7 +254,7 @@ internal object PdfScanProEngine {
         val normRot = ((rotationDegrees % 360) + 360) % 360
         val rotW = if (normRot == 90 || normRot == 270) height else width
         val rotH = if (normRot == 90 || normRot == 270) width else height
-        val targetEdge = 160
+        val targetEdge = 200
         val scale = targetEdge.toFloat() / max(rotW, rotH).coerceAtLeast(1)
         val dw = (rotW * scale).roundToInt().coerceIn(32, targetEdge)
         val dh = (rotH * scale).roundToInt().coerceIn(32, targetEdge)
@@ -303,9 +323,67 @@ internal object PdfScanProEngine {
         height: Int,
         requireStrictDocument: Boolean = true,
     ): NormalizedQuad? {
+        return detectDocumentQuadInternal(
+            luma = luma,
+            chroma = null,
+            width = width,
+            height = height,
+            requireStrictDocument = requireStrictDocument,
+        )
+    }
+
+    private data class HoughLine(
+        val thetaIdx: Int,
+        val cosT: Float,
+        val sinT: Float,
+        val rho: Float,
+        val votes: Float,
+        val midPos: Float, // 水平ならy相当、垂直ならx相当
+    )
+
+    private fun detectDocumentQuadInternal(
+        luma: FloatArray,
+        chroma: FloatArray?,
+        width: Int,
+        height: Int,
+        requireStrictDocument: Boolean,
+    ): NormalizedQuad? {
         if (width < 24 || height < 24 || luma.size < width * height) return null
 
-        // 3×3 ボックス平滑化で細かな文字・紙目ノイズを抑える。
+        // 1. 3×3 メディアンフィルタで細かな印刷文字を消去しつつ紙の段差エッジを保持し、軽く平滑化する。
+        val med = FloatArray(width * height)
+        val win = FloatArray(9)
+        for (y in 0 until height) {
+            val y0 = max(0, y - 1)
+            val y2 = min(height - 1, y + 1)
+            for (x in 0 until width) {
+                val x0 = max(0, x - 1)
+                val x2 = min(width - 1, x + 1)
+                win[0] = luma[y0 * width + x0]
+                win[1] = luma[y0 * width + x]
+                win[2] = luma[y0 * width + x2]
+                win[3] = luma[y * width + x0]
+                win[4] = luma[y * width + x]
+                win[5] = luma[y * width + x2]
+                win[6] = luma[y2 * width + x0]
+                win[7] = luma[y2 * width + x]
+                win[8] = luma[y2 * width + x2]
+                // 部分ソート（上位5個目を取り出す）
+                for (i in 0..4) {
+                    var minIdx = i
+                    for (j in i + 1 until 9) {
+                        if (win[j] < win[minIdx]) minIdx = j
+                    }
+                    if (minIdx != i) {
+                        val tmp = win[i]
+                        win[i] = win[minIdx]
+                        win[minIdx] = tmp
+                    }
+                }
+                med[y * width + x] = win[4]
+            }
+        }
+
         val smooth = FloatArray(width * height)
         for (y in 0 until height) {
             val y0 = max(0, y - 1)
@@ -316,9 +394,9 @@ internal object PdfScanProEngine {
                 var sum = 0f
                 var cnt = 0
                 for (yy in y0..y1) {
-                    val rowOff = yy * width
+                    val off = yy * width
                     for (xx in x0..x1) {
-                        sum += luma[rowOff + xx]
+                        sum += med[off + xx]
                         cnt++
                     }
                 }
@@ -326,24 +404,321 @@ internal object PdfScanProEngine {
             }
         }
 
+        val chromaSmooth = if (chroma != null && chroma.size >= width * height) {
+            FloatArray(width * height).also { out ->
+                for (y in 0 until height) {
+                    val y0 = max(0, y - 1)
+                    val y1 = min(height - 1, y + 1)
+                    for (x in 0 until width) {
+                        val x0 = max(0, x - 1)
+                        val x1 = min(width - 1, x + 1)
+                        var sum = 0f
+                        var cnt = 0
+                        for (yy in y0..y1) {
+                            val off = yy * width
+                            for (xx in x0..x1) {
+                                sum += chroma[off + xx]
+                                cnt++
+                            }
+                        }
+                        out[y * width + x] = sum / cnt
+                    }
+                }
+            }
+        } else null
+
+        // 2. Sobel 勾配（輝度 + 色差）と Non-Maximum Suppression
+        val gxArr = FloatArray(width * height)
+        val gyArr = FloatArray(width * height)
+        val magArr = FloatArray(width * height)
+        val magHist = IntArray(256)
+        var magHistCount = 0
+
+        for (y in 1 until height - 1) {
+            val rUp = (y - 1) * width
+            val rMid = y * width
+            val rDn = (y + 1) * width
+            for (x in 1 until width - 1) {
+                val lgx = ((smooth[rUp + x + 1] + 2f * smooth[rMid + x + 1] + smooth[rDn + x + 1]) -
+                    (smooth[rUp + x - 1] + 2f * smooth[rMid + x - 1] + smooth[rDn + x - 1])) * 0.25f
+                val lgy = ((smooth[rDn + x - 1] + 2f * smooth[rDn + x] + smooth[rDn + x + 1]) -
+                    (smooth[rUp + x - 1] + 2f * smooth[rUp + x] + smooth[rUp + x + 1])) * 0.25f
+                var cgx = 0f
+                var cgy = 0f
+                if (chromaSmooth != null) {
+                    cgx = ((chromaSmooth[rUp + x + 1] + 2f * chromaSmooth[rMid + x + 1] + chromaSmooth[rDn + x + 1]) -
+                        (chromaSmooth[rUp + x - 1] + 2f * chromaSmooth[rMid + x - 1] + chromaSmooth[rDn + x - 1])) * 0.20f
+                    cgy = ((chromaSmooth[rDn + x - 1] + 2f * chromaSmooth[rDn + x] + chromaSmooth[rDn + x + 1]) -
+                        (chromaSmooth[rUp + x - 1] + 2f * chromaSmooth[rUp + x] + chromaSmooth[rUp + x + 1])) * 0.20f
+                }
+                val lMag = hypot(lgx, lgy)
+                val cMag = hypot(cgx, cgy)
+                val useChroma = cMag > lMag
+                val gx = if (useChroma) cgx else lgx
+                val gy = if (useChroma) cgy else lgy
+                val mag = max(lMag, cMag)
+                val idx = rMid + x
+                gxArr[idx] = gx
+                gyArr[idx] = gy
+                magArr[idx] = mag
+                magHist[mag.roundToInt().coerceIn(0, 255)]++
+                magHistCount++
+            }
+        }
+
+        val edgeThresh = max(7.5f, percentileFromHist(magHist, magHistCount, 0.84f) * 0.85f)
+        val nmsArr = FloatArray(width * height)
+        for (y in 2 until height - 2) {
+            val row = y * width
+            for (x in 2 until width - 2) {
+                val idx = row + x
+                val m = magArr[idx]
+                if (m < edgeThresh) continue
+                val ax = abs(gxArr[idx])
+                val ay = abs(gyArr[idx])
+                val isPeak = when {
+                    ax > ay * 2.414f -> m >= magArr[idx - 1] && m >= magArr[idx + 1]
+                    ay > ax * 2.414f -> m >= magArr[idx - width] && m >= magArr[idx + width]
+                    gxArr[idx] * gyArr[idx] >= 0f -> m >= magArr[idx - width - 1] && m >= magArr[idx + width + 1]
+                    else -> m >= magArr[idx - width + 1] && m >= magArr[idx + width - 1]
+                }
+                if (isPeak) nmsArr[idx] = m
+            }
+        }
+
+        val candidates = ArrayList<NormalizedQuad>(96)
+
+        // 3. 系統1: Oriented Hough 直線検出から 4 直線交点の四角形候補を生成
+        collectHoughQuadCandidates(
+            nms = nmsArr,
+            gxArr = gxArr,
+            gyArr = gyArr,
+            w = width,
+            h = height,
+            edgeThresh = edgeThresh,
+            out = candidates,
+        )
+
+        // 4. 系統2: マルチ閾値連結成分 + 輪郭直線フィッティング
+        collectRegionQuadCandidates(
+            smooth = smooth,
+            chromaSmooth = chromaSmooth,
+            w = width,
+            h = height,
+            out = candidates,
+        )
+
+        if (candidates.isEmpty()) return null
+
+        // 5. 全候補を共通スコアリング関数で比較し、最良の書類四角形を選択
+        var bestQuad: NormalizedQuad? = null
+        var bestScore = Float.NEGATIVE_INFINITY
+        for (cand in candidates) {
+            val score = scoreDocumentCandidate(
+                quad = cand,
+                smooth = smooth,
+                chromaSmooth = chromaSmooth,
+                nms = nmsArr,
+                gxArr = gxArr,
+                gyArr = gyArr,
+                w = width,
+                h = height,
+                requireStrictDocument = requireStrictDocument,
+            )
+            if (score > bestScore) {
+                bestScore = score
+                bestQuad = cand
+            }
+        }
+
+        val minAcceptScore = if (requireStrictDocument) 0.42f else 0.16f
+        return if (bestQuad != null && bestScore >= minAcceptScore) bestQuad else null
+    }
+
+    private fun percentileFromHist(hist: IntArray, total: Int, p: Float): Float {
+        if (total <= 0) return 0f
+        val target = (total * p).roundToInt().coerceIn(1, total)
+        var acc = 0
+        for (i in hist.indices) {
+            acc += hist[i]
+            if (acc >= target) return i.toFloat()
+        }
+        return (hist.size - 1).toFloat()
+    }
+
+    /** 勾配方向整合付き Oriented Hough 変換で水平系・垂直系の強直線を抽出し、四角形候補を組む。 */
+    private fun collectHoughQuadCandidates(
+        nms: FloatArray,
+        gxArr: FloatArray,
+        gyArr: FloatArray,
+        w: Int,
+        h: Int,
+        edgeThresh: Float,
+        out: ArrayList<NormalizedQuad>,
+    ) {
+        val numAngles = 90 // 0..178 deg, 2 deg step
+        val cosTable = FloatArray(numAngles) { i -> kotlin.math.cos(Math.toRadians(i * 2.0)).toFloat() }
+        val sinTable = FloatArray(numAngles) { i -> kotlin.math.sin(Math.toRadians(i * 2.0)).toFloat() }
+        val maxRho = hypot(w.toFloat(), h.toFloat())
+        val rhoStep = max(1.5f, min(w, h) / 140f)
+        val rhoBins = ((2f * maxRho) / rhoStep).toInt() + 4
+        val rhoOffset = maxRho / rhoStep + 1f
+        val acc = FloatArray(numAngles * rhoBins)
+
+        for (y in 2 until h - 2) {
+            val row = y * w
+            for (x in 2 until w - 2) {
+                val idx = row + x
+                val m = nms[idx]
+                if (m <= 0f) continue
+                val gx = gxArr[idx]
+                val gy = gyArr[idx]
+                val gNorm = hypot(gx, gy).coerceAtLeast(1e-4f)
+                val nx = gx / gNorm
+                val ny = gy / gNorm
+                val weight = min(m / max(edgeThresh, 1f), 4f)
+                // 勾配角度の周辺ビン (±16 deg = ±8 bins) だけ投票し、ノイズ交差票を防ぐ。
+                var phiDeg = Math.toDegrees(kotlin.math.atan2(ny.toDouble(), nx.toDouble())).toFloat()
+                if (phiDeg < 0f) phiDeg += 180f
+                val centerBin = ((phiDeg / 2f).roundToInt() % numAngles + numAngles) % numAngles
+                for (d in -8..8) {
+                    val tIdx = (centerBin + d + numAngles) % numAngles
+                    val c = cosTable[tIdx]
+                    val s = sinTable[tIdx]
+                    val align = abs(nx * c + ny * s)
+                    if (align < 0.85f) continue
+                    val rho = x * c + y * s
+                    val rBin = (rho / rhoStep + rhoOffset).roundToInt().coerceIn(0, rhoBins - 1)
+                    acc[tIdx * rhoBins + rBin] += weight * align
+                }
+            }
+        }
+
+        // ピーク抽出（3x5 NMS 相当）
+        val minLineVotes = max(min(w, h) * 0.14f, 12f)
+        val horizLines = ArrayList<HoughLine>()
+        val vertLines = ArrayList<HoughLine>()
+
+        for (tIdx in 0 until numAngles) {
+            val deg = tIdx * 2
+            val isHorizNormal = deg in 54..126 // 法線が上下寄り → 線は水平寄り (±36°)
+            val isVertNormal = deg <= 36 || deg >= 144 // 法線が左右寄り → 線は垂直寄り (±36°)
+            if (!isHorizNormal && !isVertNormal) continue
+
+            val c = cosTable[tIdx]
+            val s = sinTable[tIdx]
+            for (rBin in 2 until rhoBins - 2) {
+                val v = acc[tIdx * rhoBins + rBin]
+                if (v < minLineVotes) continue
+                var peak = true
+                for (dt in -2..2) {
+                    val nt = (tIdx + dt + numAngles) % numAngles
+                    for (dr in -3..3) {
+                        if (dt == 0 && dr == 0) continue
+                        val nr = rBin + dr
+                        if (nr in 0 until rhoBins && acc[nt * rhoBins + nr] > v) {
+                            peak = false
+                            break
+                        }
+                    }
+                    if (!peak) break
+                }
+                if (!peak) continue
+
+                val rho = (rBin - rhoOffset) * rhoStep
+                val midPos = if (isHorizNormal) {
+                    ((rho - (w * 0.5f) * c) / (if (abs(s) > 0.1f) s else 0.1f)) / max(1, h)
+                } else {
+                    ((rho - (h * 0.5f) * s) / (if (abs(c) > 0.1f) c else 0.1f)) / max(1, w)
+                }
+                val line = HoughLine(tIdx, c, s, rho, v, midPos)
+                if (isHorizNormal) {
+                    if (midPos in 0.015f..0.985f) horizLines.add(line)
+                } else {
+                    if (midPos in 0.015f..0.985f) vertLines.add(line)
+                }
+            }
+        }
+
+        fun pickSpread(src: List<HoughLine>, maxPick: Int, minGap: Float): List<HoughLine> {
+            val res = ArrayList<HoughLine>()
+            for (cand in src.sortedByDescending { it.votes }) {
+                if (res.none { abs(it.midPos - cand.midPos) < minGap && abs(((it.thetaIdx - cand.thetaIdx + 90) % 180) - 90) <= 6 }) {
+                    res.add(cand)
+                    if (res.size >= maxPick) break
+                }
+            }
+            return res
+        }
+
+        val topCands = pickSpread(horizLines.filter { it.midPos < 0.62f }, 5, 0.045f)
+        val botCands = pickSpread(horizLines.filter { it.midPos > 0.38f }, 5, 0.045f)
+        val leftCands = pickSpread(vertLines.filter { it.midPos < 0.62f }, 5, 0.045f)
+        val rightCands = pickSpread(vertLines.filter { it.midPos > 0.38f }, 5, 0.045f)
+
+        val wf = max(1, w - 1).toFloat()
+        val hf = max(1, h - 1).toFloat()
+
+        fun intersect(l1: HoughLine, l2: HoughLine): Pair<Float, Float>? {
+            val det = l1.cosT * l2.sinT - l1.sinT * l2.cosT
+            if (abs(det) < 0.35f) return null
+            val px = (l1.rho * l2.sinT - l2.rho * l1.sinT) / det
+            val py = (l1.cosT * l2.rho - l2.cosT * l1.rho) / det
+            val nx = px / wf
+            val ny = py / hf
+            if (nx < -0.05f || nx > 1.05f || ny < -0.05f || ny > 1.05f) return null
+            return nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f)
+        }
+
+        for (top in topCands) {
+            for (bot in botCands) {
+                if (bot.midPos - top.midPos < 0.18f) continue
+                for (left in leftCands) {
+                    for (right in rightCands) {
+                        if (right.midPos - left.midPos < 0.18f) continue
+                        val tl = intersect(top, left) ?: continue
+                        val tr = intersect(top, right) ?: continue
+                        val br = intersect(bot, right) ?: continue
+                        val bl = intersect(bot, left) ?: continue
+                        val quad = NormalizedQuad(
+                            topLeftX = tl.first, topLeftY = tl.second,
+                            topRightX = tr.first, topRightY = tr.second,
+                            bottomRightX = br.first, bottomRightY = br.second,
+                            bottomLeftX = bl.first, bottomLeftY = bl.second,
+                        )
+                        if (isValidConvexDocumentQuad(quad)) out.add(quad)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 複数レベルの適応領域分離＋輪郭直線当てはめで四角形候補を抽出する。 */
+    private fun collectRegionQuadCandidates(
+        smooth: FloatArray,
+        chromaSmooth: FloatArray?,
+        w: Int,
+        h: Int,
+        out: ArrayList<NormalizedQuad>,
+    ) {
         val outerHist = IntArray(256)
         var outerCount = 0
         val innerHist = IntArray(256)
         var innerCount = 0
-        val ringX = max(2, (width * 0.06f).roundToInt())
-        val ringY = max(2, (height * 0.06f).roundToInt())
-        val ix0 = width / 5
-        val ix1 = (width * 4) / 5
-        val iy0 = height / 5
-        val iy1 = (height * 4) / 5
+        val ringX = max(2, (w * 0.06f).roundToInt())
+        val ringY = max(2, (h * 0.06f).roundToInt())
+        val ix0 = w / 5
+        val ix1 = (w * 4) / 5
+        val iy0 = h / 5
+        val iy1 = (h * 4) / 5
 
-        for (y in 0 until height) {
-            val isOuterY = y < ringY || y >= height - ringY
+        for (y in 0 until h) {
+            val isOuterY = y < ringY || y >= h - ringY
             val isInnerY = y in iy0 until iy1
-            val rowOff = y * width
-            for (x in 0 until width) {
-                val bin = smooth[rowOff + x].roundToInt().coerceIn(0, 255)
-                if (isOuterY || x < ringX || x >= width - ringX) {
+            val off = y * w
+            for (x in 0 until w) {
+                val bin = smooth[off + x].roundToInt().coerceIn(0, 255)
+                if (isOuterY || x < ringX || x >= w - ringX) {
                     outerHist[bin]++
                     outerCount++
                 }
@@ -354,197 +729,413 @@ internal object PdfScanProEngine {
             }
         }
 
-        fun histogramPercentile(hist: IntArray, total: Int, p: Float): Float {
-            if (total <= 0) return 128f
-            val target = (total * p).roundToInt().coerceIn(1, total)
-            var acc = 0
-            for (i in 0 until 256) {
-                acc += hist[i]
-                if (acc >= target) return i.toFloat()
+        val outerMedian = percentileFromHist(outerHist, outerCount, 0.50f)
+        val outerP75 = percentileFromHist(outerHist, outerCount, 0.75f)
+        val innerMedian = percentileFromHist(innerHist, innerCount, 0.50f)
+        val innerP75 = percentileFromHist(innerHist, innerCount, 0.75f)
+        val innerP25 = percentileFromHist(innerHist, innerCount, 0.25f)
+
+        val thresholds = ArrayList<Pair<Boolean, Float>>()
+        val brightDiff = innerP75 - outerMedian
+        val darkDiff = outerMedian - innerP25
+
+        if (brightDiff >= 12f) {
+            val ref = max(innerMedian, innerP75)
+            thresholds.add(true to max(outerMedian + 10f, outerMedian + (ref - outerMedian) * 0.38f))
+            thresholds.add(true to max(outerMedian + 14f, outerMedian + (ref - outerMedian) * 0.62f))
+        }
+        // 高明度紙が明るい机/白ケース上にある場合でも、より明るい帯と暗い影線境界で分離する高閾値候補を試す。
+        if (innerP75 >= 145f) {
+            thresholds.add(true to max(120f, innerMedian - 22f))
+        }
+        if (darkDiff >= 18f && outerP75 - innerP25 >= 18f) {
+            val ref = min(innerMedian, innerP25)
+            thresholds.add(false to min(outerMedian - 12f, outerMedian - (outerMedian - ref) * 0.42f))
+        }
+
+        val queue = IntArray(w * h)
+        val rawMask = BooleanArray(w * h)
+        val cleanMask = BooleanArray(w * h)
+        val visited = BooleanArray(w * h)
+        val compMask = BooleanArray(w * h)
+
+        for ((isBright, thr) in thresholds) {
+            for (i in rawMask.indices) {
+                val lumHit = if (isBright) smooth[i] >= thr else smooth[i] <= thr
+                val chromaOk = if (isBright && chromaSmooth != null && innerP75 >= 155f) {
+                    chromaSmooth[i] <= 48f
+                } else true
+                rawMask[i] = lumHit && chromaOk
             }
-            return 255f
-        }
 
-        val outerMedian = histogramPercentile(outerHist, outerCount, 0.50f)
-        val outerP75 = histogramPercentile(outerHist, outerCount, 0.75f)
-        val innerMedian = histogramPercentile(innerHist, innerCount, 0.50f)
-        val innerP75 = histogramPercentile(innerHist, innerCount, 0.75f)
-        val innerP25 = histogramPercentile(innerHist, innerCount, 0.25f)
-
-        val brightPaperDiff = innerP75 - outerMedian
-        val darkPaperDiff = outerMedian - innerP25
-
-        val isBrightPaper: Boolean
-        val threshold: Float
-        if (brightPaperDiff >= 18f && brightPaperDiff >= darkPaperDiff - 4f) {
-            isBrightPaper = true
-            val refPaper = max(innerMedian, innerP75)
-            threshold = max(outerMedian + 13f, outerMedian + (refPaper - outerMedian) * 0.42f)
-        } else if (darkPaperDiff >= 24f && outerP75 - innerP25 >= 24f) {
-            isBrightPaper = false
-            val refPaper = min(innerMedian, innerP25)
-            threshold = min(outerMedian - 14f, outerMedian - (outerMedian - refPaper) * 0.42f)
-        } else {
-            return null
-        }
-
-        // 前景マスク生成
-        val rawMask = BooleanArray(width * height)
-        for (i in rawMask.indices) {
-            rawMask[i] = if (isBrightPaper) smooth[i] >= threshold else smooth[i] <= threshold
-        }
-
-        // 3×3 多数決で微小ノイズを除去
-        val cleanMask = BooleanArray(width * height)
-        for (y in 1 until height - 1) {
-            for (x in 1 until width - 1) {
-                var hits = 0
-                for (yy in y - 1..y + 1) {
-                    val rowOff = yy * width
-                    for (xx in x - 1..x + 1) {
-                        if (rawMask[rowOff + xx]) hits++
+            cleanMask.fill(false)
+            for (y in 1 until h - 1) {
+                for (x in 1 until w - 1) {
+                    var hits = 0
+                    for (yy in y - 1..y + 1) {
+                        val rowOff = yy * w
+                        for (xx in x - 1..x + 1) {
+                            if (rawMask[rowOff + xx]) hits++
+                        }
                     }
-                }
-                cleanMask[y * width + x] = hits >= 5
-            }
-        }
-
-        // 中央領域内の前景シードから最大連結成分のみ抽出して背景の反射等を除外する。
-        val visited = BooleanArray(width * height)
-        val queue = IntArray(width * height)
-        var bestComponent = IntArray(0)
-        var bestCount = 0
-
-        for (sy in iy0 until iy1) {
-            for (sx in ix0 until ix1) {
-                val startIdx = sy * width + sx
-                if (!cleanMask[startIdx] || visited[startIdx]) continue
-                var head = 0
-                var tail = 0
-                queue[tail++] = startIdx
-                visited[startIdx] = true
-                while (head < tail) {
-                    val cur = queue[head++]
-                    val cx = cur % width
-                    val cy = cur / width
-                    if (cx > 0) {
-                        val n = cur - 1
-                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                    }
-                    if (cx + 1 < width) {
-                        val n = cur + 1
-                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                    }
-                    if (cy > 0) {
-                        val n = cur - width
-                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                    }
-                    if (cy + 1 < height) {
-                        val n = cur + width
-                        if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                    }
-                }
-                if (tail > bestCount) {
-                    bestCount = tail
-                    bestComponent = queue.copyOf(tail)
+                    cleanMask[y * w + x] = hits >= 5
                 }
             }
-        }
 
-        val totalPx = (width * height).toFloat()
-        val areaFrac = bestCount / totalPx
-        if (areaFrac < 0.08f || areaFrac > 0.93f) return null
+            visited.fill(false)
+            var bestComp = IntArray(0)
+            var bestCount = 0
+            for (sy in iy0 until iy1) {
+                for (sx in ix0 until ix1) {
+                    val start = sy * w + sx
+                    if (!cleanMask[start] || visited[start]) continue
+                    var head = 0
+                    var tail = 0
+                    queue[tail++] = start
+                    visited[start] = true
+                    while (head < tail) {
+                        val cur = queue[head++]
+                        val cx = cur % w
+                        val cy = cur / w
+                        if (cx > 0) {
+                            val n = cur - 1
+                            if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                        }
+                        if (cx + 1 < w) {
+                            val n = cur + 1
+                            if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                        }
+                        if (cy > 0) {
+                            val n = cur - w
+                            if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                        }
+                        if (cy + 1 < h) {
+                            val n = cur + w
+                            if (cleanMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                        }
+                    }
+                    if (tail > bestCount) {
+                        bestCount = tail
+                        bestComp = queue.copyOf(tail)
+                    }
+                }
+            }
 
-        val compMask = BooleanArray(width * height)
-        for (idx in bestComponent) compMask[idx] = true
+            val areaFrac = bestCount.toFloat() / (w * h).toFloat()
+            if (areaFrac !in 0.08f..0.93f) continue
 
-        // 連結成分の境界ピクセル群を抽出し、対角投影で台形 4 頂点を求める。
-        val boundaryX = ArrayList<Int>(bestCount / 4)
-        val boundaryY = ArrayList<Int>(bestCount / 4)
-        for (idx in bestComponent) {
-            val x = idx % width
-            val y = idx / width
-            val isBorder = x <= 1 || x >= width - 2 || y <= 1 || y >= height - 2 ||
-                !compMask[idx - 1] || !compMask[idx + 1] || !compMask[idx - width] || !compMask[idx + width]
-            if (isBorder) {
-                boundaryX.add(x)
-                boundaryY.add(y)
+            compMask.fill(false)
+            for (idx in bestComp) compMask[idx] = true
+
+            val bx = ArrayList<Int>(bestCount / 4)
+            val by = ArrayList<Int>(bestCount / 4)
+            for (idx in bestComp) {
+                val x = idx % w
+                val y = idx / w
+                val isBorder = x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2 ||
+                    !compMask[idx - 1] || !compMask[idx + 1] || !compMask[idx - w] || !compMask[idx + w]
+                if (isBorder) {
+                    bx.add(x)
+                    by.add(y)
+                }
+            }
+            if (bx.size < 16) continue
+
+            val topK = (bx.size * 0.015f).roundToInt().coerceIn(2, 6)
+            fun robustCorner(scoreFn: (Int, Int) -> Int): Pair<Float, Float> {
+                val scored = IntArray(bx.size) { i -> scoreFn(bx[i], by[i]) }
+                val order = (0 until bx.size).sortedBy { scored[it] }
+                val picked = order.take(topK)
+                val xs = picked.map { bx[it] }.sorted()
+                val ys = picked.map { by[it] }.sorted()
+                val mx = xs[xs.size / 2].toFloat() / max(1, w - 1)
+                val my = ys[ys.size / 2].toFloat() / max(1, h - 1)
+                return mx.coerceIn(0f, 1f) to my.coerceIn(0f, 1f)
+            }
+
+            val tl = robustCorner { x, y -> x + y }
+            val tr = robustCorner { x, y -> -(x - y) }
+            val br = robustCorner { x, y -> -(x + y) }
+            val bl = robustCorner { x, y -> x - y }
+
+            val rawQuad = NormalizedQuad(
+                tl.first, tl.second, tr.first, tr.second,
+                br.first, br.second, bl.first, bl.second,
+            )
+            if (isValidConvexDocumentQuad(rawQuad)) out.add(rawQuad)
+
+            // 輪郭点群から 4 辺それぞれへロバスト直線を当てはめ、小物の突起を切り落とした四角形も候補に追加する。
+            fitEdgesQuadFromBoundary(rawQuad, bx, by, w, h)?.let { fitted ->
+                if (isValidConvexDocumentQuad(fitted)) out.add(fitted)
             }
         }
-        if (boundaryX.size < 16) return null
+    }
 
-        val topK = (boundaryX.size * 0.015f).roundToInt().coerceIn(2, 6)
-        fun robustCorner(scoreFn: (Int, Int) -> Int): Pair<Float, Float> {
-            val scored = IntArray(boundaryX.size) { i -> scoreFn(boundaryX[i], boundaryY[i]) }
-            val order = (0 until boundaryX.size).sortedBy { scored[it] }
-            val picked = order.take(topK)
-            val xs = picked.map { boundaryX[it] }.sorted()
-            val ys = picked.map { boundaryY[it] }.sorted()
-            val mx = xs[xs.size / 2].toFloat() / max(1, width - 1)
-            val my = ys[ys.size / 2].toFloat() / max(1, height - 1)
-            return mx.coerceIn(0f, 1f) to my.coerceIn(0f, 1f)
+    /** 仮四角形の 4 辺近傍の輪郭点群へ反復加重直線フィット（IRLS）を行い交点 4 頂点を算出する。 */
+    private fun fitEdgesQuadFromBoundary(
+        seed: NormalizedQuad,
+        bx: List<Int>,
+        by: List<Int>,
+        w: Int,
+        h: Int,
+    ): NormalizedQuad? {
+        val wf = max(1, w - 1).toFloat()
+        val hf = max(1, h - 1).toFloat()
+        val tolPx = max(4f, min(w, h) * 0.055f)
+
+        data class Line2D(val a: Float, val b: Float, val c: Float) // ax + by = c
+
+        fun fitEdge(ax: Float, ay: Float, bxPt: Float, byPt: Float, horizontal: Boolean): Line2D? {
+            val p1x = ax * wf
+            val p1y = ay * hf
+            val p2x = bxPt * wf
+            val p2y = byPt * hf
+            val dx = p2x - p1x
+            val dy = p2y - p1y
+            val len = hypot(dx, dy)
+            if (len < 12f) return null
+            val nx = -dy / len
+            val ny = dx / len
+            val ptsX = ArrayList<Float>()
+            val ptsY = ArrayList<Float>()
+            for (i in bx.indices) {
+                val px = bx[i].toFloat()
+                val py = by[i].toFloat()
+                val along = ((px - p1x) * dx + (py - p1y) * dy) / (len * len)
+                if (along !in 0.12f..0.88f) continue
+                val dist = abs((px - p1x) * nx + (py - p1y) * ny)
+                if (dist <= tolPx) {
+                    ptsX.add(px)
+                    ptsY.add(py)
+                }
+            }
+            if (ptsX.size < 6) return null
+
+            // y = m*x + q (horizontal) or x = m*y + q (vertical) with 2-pass Huber weighting
+            val weights = FloatArray(ptsX.size) { 1f }
+            var m = 0f
+            var q = 0f
+            for (pass in 0 until 2) {
+                var sw = 0f
+                var sx = 0f
+                var sy = 0f
+                var sxx = 0f
+                var sxy = 0f
+                for (i in ptsX.indices) {
+                    val u = if (horizontal) ptsX[i] else ptsY[i]
+                    val v = if (horizontal) ptsY[i] else ptsX[i]
+                    val wt = weights[i]
+                    sw += wt
+                    sx += wt * u
+                    sy += wt * v
+                    sxx += wt * u * u
+                    sxy += wt * u * v
+                }
+                val denom = sw * sxx - sx * sx
+                if (abs(denom) < 1e-4f) return null
+                m = (sw * sxy - sx * sy) / denom
+                q = (sy - m * sx) / sw
+                for (i in ptsX.indices) {
+                    val u = if (horizontal) ptsX[i] else ptsY[i]
+                    val v = if (horizontal) ptsY[i] else ptsX[i]
+                    val err = abs(v - (m * u + q))
+                    weights[i] = 1f / max(1f, err)
+                }
+            }
+            return if (horizontal) Line2D(-m, 1f, q) else Line2D(1f, -m, q)
         }
 
-        val tl = robustCorner { x, y -> x + y }
-        val tr = robustCorner { x, y -> -(x - y) }
-        val br = robustCorner { x, y -> -(x + y) }
-        val bl = robustCorner { x, y -> x - y }
+        val topL = fitEdge(seed.topLeftX, seed.topLeftY, seed.topRightX, seed.topRightY, true) ?: return null
+        val botL = fitEdge(seed.bottomLeftX, seed.bottomLeftY, seed.bottomRightX, seed.bottomRightY, true) ?: return null
+        val leftL = fitEdge(seed.topLeftX, seed.topLeftY, seed.bottomLeftX, seed.bottomLeftY, false) ?: return null
+        val rightL = fitEdge(seed.topRightX, seed.topRightY, seed.bottomRightX, seed.bottomRightY, false) ?: return null
 
-        val quad = NormalizedQuad(
-            topLeftX = tl.first,
-            topLeftY = tl.second,
-            topRightX = tr.first,
-            topRightY = tr.second,
-            bottomRightX = br.first,
-            bottomRightY = br.second,
-            bottomLeftX = bl.first,
-            bottomLeftY = bl.second,
+        fun intersect(l1: Line2D, l2: Line2D): Pair<Float, Float>? {
+            val det = l1.a * l2.b - l1.b * l2.a
+            if (abs(det) < 0.25f) return null
+            val px = (l1.c * l2.b - l2.c * l1.b) / det
+            val py = (l1.a * l2.c - l2.a * l1.c) / det
+            val nx = px / wf
+            val ny = py / hf
+            if (nx < -0.04f || nx > 1.04f || ny < -0.04f || ny > 1.04f) return null
+            return nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f)
+        }
+
+        val tl = intersect(topL, leftL) ?: return null
+        val tr = intersect(topL, rightL) ?: return null
+        val br = intersect(botL, rightL) ?: return null
+        val bl = intersect(botL, leftL) ?: return null
+        return NormalizedQuad(tl.first, tl.second, tr.first, tr.second, br.first, br.second, bl.first, bl.second)
+    }
+
+    /** 全候補をエッジ整合度・内外コントラスト・幾何妥当性・紙面均質性で統一採点する。 */
+    private fun scoreDocumentCandidate(
+        quad: NormalizedQuad,
+        smooth: FloatArray,
+        chromaSmooth: FloatArray?,
+        nms: FloatArray,
+        gxArr: FloatArray,
+        gyArr: FloatArray,
+        w: Int,
+        h: Int,
+        requireStrictDocument: Boolean,
+    ): Float {
+        if (!isValidConvexDocumentQuad(quad)) return Float.NEGATIVE_INFINITY
+        val pts = listOf(
+            quad.topLeftX to quad.topLeftY,
+            quad.topRightX to quad.topRightY,
+            quad.bottomRightX to quad.bottomRightY,
+            quad.bottomLeftX to quad.bottomLeftY,
         )
 
-        // 凸性・辺長・面積の妥当性検証
-        if (!isValidConvexDocumentQuad(quad)) return null
-
-        if (requireStrictDocument) {
-            // 4 辺の境界コントラストを検証し、無地の壁や単なる照明ムラでの誤反応を防ぐ。
-            val edgePairs = listOf(
-                tl to tr,
-                tr to br,
-                br to bl,
-                bl to tl,
-            )
-            var strongEdges = 0
-            for ((a, b) in edgePairs) {
-                val dx = b.first - a.first
-                val dy = b.second - a.second
-                val len = hypot(dx, dy).coerceAtLeast(1e-4f)
-                // 時計回り辺の内向き法線: (-dy, dx) 方向は右手/スクリーン座標で内側（y下向きなので ( -dy, dx ) は左折＝内向き）
-                val inNx = -dy / len
-                val inNy = dx / len
-                var diffSum = 0f
-                var samples = 0
-                for (step in 1..5) {
-                    val t = step / 6f
-                    val px = a.first + dx * t
-                    val py = a.second + dy * t
-                    val ix = ((px + inNx * 0.04f) * (width - 1)).roundToInt().coerceIn(0, width - 1)
-                    val iy = ((py + inNy * 0.04f) * (height - 1)).roundToInt().coerceIn(0, height - 1)
-                    val ox = ((px - inNx * 0.04f) * (width - 1)).roundToInt().coerceIn(0, width - 1)
-                    val oy = ((py - inNy * 0.04f) * (height - 1)).roundToInt().coerceIn(0, height - 1)
-                    // 画像端スレスレの辺はコントラスト検証で弾かず通過させる
-                    if (px < 0.03f || px > 0.97f || py < 0.03f || py > 0.97f) {
-                        diffSum += 20f
-                        samples++
-                    } else {
-                        diffSum += abs(smooth[iy * width + ix] - smooth[oy * width + ox])
-                        samples++
-                    }
-                }
-                if (samples > 0 && (diffSum / samples) >= 13f) strongEdges++
-            }
-            if (strongEdges < 3) return null
+        // 内角が現実的な遠近範囲（約 50°〜130°）に収まっているか検証する。
+        for (i in 0 until 4) {
+            val prev = pts[(i + 3) % 4]
+            val cur = pts[i]
+            val next = pts[(i + 1) % 4]
+            val v1x = prev.first - cur.first
+            val v1y = prev.second - cur.second
+            val v2x = next.first - cur.first
+            val v2y = next.second - cur.second
+            val n1 = hypot(v1x, v1y).coerceAtLeast(1e-4f)
+            val n2 = hypot(v2x, v2y).coerceAtLeast(1e-4f)
+            val cosA = ((v1x * v2x + v1y * v2y) / (n1 * n2)).coerceIn(-1f, 1f)
+            if (abs(cosA) > 0.64f) return Float.NEGATIVE_INFINITY
         }
 
-        return quad
+        var strongEdges = 0
+        var edgeHitSum = 0f
+        var contrastSum = 0f
+        var frameBorderEdges = 0
+
+        for (i in 0 until 4) {
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            val dx = b.first - a.first
+            val dy = b.second - a.second
+            val len = hypot(dx, dy).coerceAtLeast(1e-4f)
+            val inNx = -dy / len
+            val inNy = dx / len
+            // 辺の法線ベクトル（スクリーン比を補正したピクセル単位方向）
+            val pDx = dx * (w - 1)
+            val pDy = dy * (h - 1)
+            val pLen = hypot(pDx, pDy).coerceAtLeast(1f)
+            val pNx = -pDy / pLen
+            val pNy = pDx / pLen
+
+            var hits = 0f
+            var diffAcc = 0f
+            var inSamples = 0
+            var onImageBoundaryCount = 0
+            val steps = 20
+            for (s in 2..steps - 2) {
+                val t = s / steps.toFloat()
+                val px = a.first + dx * t
+                val py = a.second + dy * t
+                if (px < 0.025f || px > 0.975f || py < 0.025f || py > 0.975f) {
+                    onImageBoundaryCount++
+                    continue
+                }
+                inSamples++
+                val cx = (px * (w - 1)).roundToInt().coerceIn(2, w - 3)
+                val cy = (py * (h - 1)).roundToInt().coerceIn(2, h - 3)
+
+                // 法線方向 ±2.5px の近傍でエッジ強度＋方向整合を確認
+                var localBestEdge = 0f
+                for (d in -2..2) {
+                    val ex = (cx + pNx * d).roundToInt().coerceIn(2, w - 3)
+                    val ey = (cy + pNy * d).roundToInt().coerceIn(2, h - 3)
+                    val eIdx = ey * w + ex
+                    val em = nms[eIdx]
+                    if (em > 0f) {
+                        val gNorm = hypot(gxArr[eIdx], gyArr[eIdx]).coerceAtLeast(1e-4f)
+                        val align = abs((gxArr[eIdx] * pNx + gyArr[eIdx] * pNy) / gNorm)
+                        if (align >= 0.62f) {
+                            localBestEdge = max(localBestEdge, em * align)
+                        }
+                    }
+                }
+                if (localBestEdge >= 6.5f) {
+                    hits += min(1f, localBestEdge / 18f)
+                } else {
+                    // 薄い影線（周囲両側より 4 以上暗い境界）の補助確認
+                    val cL = smooth[cy * w + cx]
+                    val ix = ((px + inNx * 0.032f) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                    val iy = ((py + inNy * 0.032f) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+                    val ox = ((px - inNx * 0.032f) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                    val oy = ((py - inNy * 0.032f) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+                    val sideMin = min(smooth[iy * w + ix], smooth[oy * w + ox])
+                    if (sideMin - cL >= 5f) hits += 0.55f
+                }
+
+                val ix = ((px + inNx * 0.04f) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                val iy = ((py + inNy * 0.04f) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+                val ox = ((px - inNx * 0.04f) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                val oy = ((py - inNy * 0.04f) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+                var stepDiff = abs(smooth[iy * w + ix] - smooth[oy * w + ox])
+                if (chromaSmooth != null) {
+                    stepDiff = max(stepDiff, abs(chromaSmooth[iy * w + ix] - chromaSmooth[oy * w + ox]) * 0.85f)
+                }
+                diffAcc += stepDiff
+            }
+
+            if (onImageBoundaryCount > (steps - 3) / 2) {
+                frameBorderEdges++
+                // 画像の枠縁そのままの辺には高いスコアを与えず、明らかな実紙辺を優先させる。
+                edgeHitSum += 0.28f
+                contrastSum += 8f
+            } else if (inSamples > 0) {
+                val hitRatio = hits / inSamples
+                val avgDiff = diffAcc / inSamples
+                edgeHitSum += hitRatio
+                contrastSum += avgDiff
+                if (hitRatio >= 0.42f || avgDiff >= 13f) strongEdges++
+            }
+        }
+
+        if (requireStrictDocument && (strongEdges + frameBorderEdges < 3 || strongEdges < 2)) {
+            return Float.NEGATIVE_INFINITY
+        }
+
+        // 四角形内部の紙面均質性・背景小物混入ペナルティを計測
+        val gridSamples = 8
+        val innerLums = ArrayList<Float>(gridSamples * gridSamples)
+        var colorfulOrDarkClutter = 0
+        for (gy in 1..gridSamples) {
+            val v = 0.09f + 0.82f * (gy / (gridSamples + 1f))
+            val lx = quad.topLeftX + (quad.bottomLeftX - quad.topLeftX) * v
+            val ly = quad.topLeftY + (quad.bottomLeftY - quad.topLeftY) * v
+            val rx = quad.topRightX + (quad.bottomRightX - quad.topRightX) * v
+            val ry = quad.topRightY + (quad.bottomRightY - quad.topRightY) * v
+            for (gx in 1..gridSamples) {
+                val u = 0.09f + 0.82f * (gx / (gridSamples + 1f))
+                val sx = ((lx + (rx - lx) * u) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                val sy = ((ly + (ry - ly) * u) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+                val pIdx = sy * w + sx
+                innerLums.add(smooth[pIdx])
+                if (chromaSmooth != null && chromaSmooth[pIdx] > 42f) {
+                    colorfulOrDarkClutter++
+                }
+            }
+        }
+        innerLums.sort()
+        val innerMedian = innerLums[innerLums.size / 2]
+        val innerP20 = innerLums[(innerLums.size * 0.2f).toInt()]
+        val spread = innerLums[(innerLums.size * 0.85f).toInt()] - innerP20
+        val clutterPenalty = (colorfulOrDarkClutter.toFloat() / innerLums.size) * 0.55f +
+            (max(0f, spread - 46f) / 140f) * 0.25f +
+            frameBorderEdges * 0.14f
+
+        val edgeScore = edgeHitSum / 4f // 0..1
+        val contrastScore = min(1f, (contrastSum / 4f) / 48f) // 0..1
+        val homogeneityBonus = if (innerMedian >= 120f) 0.12f else 0.05f
+
+        val totalScore = edgeScore * 0.68f + contrastScore * 0.30f + homogeneityBonus - clutterPenalty
+        return if (requireStrictDocument && edgeScore < 0.24f && contrastScore < 0.26f) {
+            Float.NEGATIVE_INFINITY
+        } else {
+            totalScore
+        }
     }
 
     private fun isValidConvexDocumentQuad(q: NormalizedQuad): Boolean {
@@ -580,7 +1171,7 @@ internal object PdfScanProEngine {
     }
 
     /** 4頂点座標で透視台形補正した高精細ドキュメント画像を生成する。 */
-    fun warpDocumentPerspective(source: Bitmap, quad: NormalizedQuad, maxOutputEdge: Int = 2000): Bitmap {
+    fun warpDocumentPerspective(source: Bitmap, quad: NormalizedQuad, maxOutputEdge: Int = 2400): Bitmap {
         val w = source.width.toFloat()
         val h = source.height.toFloat()
         val srcPts = floatArrayOf(
@@ -618,6 +1209,177 @@ internal object PdfScanProEngine {
         return outBitmap
     }
 
+    /** 局所背景推定（照明ムラ・色かぶり除去）で紙地を純白側へ正規化し、OCR と切り抜きの精度を高める。 */
+    internal fun normalizeDocumentLighting(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        val norm = normalizeDocumentLightingPixels(pixels, w, h)
+        return Bitmap.createBitmap(norm, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** ピクセル配列に対して照明・色かぶり正規化を実行する純粋関数。 */
+    internal fun normalizeDocumentLightingPixels(pixels: IntArray, w: Int, h: Int): IntArray {
+        if (w < 8 || h < 8 || pixels.size < w * h) return pixels.copyOf()
+        val gw = 24
+        val gh = 24
+        val bgR = FloatArray(gw * gh)
+        val bgG = FloatArray(gw * gh)
+        val bgB = FloatArray(gw * gh)
+        val bgLum = FloatArray(gw * gh)
+        val allCellLums = ArrayList<Float>(gw * gh)
+
+        for (gy in 0 until gh) {
+            val y0 = (gy * h) / gh
+            val y1 = (((gy + 1) * h) / gh).coerceAtMost(h)
+            for (gx in 0 until gw) {
+                val x0 = (gx * w) / gw
+                val x1 = (((gx + 1) * w) / gw).coerceAtMost(w)
+                val stepX = max(1, (x1 - x0) / 8)
+                val stepY = max(1, (y1 - y0) / 8)
+                val samples = ArrayList<Pair<Int, Int>>(64)
+                var y = y0
+                while (y < y1) {
+                    var x = x0
+                    val off = y * w
+                    while (x < x1) {
+                        val c = pixels[off + x]
+                        val lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                        samples.add(lum to c)
+                        x += stepX
+                    }
+                    y += stepY
+                }
+                val idx = gy * gw + gx
+                if (samples.isEmpty()) {
+                    bgR[idx] = 255f; bgG[idx] = 255f; bgB[idx] = 255f; bgLum[idx] = 255f
+                } else {
+                    samples.sortBy { it.first }
+                    val pick = samples[((samples.size - 1) * 0.90f).roundToInt().coerceIn(0, samples.lastIndex)]
+                    bgR[idx] = max(40f, Color.red(pick.second).toFloat())
+                    bgG[idx] = max(40f, Color.green(pick.second).toFloat())
+                    bgB[idx] = max(40f, Color.blue(pick.second).toFloat())
+                    bgLum[idx] = pick.first.toFloat()
+                    allCellLums.add(bgLum[idx])
+                }
+            }
+        }
+
+        // ページ全体の紙地明るさ分布から、黒帯や濃色図版セル（明らかに暗いセル）を除外して周囲の紙地で補間する。
+        allCellLums.sort()
+        val paperRefLum = if (allCellLums.isNotEmpty()) {
+            allCellLums[((allCellLums.size - 1) * 0.72f).roundToInt().coerceIn(0, allCellLums.lastIndex)]
+        } else 220f
+        val valid = BooleanArray(gw * gh) { i -> bgLum[i] >= paperRefLum * 0.74f }
+
+        val interpR = FloatArray(gw * gh)
+        val interpG = FloatArray(gw * gh)
+        val interpB = FloatArray(gw * gh)
+        for (gy in 0 until gh) {
+            for (gx in 0 until gw) {
+                val idx = gy * gw + gx
+                if (valid[idx]) {
+                    interpR[idx] = bgR[idx]
+                    interpG[idx] = bgG[idx]
+                    interpB[idx] = bgB[idx]
+                } else {
+                    var wSum = 0f
+                    var sr = 0f
+                    var sg = 0f
+                    var sb = 0f
+                    for (ny in max(0, gy - 5)..min(gh - 1, gy + 5)) {
+                        for (nx in max(0, gx - 5)..min(gw - 1, gx + 5)) {
+                            val ni = ny * gw + nx
+                            if (!valid[ni]) continue
+                            val d2 = ((nx - gx) * (nx - gx) + (ny - gy) * (ny - gy)).toFloat().coerceAtLeast(1f)
+                            val wt = 1f / d2
+                            wSum += wt
+                            sr += bgR[ni] * wt
+                            sg += bgG[ni] * wt
+                            sb += bgB[ni] * wt
+                        }
+                    }
+                    if (wSum > 0f) {
+                        interpR[idx] = sr / wSum
+                        interpG[idx] = sg / wSum
+                        interpB[idx] = sb / wSum
+                    } else {
+                        interpR[idx] = bgR[idx]
+                        interpG[idx] = bgG[idx]
+                        interpB[idx] = bgB[idx]
+                    }
+                }
+            }
+        }
+
+        // 3×3 空間平滑化でブロック境界の段差・ピンク残差シミを消す。
+        val propR = FloatArray(gw * gh)
+        val propG = FloatArray(gw * gh)
+        val propB = FloatArray(gw * gh)
+        for (gy in 0 until gh) {
+            for (gx in 0 until gw) {
+                var cnt = 0
+                var sr = 0f
+                var sg = 0f
+                var sb = 0f
+                for (dy in -1..1) {
+                    val ny = (gy + dy).coerceIn(0, gh - 1)
+                    for (dx in -1..1) {
+                        val nx = (gx + dx).coerceIn(0, gw - 1)
+                        val ni = ny * gw + nx
+                        sr += interpR[ni]; sg += interpG[ni]; sb += interpB[ni]
+                        cnt++
+                    }
+                }
+                val idx = gy * gw + gx
+                propR[idx] = max(60f, sr / cnt)
+                propG[idx] = max(60f, sg / cnt)
+                propB[idx] = max(60f, sb / cnt)
+            }
+        }
+
+        val out = IntArray(w * h)
+        for (y in 0 until h) {
+            val fy = ((y + 0.5f) / h) * (gh - 1)
+            val gy0 = fy.toInt().coerceIn(0, gh - 2)
+            val gy1 = gy0 + 1
+            val ty = (fy - gy0).coerceIn(0f, 1f)
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val fx = ((x + 0.5f) / w) * (gw - 1)
+                val gx0 = fx.toInt().coerceIn(0, gw - 2)
+                val gx1 = gx0 + 1
+                val tx = (fx - gx0).coerceIn(0f, 1f)
+
+                val i00 = gy0 * gw + gx0
+                val i10 = gy0 * gw + gx1
+                val i01 = gy1 * gw + gx0
+                val i11 = gy1 * gw + gx1
+
+                val estR = (propR[i00] * (1f - tx) + propR[i10] * tx) * (1f - ty) +
+                    (propR[i01] * (1f - tx) + propR[i11] * tx) * ty
+                val estG = (propG[i00] * (1f - tx) + propG[i10] * tx) * (1f - ty) +
+                    (propG[i01] * (1f - tx) + propG[i11] * tx) * ty
+                val estB = (propB[i00] * (1f - tx) + propB[i10] * tx) * (1f - ty) +
+                    (propB[i01] * (1f - tx) + propB[i11] * tx) * ty
+
+                val c = pixels[rowOff + x]
+                var nr = ((Color.red(c) * 254f) / max(estR, 70f)).roundToInt().coerceIn(0, 255)
+                var ng = ((Color.green(c) * 254f) / max(estG, 70f)).roundToInt().coerceIn(0, 255)
+                var nb = ((Color.blue(c) * 254f) / max(estB, 70f)).roundToInt().coerceIn(0, 255)
+
+                val minC = min(nr, min(ng, nb))
+                val maxC = max(nr, max(ng, nb))
+                if (minC >= 218 && (maxC - minC) <= 28) {
+                    nr = 255; ng = 255; nb = 255
+                }
+                out[rowOff + x] = Color.rgb(nr, ng, nb)
+            }
+        }
+        return out
+    }
+
     /**
      * 透視補正済み画像を解析し、文字・表・罫線・塗りつぶし矩形・切り抜き図版へ分解する。
      */
@@ -628,47 +1390,80 @@ internal object PdfScanProEngine {
         val pageHeightPt = (TARGET_PAGE_WIDTH_PT * imgH.toFloat() / imgW.toFloat()).coerceIn(300f, 1400f)
         val pxToPt = pageWidthPt / imgW.toFloat()
 
+        // 0. 照明ムラ・色かぶり正規化画像を作成（OCR・色判定・切り抜きすべてで高精度化）
+        val cleanBitmap = normalizeDocumentLighting(correctedBitmap)
+
         // 1. ML Kit による高精度テキスト認識（日本語・英語混在対応）
         val recognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
         val recognizedText: Text = try {
-            recognizer.process(InputImage.fromBitmap(correctedBitmap, 0)).awaitTask()
+            recognizer.process(InputImage.fromBitmap(cleanBitmap, 0)).awaitTask()
         } finally {
             recognizer.close()
         }
 
-        // 2. 画像のグレースケール・局所適応二値化（照明ムラに強い線分・スタイル判定用）
-        val analysisScale = min(1f, 1100f / max(imgW, imgH).toFloat())
+        // 2. 画像のグレースケール・局所適応二値化（高精細解析スケールで細線まで保持）
+        val analysisScale = min(1f, 1280f / max(imgW, imgH).toFloat())
         val aw = (imgW * analysisScale).roundToInt().coerceAtLeast(64)
         val ah = (imgH * analysisScale).roundToInt().coerceAtLeast(64)
         val analysisBitmap = if (aw != imgW || ah != imgH) {
-            Bitmap.createScaledBitmap(correctedBitmap, aw, ah, true)
-        } else correctedBitmap
+            Bitmap.createScaledBitmap(cleanBitmap, aw, ah, true)
+        } else cleanBitmap
 
         val aPixels = IntArray(aw * ah)
         analysisBitmap.getPixels(aPixels, 0, aw, 0, 0, aw, ah)
         val binary = adaptiveThreshold(aPixels, aw, ah)
 
-        // 3. テキスト行のバウンディングボックス収集（解析座標系・元座標系）
+        // 3. 要素単位・行単位バウンディングボックス収集（要素単位で文字中心マスクを作ると罫線が保護される）
+        val rawElementRectsAnalysis = ArrayList<Rect>()
         val rawLineRectsAnalysis = ArrayList<Rect>()
         for (block in recognizedText.textBlocks) {
             for (line in block.lines) {
-                val box = line.boundingBox ?: continue
-                val l = (box.left * analysisScale).roundToInt().coerceIn(0, aw - 1)
-                val t = (box.top * analysisScale).roundToInt().coerceIn(0, ah - 1)
-                val r = (box.right * analysisScale).roundToInt().coerceIn(l + 1, aw)
-                val b = (box.bottom * analysisScale).roundToInt().coerceIn(t + 1, ah)
-                rawLineRectsAnalysis.add(Rect(l, t, r, b))
+                val lineBox = line.boundingBox ?: continue
+                val ll = (lineBox.left * analysisScale).roundToInt().coerceIn(0, aw - 1)
+                val lt = (lineBox.top * analysisScale).roundToInt().coerceIn(0, ah - 1)
+                val lr = (lineBox.right * analysisScale).roundToInt().coerceIn(ll + 1, aw)
+                val lb = (lineBox.bottom * analysisScale).roundToInt().coerceIn(lt + 1, ah)
+                rawLineRectsAnalysis.add(Rect(ll, lt, lr, lb))
+
+                val elements = line.elements
+                if (elements.isEmpty()) {
+                    rawElementRectsAnalysis.add(Rect(ll, lt, lr, lb))
+                } else {
+                    for (el in elements) {
+                        val eb = el.boundingBox ?: continue
+                        val l = (eb.left * analysisScale).roundToInt().coerceIn(0, aw - 1)
+                        val t = (eb.top * analysisScale).roundToInt().coerceIn(0, ah - 1)
+                        val r = (eb.right * analysisScale).roundToInt().coerceIn(l + 1, aw)
+                        val b = (eb.bottom * analysisScale).roundToInt().coerceIn(t + 1, ah)
+                        rawElementRectsAnalysis.add(Rect(l, t, r, b))
+                    }
+                }
             }
         }
 
-        // 4. 文字内マスクを作成した上で、水平線・垂直線・表・セル結合・塗りつぶしを検出
+        // 4. 文字要素中心だけを抑えた上で水平・垂直罫線（スキャン外周縁ゴミ除外・スナップ整列）および表・塗りつぶしを抽出
         val lineBinary = binary.copyOf()
-        for (r in rawLineRectsAnalysis) {
-            val insetX = min(2, r.width() / 6)
-            val insetY = min(2, r.height() / 6)
-            for (y in (r.top + insetY) until (r.bottom - insetY)) {
+        val borderMarginX = max(8, (aw * 0.025f).roundToInt())
+        val borderMarginY = max(8, (ah * 0.025f).roundToInt())
+        for (y in 0 until ah) {
+            val rowOff = y * aw
+            val isBorderY = y < borderMarginY || y >= ah - borderMarginY
+            for (x in 0 until aw) {
+                if (isBorderY || x < borderMarginX || x >= aw - borderMarginX) {
+                    lineBinary[rowOff + x] = false
+                }
+            }
+        }
+        for (r in rawElementRectsAnalysis) {
+            val insetX = min(2, max(1, r.width() / 7))
+            val insetY = max(1, (r.height() * 0.14f).roundToInt())
+            val yStart = (r.top + insetY).coerceIn(0, ah)
+            val yEnd = (r.bottom - insetY).coerceIn(yStart, ah)
+            val xStart = (r.left + insetX).coerceIn(0, aw)
+            val xEnd = (r.right - insetX).coerceIn(xStart, aw)
+            for (y in yStart until yEnd) {
                 val rowOff = y * aw
-                for (x in (r.left + insetX) until (r.right - insetX)) {
+                for (x in xStart until xEnd) {
                     lineBinary[rowOff + x] = false
                 }
             }
@@ -678,7 +1473,6 @@ internal object PdfScanProEngine {
         val analysisToPt = pageWidthPt / aw.toFloat()
         val (tables, standaloneLines, tableRectsAnalysis) = buildTablesFromSegments(
             segments = detectedSegs,
-            binary = binary,
             pixels = aPixels,
             aw = aw,
             ah = ah,
@@ -687,28 +1481,14 @@ internal object PdfScanProEngine {
 
         val rectFills = detectFilledBoxes(
             pixels = aPixels,
+            binary = binary,
             aw = aw,
             ah = ah,
-            textRects = rawLineRectsAnalysis,
             tableRects = tableRectsAnalysis,
             analysisToPt = analysisToPt,
         )
 
-        // 5. テキスト・罫線・表・塗りつぶしを除いた非テキスト図版（イラスト・地図・印影）の切り抜き
-        val graphics = extractGraphicRegions(
-            correctedBitmap = correctedBitmap,
-            aPixels = aPixels,
-            binary = binary,
-            aw = aw,
-            ah = ah,
-            analysisScale = analysisScale,
-            pxToPt = pxToPt,
-            textRects = rawLineRectsAnalysis,
-            segments = detectedSegs,
-            tableRects = tableRectsAnalysis,
-        )
-
-        // 6. テキスト行のスタイル（文字サイズ・太字・色・整列）推定と打ち直しモデル構築
+        // 5. テキスト行の水平ギャップ・縦罫線分割とスタイル推定（濃色帯・濃セル上の白抜き文字にも対応）
         val scannedBlocks = buildScannedTextBlocks(
             recognizedText = recognizedText,
             aPixels = aPixels,
@@ -719,9 +1499,41 @@ internal object PdfScanProEngine {
             pxToPt = pxToPt,
             pageWidthPt = pageWidthPt,
             tables = tables,
+            fills = rectFills,
+            segments = detectedSegs,
         )
 
-        if (analysisBitmap !== correctedBitmap) analysisBitmap.recycle()
+        // 分割確定後の各テキスト行矩形で図版切り抜きマスクを更新
+        val splitLineRectsAnalysis = scannedBlocks.flatMap { blk ->
+            blk.lines.map { ln ->
+                val l = (ln.leftPt / analysisToPt).roundToInt().coerceIn(0, aw - 1)
+                val t = (ln.topPt / analysisToPt).roundToInt().coerceIn(0, ah - 1)
+                val r = ((ln.leftPt + ln.widthPt) / analysisToPt).roundToInt().coerceIn(l + 1, aw)
+                val b = ((ln.topPt + ln.heightPt) / analysisToPt).roundToInt().coerceIn(t + 1, ah)
+                Rect(l, t, r, b)
+            }
+        }
+        val maskTextRects = if (splitLineRectsAnalysis.isNotEmpty()) splitLineRectsAnalysis else rawLineRectsAnalysis
+
+        // 6. 非テキスト図版（幾何図形・イラスト・手書き・グラフ）の高精度切り抜き
+        // 実際にベクター採用された線分（表罫線＋単独長線分）のみ除外し、図形の一部が消えるのを防ぐ。
+        val adoptedPtSegments = tables.flatMap { it.segments } + standaloneLines
+        val graphics = extractGraphicRegions(
+            cleanBitmap = cleanBitmap,
+            aPixels = aPixels,
+            binary = binary,
+            aw = aw,
+            ah = ah,
+            analysisScale = analysisScale,
+            pxToPt = pxToPt,
+            textRects = maskTextRects,
+            adoptedPtSegments = adoptedPtSegments,
+            tableRects = tableRectsAnalysis,
+            tables = tables,
+            fills = rectFills,
+        )
+
+        if (analysisBitmap !== cleanBitmap) analysisBitmap.recycle()
 
         ScannedDocumentPage(
             id = UUID.randomUUID().toString(),
@@ -729,7 +1541,7 @@ internal object PdfScanProEngine {
             pageHeightPt = pageHeightPt,
             sourceWidthPx = imgW,
             sourceHeightPx = imgH,
-            correctedPreview = correctedBitmap,
+            correctedPreview = cleanBitmap,
             blocks = scannedBlocks,
             tables = tables,
             lines = standaloneLines,
@@ -811,7 +1623,7 @@ internal object PdfScanProEngine {
             canvas.drawLine(seg.startXPt, seg.startYPt, seg.endXPt, seg.endYPt, linePaint)
         }
 
-        // レイヤー5: 選択・コピー可能な打ち直しテキスト（省略・改変なし）
+        // レイヤー5: 選択・コピー可能な打ち直しテキスト（省略・改変なし・はみ出し抑制）
         val regularTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         val boldTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -823,15 +1635,22 @@ internal object PdfScanProEngine {
                 if (line.text.isEmpty()) continue
                 textPaint.typeface = if (line.isBold) boldTypeface else regularTypeface
                 textPaint.color = line.colorArgb
-                textPaint.textSize = line.fontSizePt.coerceIn(5f, 72f)
+                var targetSize = line.fontSizePt.coerceIn(5f, 68f)
+                textPaint.textSize = targetSize
                 textPaint.textScaleX = 1f
 
-                val measuredWidth = textPaint.measureText(line.text)
+                var measuredWidth = textPaint.measureText(line.text)
                 if (measuredWidth > 1f && line.widthPt > 4f) {
                     val ratio = line.widthPt / measuredWidth
-                    // 極端な変形を防ぎつつ元の幅に合わせる。
-                    if (ratio < 0.96f || ratio > 1.06f) {
-                        textPaint.textScaleX = ratio.coerceIn(0.78f, 1.12f)
+                    if (ratio < 0.84f) {
+                        // 極端な横潰しを避けるためフォントサイズ自体を適切に合わせる。
+                        targetSize = (targetSize * (ratio / 0.88f)).coerceIn(4.8f, 68f)
+                        textPaint.textSize = targetSize
+                        measuredWidth = textPaint.measureText(line.text)
+                        val adjRatio = line.widthPt / measuredWidth.coerceAtLeast(1f)
+                        textPaint.textScaleX = adjRatio.coerceIn(0.84f, 1.08f)
+                    } else if (ratio < 0.96f || ratio > 1.05f) {
+                        textPaint.textScaleX = ratio.coerceIn(0.84f, 1.10f)
                     }
                 }
                 val finalWidth = textPaint.measureText(line.text)
@@ -842,7 +1661,7 @@ internal object PdfScanProEngine {
                 }
                 val fm = textPaint.fontMetrics
                 val baseline = line.topPt + (line.heightPt - (fm.descent - fm.ascent)) / 2f - fm.ascent
-                canvas.drawText(line.text, drawX.coerceAtLeast(0f), baseline.coerceAtLeast(line.fontSizePt), textPaint)
+                canvas.drawText(line.text, drawX.coerceAtLeast(0f), baseline.coerceAtLeast(targetSize), textPaint)
             }
         }
     }
@@ -861,7 +1680,7 @@ internal object PdfScanProEngine {
         val colorArgb: Int,
     )
 
-    /** 局所平均を用いた適応的二値化（影・照明ムラのある文書写真に強い）。 */
+    /** 局所平均を用いた適応的二値化（細い線や薄いペン筆跡も拾えるバランス調整）。 */
     private fun adaptiveThreshold(pixels: IntArray, w: Int, h: Int): BooleanArray {
         val luma = IntArray(pixels.size)
         for (i in pixels.indices) {
@@ -879,7 +1698,7 @@ internal object PdfScanProEngine {
                 integral[y1 + x + 1] = integral[y0 + x + 1] + rowSum
             }
         }
-        val radius = max(12, min(w, h) / 28)
+        val radius = max(14, min(w, h) / 26)
         val out = BooleanArray(pixels.size)
         for (y in 0 until h) {
             val y0 = max(0, y - radius)
@@ -894,7 +1713,12 @@ internal object PdfScanProEngine {
                     integral[y0 * (w + 1) + x0]
                 val localMean = sum.toFloat() / area
                 val v = luma[y * w + x]
-                out[y * w + x] = v < (localMean - 15f) && v < 215
+                val c = pixels[y * w + x]
+                val chroma = max(Color.red(c), max(Color.green(c), Color.blue(c))) -
+                    min(Color.red(c), min(Color.green(c), Color.blue(c)))
+                // 赤ペン・青ペン等の薄い有彩色筆跡も落ちないよう彩度がある場合は閾値を緩和する。
+                val offset = if (chroma >= 26) 9f else 13f
+                out[y * w + x] = (v < (localMean - offset) && v < 226) || (chroma >= 38 && v < 218)
             }
         }
         return out
@@ -906,11 +1730,11 @@ internal object PdfScanProEngine {
         w: Int,
         h: Int,
     ): List<RawSegment> {
-        val minHorizLen = max(24, (w * 0.032f).roundToInt())
-        val minVertLen = max(24, (h * 0.028f).roundToInt())
+        val minHorizLen = max(26, (w * 0.045f).roundToInt())
+        val minVertLen = max(26, (h * 0.042f).roundToInt())
         val segments = ArrayList<RawSegment>()
 
-        // 水平ラン検出
+        // 水平ラン検出（微小な隙間とわずかな傾きに耐える連結方式）
         data class Run(val start: Int, val end: Int, val coord: Int)
         val hRuns = ArrayList<Run>()
         for (y in 0 until h) {
@@ -924,21 +1748,23 @@ internal object PdfScanProEngine {
                         if (binary[rowOff + x]) {
                             gap = 0
                             x++
-                        } else if (gap < 2 && x + 1 < w && binary[rowOff + x + 1]) {
+                        } else if (gap < 3 && x + 1 < w && binary[rowOff + x + 1]) {
                             gap++
                             x++
                         } else break
                     }
                     val len = x - s
-                    if (len >= minHorizLen) hRuns.add(Run(s, x - 1, y))
+                    if (len >= minHorizLen / 2) hRuns.add(Run(s, x - 1, y))
                 } else x++
             }
         }
-        // 垂直方向に隣接する水平ランを統合し、線の太さを正確に算出する。
+
         val usedH = BooleanArray(hRuns.size)
         for (i in hRuns.indices) {
             if (usedH[i]) continue
             usedH[i] = true
+            val members = ArrayList<Run>()
+            members.add(hRuns[i])
             var minX = hRuns[i].start
             var maxX = hRuns[i].end
             var minY = hRuns[i].coord
@@ -949,30 +1775,63 @@ internal object PdfScanProEngine {
                 for (j in i + 1 until hRuns.size) {
                     if (usedH[j]) continue
                     val r = hRuns[j]
-                    if (r.coord <= maxY + 2 && r.coord >= minY - 2 && r.start <= maxX + 4 && r.end >= minX - 4) {
-                        usedH[j] = true
-                        minX = min(minX, r.start)
-                        maxX = max(maxX, r.end)
-                        minY = min(minY, r.coord)
-                        maxY = max(maxY, r.coord)
-                        changed = true
+                    if (r.coord <= maxY + 2 && r.coord >= minY - 2 && r.start <= maxX + 8 && r.end >= minX - 8) {
+                        val candSpanY = max(maxY, r.coord) - min(minY, r.coord) + 1
+                        val candSpanX = max(maxX, r.end) - min(minX, r.start) + 1
+                        if (candSpanY <= max(14, (candSpanX * 0.045f).roundToInt())) {
+                            usedH[j] = true
+                            members.add(r)
+                            minX = min(minX, r.start)
+                            maxX = max(maxX, r.end)
+                            minY = min(minY, r.coord)
+                            maxY = max(maxY, r.coord)
+                            changed = true
+                        }
                     }
                 }
             }
-            val thickness = (maxY - minY + 1)
-            if (thickness <= 14 && maxX - minX >= minHorizLen) {
-                val midY = (minY + maxY) / 2
-                segments.add(
-                    RawSegment(
-                        isHorizontal = true,
-                        startX = minX,
-                        startY = midY,
-                        endX = maxX,
-                        endY = midY,
-                        thicknessPx = thickness,
-                        colorArgb = sampleLineColor(pixels, w, h, minX, midY, maxX, midY),
-                    ),
-                )
+            val spanX = maxX - minX
+            if (spanX >= minHorizLen) {
+                var thickAcc = 0
+                var thickSamples = 0
+                val leftYs = ArrayList<Int>()
+                val rightYs = ArrayList<Int>()
+                val midXThresholdLeft = minX + max(6, spanX / 6)
+                val midXThresholdRight = maxX - max(6, spanX / 6)
+                for (m in members) {
+                    if (m.start <= midXThresholdLeft) leftYs.add(m.coord)
+                    if (m.end >= midXThresholdRight) rightYs.add(m.coord)
+                }
+                val steps = 8
+                for (s in 1 until steps) {
+                    val sx = minX + (spanX * s) / steps
+                    val ysAtX = members.filter { sx in it.start..it.end }.map { it.coord }
+                    if (ysAtX.isNotEmpty()) {
+                        thickAcc += (ysAtX.maxOrNull()!! - ysAtX.minOrNull()!! + 1)
+                        thickSamples++
+                    }
+                }
+                val localThickness = if (thickSamples > 0) (thickAcc.toFloat() / thickSamples).roundToInt().coerceAtLeast(1) else (maxY - minY + 1)
+                if (localThickness <= 10) {
+                    var sy = if (leftYs.isNotEmpty()) leftYs.average().roundToInt() else (minY + maxY) / 2
+                    var ey = if (rightYs.isNotEmpty()) rightYs.average().roundToInt() else (minY + maxY) / 2
+                    // わずかな傾きは Word 風の綺麗な水平罫線へスナップする。
+                    if (abs(ey - sy) <= max(6, (spanX * 0.03f).roundToInt())) {
+                        val mid = (sy + ey) / 2
+                        sy = mid; ey = mid
+                    }
+                    segments.add(
+                        RawSegment(
+                            isHorizontal = true,
+                            startX = minX,
+                            startY = sy,
+                            endX = maxX,
+                            endY = ey,
+                            thicknessPx = localThickness,
+                            colorArgb = sampleLineColor(pixels, w, h, minX, sy, maxX, ey),
+                        ),
+                    )
+                }
             }
         }
 
@@ -988,13 +1847,13 @@ internal object PdfScanProEngine {
                         if (binary[y * w + x]) {
                             gap = 0
                             y++
-                        } else if (gap < 2 && y + 1 < h && binary[(y + 1) * w + x]) {
+                        } else if (gap < 3 && y + 1 < h && binary[(y + 1) * w + x]) {
                             gap++
                             y++
                         } else break
                     }
                     val len = y - s
-                    if (len >= minVertLen) vRuns.add(Run(s, y - 1, x))
+                    if (len >= minVertLen / 2) vRuns.add(Run(s, y - 1, x))
                 } else y++
             }
         }
@@ -1002,6 +1861,8 @@ internal object PdfScanProEngine {
         for (i in vRuns.indices) {
             if (usedV[i]) continue
             usedV[i] = true
+            val members = ArrayList<Run>()
+            members.add(vRuns[i])
             var minY = vRuns[i].start
             var maxY = vRuns[i].end
             var minX = vRuns[i].coord
@@ -1012,30 +1873,62 @@ internal object PdfScanProEngine {
                 for (j in i + 1 until vRuns.size) {
                     if (usedV[j]) continue
                     val r = vRuns[j]
-                    if (r.coord <= maxX + 2 && r.coord >= minX - 2 && r.start <= maxY + 4 && r.end >= minY - 4) {
-                        usedV[j] = true
-                        minY = min(minY, r.start)
-                        maxY = max(maxY, r.end)
-                        minX = min(minX, r.coord)
-                        maxX = max(maxX, r.coord)
-                        changed = true
+                    if (r.coord <= maxX + 2 && r.coord >= minX - 2 && r.start <= maxY + 8 && r.end >= minY - 8) {
+                        val candSpanX = max(maxX, r.coord) - min(minX, r.coord) + 1
+                        val candSpanY = max(maxY, r.end) - min(minY, r.start) + 1
+                        if (candSpanX <= max(14, (candSpanY * 0.045f).roundToInt())) {
+                            usedV[j] = true
+                            members.add(r)
+                            minY = min(minY, r.start)
+                            maxY = max(maxY, r.end)
+                            minX = min(minX, r.coord)
+                            maxX = max(maxX, r.coord)
+                            changed = true
+                        }
                     }
                 }
             }
-            val thickness = (maxX - minX + 1)
-            if (thickness <= 14 && maxY - minY >= minVertLen) {
-                val midX = (minX + maxX) / 2
-                segments.add(
-                    RawSegment(
-                        isHorizontal = false,
-                        startX = midX,
-                        startY = minY,
-                        endX = midX,
-                        endY = maxY,
-                        thicknessPx = thickness,
-                        colorArgb = sampleLineColor(pixels, w, h, midX, minY, midX, maxY),
-                    ),
-                )
+            val spanY = maxY - minY
+            if (spanY >= minVertLen) {
+                var thickAcc = 0
+                var thickSamples = 0
+                val topXs = ArrayList<Int>()
+                val botXs = ArrayList<Int>()
+                val topThres = minY + max(6, spanY / 6)
+                val botThres = maxY - max(6, spanY / 6)
+                for (m in members) {
+                    if (m.start <= topThres) topXs.add(m.coord)
+                    if (m.end >= botThres) botXs.add(m.coord)
+                }
+                val steps = 8
+                for (s in 1 until steps) {
+                    val sy = minY + (spanY * s) / steps
+                    val xsAtY = members.filter { sy in it.start..it.end }.map { it.coord }
+                    if (xsAtY.isNotEmpty()) {
+                        thickAcc += (xsAtY.maxOrNull()!! - xsAtY.minOrNull()!! + 1)
+                        thickSamples++
+                    }
+                }
+                val localThickness = if (thickSamples > 0) (thickAcc.toFloat() / thickSamples).roundToInt().coerceAtLeast(1) else (maxX - minX + 1)
+                if (localThickness <= 10) {
+                    var sx = if (topXs.isNotEmpty()) topXs.average().roundToInt() else (minX + maxX) / 2
+                    var ex = if (botXs.isNotEmpty()) botXs.average().roundToInt() else (minX + maxX) / 2
+                    if (abs(ex - sx) <= max(6, (spanY * 0.03f).roundToInt())) {
+                        val mid = (sx + ex) / 2
+                        sx = mid; ex = mid
+                    }
+                    segments.add(
+                        RawSegment(
+                            isHorizontal = false,
+                            startX = sx,
+                            startY = minY,
+                            endX = ex,
+                            endY = maxY,
+                            thicknessPx = localThickness,
+                            colorArgb = sampleLineColor(pixels, w, h, sx, minY, ex, maxY),
+                        ),
+                    )
+                }
             }
         }
         return segments
@@ -1059,25 +1952,28 @@ internal object PdfScanProEngine {
                 count++
             }
         }
-        if (count == 0) return Color.rgb(32, 32, 32)
-        return Color.rgb((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt())
+        if (count == 0) return Color.rgb(30, 30, 34)
+        val rr = (rSum / count).toInt()
+        val gg = (gSum / count).toInt()
+        val bb = (bSum / count).toInt()
+        val chroma = max(rr, max(gg, bb)) - min(rr, min(gg, bb))
+        return if (chroma < 26 && (rr + gg + bb) / 3 < 130) Color.rgb(24, 24, 28) else Color.rgb(rr, gg, bb)
     }
 
     private fun buildTablesFromSegments(
         segments: List<RawSegment>,
-        binary: BooleanArray,
         pixels: IntArray,
         aw: Int,
         ah: Int,
         analysisToPt: Float,
     ): Triple<List<ScannedTable>, List<ScannedLineSegment>, List<Rect>> {
         if (segments.isEmpty()) return Triple(emptyList(), emptyList(), emptyList())
-        // 交差する線分群を連結成分でグルーピングして表候補を作る。
+        // 交差・接触する線分群を連結成分でグルーピングして表候補を作る。
         val n = segments.size
         val adj = Array(n) { ArrayList<Int>() }
         for (i in 0 until n) {
             for (j in i + 1 until n) {
-                if (segmentsIntersectOrTouch(segments[i], segments[j], tolerance = 8)) {
+                if (segmentsIntersectOrTouch(segments[i], segments[j], tolerance = 11)) {
                     adj[i].add(j)
                     adj[j].add(i)
                 }
@@ -1110,8 +2006,8 @@ internal object PdfScanProEngine {
             val vert = compSegs.filter { !it.isHorizontal }
 
             if (horiz.size >= 2 && vert.size >= 2) {
-                val rowYs = clusterCoords(horiz.map { it.startY }, tolerance = 7)
-                val colXs = clusterCoords(vert.map { it.startX }, tolerance = 7)
+                val rowYs = clusterCoords(horiz.map { (it.startY + it.endY) / 2 }, tolerance = 8)
+                val colXs = clusterCoords(vert.map { (it.startX + it.endX) / 2 }, tolerance = 8)
                 if (rowYs.size >= 2 && colXs.size >= 2) {
                     val leftPx = colXs.first()
                     val rightPx = colXs.last()
@@ -1135,7 +2031,7 @@ internal object PdfScanProEngine {
                             startYPt = seg.startY * analysisToPt,
                             endXPt = seg.endX * analysisToPt,
                             endYPt = seg.endY * analysisToPt,
-                            strokeWidthPt = max(0.5f, seg.thicknessPx * analysisToPt),
+                            strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.6f, 2.0f),
                             colorArgb = seg.colorArgb,
                         )
                     }
@@ -1155,15 +2051,19 @@ internal object PdfScanProEngine {
                 }
             }
 
-            // 表でない線分は単独の罫線・枠線・軸として保持する。
+            // 表でない線分は一定以上の長さがある明確な区切り線・下線のみベクター線化し、
+            // 円・三角形などの図形辺の断片は図版切り抜き側で綺麗に再現できるよう残す。
+            val minStandaloneLenPx = max(48f, min(aw, ah) * 0.075f)
             for (seg in compSegs) {
+                val segLen = hypot((seg.endX - seg.startX).toFloat(), (seg.endY - seg.startY).toFloat())
+                if (segLen < minStandaloneLenPx) continue
                 standalone.add(
                     ScannedLineSegment(
                         startXPt = seg.startX * analysisToPt,
                         startYPt = seg.startY * analysisToPt,
                         endXPt = seg.endX * analysisToPt,
                         endYPt = seg.endY * analysisToPt,
-                        strokeWidthPt = max(0.5f, seg.thicknessPx * analysisToPt),
+                        strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.6f, 2.0f),
                         colorArgb = seg.colorArgb,
                     ),
                 )
@@ -1217,16 +2117,16 @@ internal object PdfScanProEngine {
 
         fun hasVertBorder(colLineX: Int, y0: Int, y1: Int): Boolean {
             val span = (y1 - y0).coerceAtLeast(1)
-            val coveredLen = vertSegs.filter { abs(it.startX - colLineX) <= 8 }
-                .sumOf { max(0, min(y1, it.endY) - max(y0, it.startY)) }
-            return coveredLen >= span * 0.55f
+            val coveredLen = vertSegs.filter { abs((it.startX + it.endX) / 2 - colLineX) <= 10 }
+                .sumOf { max(0, min(y1, max(it.startY, it.endY)) - max(y0, min(it.startY, it.endY))) }
+            return coveredLen >= span * 0.52f
         }
 
         fun hasHorizBorder(rowLineY: Int, x0: Int, x1: Int): Boolean {
             val span = (x1 - x0).coerceAtLeast(1)
-            val coveredLen = horizSegs.filter { abs(it.startY - rowLineY) <= 8 }
-                .sumOf { max(0, min(x1, it.endX) - max(x0, it.startX)) }
-            return coveredLen >= span * 0.55f
+            val coveredLen = horizSegs.filter { abs((it.startY + it.endY) / 2 - rowLineY) <= 10 }
+                .sumOf { max(0, min(x1, max(it.startX, it.endX)) - max(x0, min(it.startX, it.endX))) }
+            return coveredLen >= span * 0.52f
         }
 
         for (r in 0 until rows) {
@@ -1238,7 +2138,6 @@ internal object PdfScanProEngine {
                 }
                 var rowSpan = 1
                 while (r + rowSpan < rows && !hasHorizBorder(rowYs[r + rowSpan], colXs[c], colXs[c + colSpan])) {
-                    // 結合矩形の左端・右端と整合する場合のみ縦結合する。
                     rowSpan++
                 }
                 for (rr in r until r + rowSpan) {
@@ -1271,11 +2170,10 @@ internal object PdfScanProEngine {
 
     private fun sampleNonWhiteBackground(pixels: IntArray, aw: Int, ah: Int, x0: Int, y0: Int, x1: Int, y1: Int): Int? {
         if (x1 <= x0 + 4 || y1 <= y0 + 4) return null
-        val stepX = max(1, (x1 - x0) / 12)
-        val stepY = max(1, (y1 - y0) / 12)
-        val rList = ArrayList<Int>()
-        val gList = ArrayList<Int>()
-        val bList = ArrayList<Int>()
+        val stepX = max(1, (x1 - x0) / 14)
+        val stepY = max(1, (y1 - y0) / 14)
+        val buckets = HashMap<Int, ArrayList<Int>>()
+        var total = 0
         var y = y0.coerceIn(0, ah - 1)
         val yEnd = y1.coerceIn(0, ah - 1)
         val xEnd = x1.coerceIn(0, aw - 1)
@@ -1283,61 +2181,86 @@ internal object PdfScanProEngine {
             var x = x0.coerceIn(0, aw - 1)
             while (x <= xEnd) {
                 val c = pixels[y * aw + x]
-                val lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
-                // 文字・線分に当たる濃い画素は背景サンプルから除外する。
-                if (lum > 135) {
-                    rList.add(Color.red(c))
-                    gList.add(Color.green(c))
-                    bList.add(Color.blue(c))
-                }
+                val qR = Color.red(c) / 16
+                val qG = Color.green(c) / 16
+                val qB = Color.blue(c) / 16
+                val key = (qR shl 8) or (qG shl 4) or qB
+                buckets.getOrPut(key) { ArrayList() }.add(c)
+                total++
                 x += stepX
             }
             y += stepY
         }
-        if (rList.size < 8) return null
-        val medR = rList.sorted()[rList.size / 2]
-        val medG = gList.sorted()[gList.size / 2]
-        val medB = bList.sorted()[bList.size / 2]
+        if (total < 8) return null
+        val modeList = buckets.values.maxByOrNull { it.size } ?: return null
+        // 面積で最頻の色（背景）のみ採用する。
+        if (modeList.size < total * 0.35f) return null
+        val medR = modeList.map { Color.red(it) }.sorted()[modeList.size / 2]
+        val medG = modeList.map { Color.green(it) }.sorted()[modeList.size / 2]
+        val medB = modeList.map { Color.blue(it) }.sorted()[modeList.size / 2]
         val medLum = (medR * 299 + medG * 587 + medB * 114) / 1000
         val chroma = max(medR, max(medG, medB)) - min(medR, min(medG, medB))
-        return if (medLum < 240 || chroma > 14) Color.rgb(medR, medG, medB) else null
+        return if (medLum < 226 || chroma > 24) Color.rgb(medR, medG, medB) else null
     }
 
-    /** テキスト外の均質色矩形（見出し帯・棒グラフバー等）をベクター塗りつぶしとして検出する。 */
+    /**
+     * 見出し帯・黒塗りラベル・網掛け・棒グラフバーをベクター塗りつぶし矩形として検出する。
+     * 文字が入っていても背景最頻画素のみをサンプリングするため、文字入りタイトル帯が穴抜けにならない。
+     */
     private fun detectFilledBoxes(
         pixels: IntArray,
+        binary: BooleanArray,
         aw: Int,
         ah: Int,
-        textRects: List<Rect>,
         tableRects: List<Rect>,
         analysisToPt: Float,
     ): List<ScannedRectFill> {
-        val gridSize = 10
+        val gridSize = 6
         val gw = aw / gridSize
         val gh = ah / gridSize
-        if (gw < 4 || gh < 4) return emptyList()
+        if (gw < 6 || gh < 6) return emptyList()
+        val edgeMarginX = max(8, (aw * 0.026f).roundToInt())
+        val edgeMarginY = max(8, (ah * 0.026f).roundToInt())
 
         val active = BooleanArray(gw * gh)
         val cellColors = IntArray(gw * gh)
         for (gy in 0 until gh) {
             for (gx in 0 until gw) {
-                val cx = gx * gridSize + gridSize / 2
-                val cy = gy * gridSize + gridSize / 2
+                val x0 = gx * gridSize
+                val y0 = gy * gridSize
+                val cx = x0 + gridSize / 2
+                val cy = y0 + gridSize / 2
+                if (cx < edgeMarginX || cx >= aw - edgeMarginX || cy < edgeMarginY || cy >= ah - edgeMarginY) continue
                 if (tableRects.any { it.contains(cx, cy) }) continue
-                if (textRects.any { it.contains(cx, cy) }) continue
-                val c = pixels[cy * aw + cx]
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
+
+                val bgLums = ArrayList<Pair<Int, Int>>(gridSize * gridSize)
+                for (yy in y0 until min(ah, y0 + gridSize) step 2) {
+                    val off = yy * aw
+                    for (xx in x0 until min(aw, x0 + gridSize) step 2) {
+                        val c = pixels[off + xx]
+                        val lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                        // 白地上の細文字は除外し、帯背景（濃グレー〜黒または明確色）を残す。
+                        if (!binary[off + xx] || lum < 115) {
+                            bgLums.add(lum to c)
+                        }
+                    }
+                }
+                if (bgLums.size < 4) continue
+                bgLums.sortBy { it.first }
+                val bgColor = bgLums[bgLums.size / 2].second
+                val r = Color.red(bgColor)
+                val g = Color.green(bgColor)
+                val b = Color.blue(bgColor)
                 val lum = (r * 299 + g * 587 + b * 114) / 1000
                 val chroma = max(r, max(g, b)) - min(r, min(g, b))
-                // 紙地より明確に色または濃さがあり、周辺画素と均一な場合のみ塗りつぶしとみなす。
-                if ((lum in 40..226 && chroma > 18) || lum in 45..195) {
-                    val leftC = pixels[cy * aw + max(0, cx - 3)]
-                    val diff = abs(Color.red(leftC) - r) + abs(Color.green(leftC) - g) + abs(Color.blue(leftC) - b)
-                    if (diff < 36) {
+                if ((lum in 15..220 && chroma > 24) || lum in 15..198) {
+                    val leftC = pixels[cy * aw + max(0, cx - gridSize)]
+                    val rightC = pixels[cy * aw + min(aw - 1, cx + gridSize)]
+                    val dLeft = abs(Color.red(leftC) - r) + abs(Color.green(leftC) - g) + abs(Color.blue(leftC) - b)
+                    val dRight = abs(Color.red(rightC) - r) + abs(Color.green(rightC) - g) + abs(Color.blue(rightC) - b)
+                    if (min(dLeft, dRight) < 40) {
                         active[gy * gw + gx] = true
-                        cellColors[gy * gw + gx] = c
+                        cellColors[gy * gw + gx] = bgColor
                     }
                 }
             }
@@ -1378,7 +2301,7 @@ internal object PdfScanProEngine {
                                 val diff = abs(Color.red(nc) - Color.red(baseColor)) +
                                     abs(Color.green(nc) - Color.green(baseColor)) +
                                     abs(Color.blue(nc) - Color.blue(baseColor))
-                                if (diff < 48) {
+                                if (diff < 52) {
                                     visited[ni] = true
                                     queue.addLast(ni)
                                 }
@@ -1388,8 +2311,7 @@ internal object PdfScanProEngine {
                 }
                 val boxArea = (maxX - minX + 1) * (maxY - minY + 1)
                 val fillRatio = members.size.toFloat() / boxArea.coerceAtLeast(1)
-                // ほぼ矩形で埋まっている場合だけベクター矩形にする（イラストは後の切り抜きに回す）。
-                if (members.size >= 4 && fillRatio >= 0.78f && boxArea <= (gw * gh) / 3) {
+                if (members.size >= 8 && fillRatio >= 0.74f && boxArea <= (gw * gh) / 3) {
                     out.add(
                         ScannedRectFill(
                             leftPt = (minX * gridSize) * analysisToPt,
@@ -1406,11 +2328,10 @@ internal object PdfScanProEngine {
     }
 
     /**
-     * 文字・罫線・表を除外した画像から、再現困難なイラスト・地図・写真のみを切り抜く。
-     * 写真全体をそのまま貼り付ける状態を防ぐため、全体面積比と文字重複を厳密に検査する。
+     * 文字・罫線・表・単色矩形を除外した画像から、再現困難なイラスト・幾何図形・地図・手書き図のみを切り抜く。
      */
     private fun extractGraphicRegions(
-        correctedBitmap: Bitmap,
+        cleanBitmap: Bitmap,
         aPixels: IntArray,
         binary: BooleanArray,
         aw: Int,
@@ -1418,35 +2339,87 @@ internal object PdfScanProEngine {
         analysisScale: Float,
         pxToPt: Float,
         textRects: List<Rect>,
-        segments: List<RawSegment>,
+        adoptedPtSegments: List<ScannedLineSegment>,
         tableRects: List<Rect>,
+        tables: List<ScannedTable>,
+        fills: List<ScannedRectFill>,
     ): List<ScannedGraphicRegion> {
         val residual = binary.copyOf()
-        // 文字領域をマスク除外
+        val marginX = max(8, (aw * 0.025f).roundToInt())
+        val marginY = max(8, (ah * 0.025f).roundToInt())
+        // スキャン周囲縁のゴミを除外
+        for (y in 0 until ah) {
+            val off = y * aw
+            val bY = y < marginY || y >= ah - marginY
+            for (x in 0 until aw) {
+                if (bY || x < marginX || x >= aw - marginX) residual[off + x] = false
+            }
+        }
+
+        // 確定テキスト行を安全余白付きでマスク除外（文字自体が切り抜き図版へ二重混入するのを確実に防ぐ）
+        val protectedRects = ArrayList<Rect>()
         for (r in textRects) {
-            val l = max(0, r.left - 2)
-            val t = max(0, r.top - 2)
-            val rt = min(aw, r.right + 2)
-            val b = min(ah, r.bottom + 2)
+            val pad = max(3, (r.height() * 0.12f).roundToInt())
+            val pr = Rect(
+                max(0, r.left - pad),
+                max(0, r.top - pad),
+                min(aw, r.right + pad),
+                min(ah, r.bottom + pad),
+            )
+            protectedRects.add(pr)
+            for (y in pr.top until pr.bottom) {
+                val off = y * aw
+                for (x in pr.left until pr.right) residual[off + x] = false
+            }
+        }
+        val analysisToPt = pxToPt / analysisScale
+        // 実際にベクター採用された水平・垂直罫線・枠線のみを除外（円や曲線・三角形辺は奪わない）
+        for (seg in adoptedPtSegments) {
+            val sx = (seg.startXPt / analysisToPt).roundToInt()
+            val sy = (seg.startYPt / analysisToPt).roundToInt()
+            val ex = (seg.endXPt / analysisToPt).roundToInt()
+            val ey = (seg.endYPt / analysisToPt).roundToInt()
+            val pad = max(3, (seg.strokeWidthPt / analysisToPt).roundToInt() + 2)
+            val l = max(0, min(sx, ex) - pad)
+            val rt = min(aw, max(sx, ex) + pad + 1)
+            val t = max(0, min(sy, ey) - pad)
+            val b = min(ah, max(sy, ey) + pad + 1)
             for (y in t until b) {
                 val off = y * aw
                 for (x in l until rt) residual[off + x] = false
             }
         }
-        // 罫線・表構造をマスク除外
-        for (seg in segments) {
-            val pad = seg.thicknessPx + 3
-            val l = max(0, min(seg.startX, seg.endX) - pad)
-            val rt = min(aw, max(seg.startX, seg.endX) + pad + 1)
-            val t = max(0, min(seg.startY, seg.endY) - pad)
-            val b = min(ah, max(seg.startY, seg.endY) + pad + 1)
+        // 見出し塗りつぶしボックスおよび濃色表セルも残差から除外
+        for (fill in fills) {
+            val l = max(0, (fill.leftPt / analysisToPt).roundToInt() - 4)
+            val t = max(0, (fill.topPt / analysisToPt).roundToInt() - 4)
+            val rt = min(aw, ((fill.leftPt + fill.widthPt) / analysisToPt).roundToInt() + 4)
+            val b = min(ah, ((fill.topPt + fill.heightPt) / analysisToPt).roundToInt() + 4)
+            protectedRects.add(Rect(l, t, rt, b))
             for (y in t until b) {
                 val off = y * aw
                 for (x in l until rt) residual[off + x] = false
             }
         }
-        // 有彩色要素も残差グリッドに拾うため、高彩度画素をマークする。
-        val cellSize = 12
+        for (table in tables) {
+            for (cell in table.cells) {
+                val bg = cell.fillColorArgb ?: continue
+                val bgLum = (Color.red(bg) * 299 + Color.green(bg) * 587 + Color.blue(bg) * 114) / 1000
+                if (bgLum < 165) {
+                    val l = max(0, (cell.leftPt / analysisToPt).roundToInt() - 3)
+                    val t = max(0, (cell.topPt / analysisToPt).roundToInt() - 3)
+                    val rt = min(aw, ((cell.leftPt + cell.widthPt) / analysisToPt).roundToInt() + 3)
+                    val b = min(ah, ((cell.topPt + cell.heightPt) / analysisToPt).roundToInt() + 3)
+                    protectedRects.add(Rect(l, t, rt, b))
+                    for (y in t until b) {
+                        val off = y * aw
+                        for (x in l until rt) residual[off + x] = false
+                    }
+                }
+            }
+        }
+
+        val cellSize = 8
         val gw = (aw + cellSize - 1) / cellSize
         val gh = (ah + cellSize - 1) / cellSize
         val active = BooleanArray(gw * gh)
@@ -1459,20 +2432,23 @@ internal object PdfScanProEngine {
                 val y1 = min(ah, y0 + cellSize)
                 val cx = (x0 + x1) / 2
                 val cy = (y0 + y1) / 2
-                if (textRects.any { it.contains(cx, cy) }) continue
+                if (protectedRects.any { it.contains(cx, cy) }) continue
+                if (cx < marginX || cx >= aw - marginX || cy < marginY || cy >= ah - marginY) continue
                 var inkCount = 0
                 var vividCount = 0
                 for (y in y0 until y1) {
                     val off = y * aw
                     for (x in x0 until x1) {
-                        if (residual[off + x]) inkCount++
-                        val c = aPixels[off + x]
-                        val chroma = max(Color.red(c), max(Color.green(c), Color.blue(c))) -
-                            min(Color.red(c), min(Color.green(c), Color.blue(c)))
-                        if (chroma > 34) vividCount++
+                        if (residual[off + x]) {
+                            inkCount++
+                            val c = aPixels[off + x]
+                            val chroma = max(Color.red(c), max(Color.green(c), Color.blue(c))) -
+                                min(Color.red(c), min(Color.green(c), Color.blue(c)))
+                            if (chroma > 28) vividCount++
+                        }
                     }
                 }
-                if (inkCount >= 5 || vividCount >= 18) {
+                if (inkCount >= 3 || vividCount >= 6) {
                     active[gy * gw + gx] = true
                 }
             }
@@ -1503,7 +2479,6 @@ internal object PdfScanProEngine {
                     maxGx = max(maxGx, cx)
                     minGy = min(minGy, cy)
                     maxGy = max(maxGy, cy)
-                    // 近接するイラストパーツを統合するため 8 近傍で探索する。
                     for (dy in -1..1) {
                         for (dx in -1..1) {
                             if (dx == 0 && dy == 0) continue
@@ -1528,24 +2503,28 @@ internal object PdfScanProEngine {
                 val boxH = bottomA - topA
                 val boxAreaFrac = (boxW.toFloat() * boxH.toFloat()) / totalAreaPx
 
-                // 極小ノイズおよび、ページ全体相当の貼り付け禁止違反になり得る過大領域を除外する。
-                if (count < 5 || boxW < 28 || boxH < 28 || boxAreaFrac > 0.58f) continue
-                // 表全体と重複しすぎる領域は誤切り抜きを防ぐため除外する。
+                if (count < 4 || boxW < 24 || boxH < 24 || boxAreaFrac > 0.48f) continue
+                val touchesEdge = leftA <= marginX + cellSize || rightA >= aw - marginX - cellSize ||
+                    topA <= marginY + cellSize || bottomA >= ah - marginY - cellSize
+                if (touchesEdge && (boxW <= 28 || boxH <= 28) && max(boxW, boxH) > min(boxW, boxH) * 4) continue
                 val boxRect = Rect(leftA, topA, rightA, bottomA)
-                val overlapsManyText = textRects.count { Rect.intersects(boxRect, it) }
-                if (overlapsManyText >= 4) continue
+                val protectedOverlapArea = protectedRects.sumOf { pr ->
+                    val inter = Rect(boxRect)
+                    if (inter.intersect(pr)) inter.width().toLong() * inter.height() else 0L
+                }
+                if (protectedOverlapArea > boxW.toLong() * boxH * 0.45f) continue
                 if (tableRects.any { tr ->
                         val inter = Rect(boxRect)
-                        inter.intersect(tr) && (inter.width().toFloat() * inter.height()) > (boxW * boxH * 0.6f)
+                        inter.intersect(tr) && (inter.width().toFloat() * inter.height()) > (boxW * boxH * 0.65f)
                     }
                 ) continue
 
-                val srcLeft = (leftA / analysisScale).roundToInt().coerceIn(0, correctedBitmap.width - 2)
-                val srcTop = (topA / analysisScale).roundToInt().coerceIn(0, correctedBitmap.height - 2)
-                val srcRight = (rightA / analysisScale).roundToInt().coerceIn(srcLeft + 1, correctedBitmap.width)
-                val srcBottom = (bottomA / analysisScale).roundToInt().coerceIn(srcTop + 1, correctedBitmap.height)
+                val srcLeft = (leftA / analysisScale).roundToInt().coerceIn(0, cleanBitmap.width - 2)
+                val srcTop = (topA / analysisScale).roundToInt().coerceIn(0, cleanBitmap.height - 2)
+                val srcRight = (rightA / analysisScale).roundToInt().coerceIn(srcLeft + 1, cleanBitmap.width)
+                val srcBottom = (bottomA / analysisScale).roundToInt().coerceIn(srcTop + 1, cleanBitmap.height)
                 val cropped = Bitmap.createBitmap(
-                    correctedBitmap,
+                    cleanBitmap,
                     srcLeft,
                     srcTop,
                     srcRight - srcLeft,
@@ -1566,7 +2545,7 @@ internal object PdfScanProEngine {
         return regions
     }
 
-    /** 切り抜いたイラストや地図の紙地（明るい無彩色背景）を純白へなじませる。 */
+    /** 切り抜いたイラスト・幾何図形の紙地（明るい無彩色背景）を完全透過へ変換し、他のベクター要素と綺麗に重ねる。 */
     private fun cleanGraphicBackgroundInPlace(bmp: Bitmap) {
         val w = bmp.width
         val h = bmp.height
@@ -1580,8 +2559,8 @@ internal object PdfScanProEngine {
             val maxC = max(r, max(g, b))
             val minC = min(r, min(g, b))
             val lum = (r * 299 + g * 587 + b * 114) / 1000
-            if (lum >= 225 && (maxC - minC) <= 20) {
-                px[i] = Color.WHITE
+            if (lum >= 220 && (maxC - minC) <= 24) {
+                px[i] = Color.TRANSPARENT
             }
         }
         bmp.setPixels(px, 0, w, 0, 0, w, h)
@@ -1597,49 +2576,135 @@ internal object PdfScanProEngine {
         pxToPt: Float,
         pageWidthPt: Float,
         tables: List<ScannedTable>,
+        fills: List<ScannedRectFill>,
+        segments: List<RawSegment>,
     ): List<ScannedTextBlock> {
-        val out = ArrayList<ScannedTextBlock>()
-        for (block in recognizedText.textBlocks) {
-            val blockLines = ArrayList<ScannedTextLine>()
-            val blockBox = block.boundingBox
-            for (line in block.lines) {
-                val box = line.boundingBox ?: continue
-                val text = line.text
-                if (text.isBlank()) continue
-                val leftPt = box.left * pxToPt
-                val topPt = box.top * pxToPt
-                val widthPt = box.width() * pxToPt
-                val heightPt = box.height() * pxToPt
-                val fontSizePt = (heightPt * 0.78f).coerceIn(6f, 64f)
-
-                val al = (box.left * analysisScale).roundToInt().coerceIn(0, aw - 1)
-                val at = (box.top * analysisScale).roundToInt().coerceIn(0, ah - 1)
-                val ar = (box.right * analysisScale).roundToInt().coerceIn(al + 1, aw)
-                val ab = (box.bottom * analysisScale).roundToInt().coerceIn(at + 1, ah)
-                val (isBold, colorArgb) = estimateTextStyle(aPixels, binary, aw, al, at, ar, ab, heightPt)
-
-                val align = estimateLineAlign(leftPt, widthPt, pageWidthPt, blockBox?.let { it.left * pxToPt to it.width() * pxToPt }, tables, topPt)
-
-                blockLines.add(
-                    ScannedTextLine(
-                        id = UUID.randomUUID().toString(),
-                        text = text,
-                        leftPt = leftPt,
-                        topPt = topPt,
-                        widthPt = widthPt,
-                        heightPt = heightPt,
-                        fontSizePt = fontSizePt,
-                        isBold = isBold,
-                        colorArgb = colorArgb,
-                        align = align,
-                    ),
-                )
+        val vertRuleXsPt = segments
+            .filter { !it.isHorizontal }
+            .map { seg ->
+                val xPt = ((seg.startX + seg.endX) * 0.5f) * (pxToPt / analysisScale)
+                val y0Pt = min(seg.startY, seg.endY) * (pxToPt / analysisScale)
+                val y1Pt = max(seg.startY, seg.endY) * (pxToPt / analysisScale)
+                Triple(xPt, y0Pt, y1Pt)
             }
-            if (blockLines.isNotEmpty()) {
-                out.add(ScannedTextBlock(id = UUID.randomUUID().toString(), lines = blockLines))
+
+        data class SplitSegment(val text: String, val box: Rect)
+
+        fun splitLineIfMultiColumn(line: Text.Line): List<SplitSegment> {
+            val lineBox = line.boundingBox ?: return emptyList()
+            val els = line.elements.filter { !it.text.isBlank() && it.boundingBox != null }
+            if (els.size <= 1) {
+                return if (line.text.isBlank()) emptyList() else listOf(SplitSegment(line.text, lineBox))
+            }
+            val sortedEls = els.sortedBy { it.boundingBox!!.left }
+            val result = ArrayList<SplitSegment>()
+            var curText = StringBuilder(sortedEls[0].text)
+            var curBox = Rect(sortedEls[0].boundingBox!!)
+            val refHeight = max(10, lineBox.height())
+
+            for (idx in 1 until sortedEls.size) {
+                val prev = sortedEls[idx - 1]
+                val curr = sortedEls[idx]
+                val pb = prev.boundingBox!!
+                val cb = curr.boundingBox!!
+                val gapPx = cb.left - pb.right
+                val pRightPt = pb.right * pxToPt
+                val cLeftPt = cb.left * pxToPt
+                val midYPt = (curBox.centerY()) * pxToPt
+                val crossesVertRule = vertRuleXsPt.any { (rx, y0, y1) ->
+                    rx in pRightPt..cLeftPt && midYPt in (y0 - 4f)..(y1 + 4f)
+                }
+
+                if (crossesVertRule || gapPx > refHeight * 1.45f) {
+                    result.add(SplitSegment(curText.toString().trim(), curBox))
+                    curText = StringBuilder(curr.text)
+                    curBox = Rect(cb)
+                } else {
+                    if (gapPx > refHeight * 0.22f) {
+                        val lastCh = curText.lastOrNull()
+                        val nextCh = curr.text.firstOrNull()
+                        val bothAscii = lastCh != null && nextCh != null && lastCh.code < 128 && nextCh.code < 128
+                        if (bothAscii || gapPx > refHeight * 0.28f) curText.append(' ')
+                    }
+                    curText.append(curr.text)
+                    curBox.union(cb)
+                }
+            }
+            val tailStr = curText.toString().trim()
+            if (tailStr.isNotEmpty()) result.add(SplitSegment(tailStr, curBox))
+            return result
+        }
+
+        val allSegments = ArrayList<SplitSegment>()
+        for (block in recognizedText.textBlocks) {
+            for (line in block.lines) {
+                if (line.text.isBlank()) continue
+                allSegments.addAll(splitLineIfMultiColumn(line))
             }
         }
-        return out
+
+        val rawLines = allSegments.mapNotNull { seg ->
+            val box = seg.box
+            val text = seg.text
+            if (text.isBlank()) return@mapNotNull null
+            val leftPt = box.left * pxToPt
+            val topPt = box.top * pxToPt
+            val widthPt = box.width() * pxToPt
+            val heightPt = box.height() * pxToPt
+            val fontSizePt = (heightPt * 0.76f).coerceIn(5.5f, 64f)
+
+            val al = (box.left * analysisScale).roundToInt().coerceIn(0, aw - 1)
+            val at = (box.top * analysisScale).roundToInt().coerceIn(0, ah - 1)
+            val ar = (box.right * analysisScale).roundToInt().coerceIn(al + 1, aw)
+            val ab = (box.bottom * analysisScale).roundToInt().coerceIn(at + 1, ah)
+
+            val midX = leftPt + widthPt * 0.5f
+            val midY = topPt + heightPt * 0.5f
+            val fillBgLum = fills.firstOrNull { f ->
+                midX in f.leftPt..(f.leftPt + f.widthPt) && midY in f.topPt..(f.topPt + f.heightPt)
+            }?.let { (Color.red(it.colorArgb) * 299 + Color.green(it.colorArgb) * 587 + Color.blue(it.colorArgb) * 114) / 1000 }
+                ?: tables.asSequence().flatMap { it.cells.asSequence() }.firstOrNull { cell ->
+                    cell.fillColorArgb != null &&
+                        midX in cell.leftPt..(cell.leftPt + cell.widthPt) &&
+                        midY in cell.topPt..(cell.topPt + cell.heightPt)
+                }?.let { cell ->
+                    val c = cell.fillColorArgb!!
+                    (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                }
+
+            val (isBold, colorArgb) = estimateTextStyle(aPixels, binary, aw, al, at, ar, ab, fontSizePt, fillBgLum)
+            val align = estimateLineAlign(leftPt, widthPt, pageWidthPt, null, tables, topPt)
+
+            ScannedTextLine(
+                id = UUID.randomUUID().toString(),
+                text = text,
+                leftPt = leftPt,
+                topPt = topPt,
+                widthPt = widthPt,
+                heightPt = heightPt,
+                fontSizePt = fontSizePt,
+                isBold = isBold,
+                colorArgb = colorArgb,
+                align = align,
+            )
+        }
+
+        if (rawLines.isEmpty()) return emptyList()
+
+        // 近いサイズ同士の本文フォントサイズを自然に揃えて Word 作成文書のような統一感を出す。
+        val bodyLines = rawLines.filter { it.fontSizePt in 7f..14.5f }
+        val medianBodySize = if (bodyLines.size >= 4) {
+            bodyLines.map { it.fontSizePt }.sorted()[bodyLines.size / 2]
+        } else null
+        val normalizedLines = rawLines.map { ln ->
+            if (medianBodySize != null && abs(ln.fontSizePt - medianBodySize) <= 1.15f) {
+                ln.copy(fontSizePt = medianBodySize)
+            } else ln
+        }
+
+        // 左段／右段など読み順を意識したグルーピング・ソート
+        val sorted = normalizedLines.sortedWith(compareBy({ (it.topPt / 14f).roundToInt() }, { it.leftPt }))
+        return listOf(ScannedTextBlock(id = UUID.randomUUID().toString(), lines = sorted))
     }
 
     private fun estimateTextStyle(
@@ -1650,37 +2715,78 @@ internal object PdfScanProEngine {
         t: Int,
         r: Int,
         b: Int,
-        heightPt: Float,
+        fontSizePt: Float,
+        knownFillBgLum: Int?,
     ): Pair<Boolean, Int> {
-        var darkCount = 0
+        val darkSamples = ArrayList<Pair<Int, Int>>()
         var total = 0
-        var rSum = 0L
-        var gSum = 0L
-        var bSum = 0L
+        var brightCount = 0
+        var brSum = 0L
+        var bgSum = 0L
+        var bbSum = 0L
+        var borderLumSum = 0L
+        var borderCount = 0
+
         for (y in t until b) {
             val off = y * aw
             for (x in l until r) {
                 total++
+                val c = pixels[off + x]
+                val lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                if (y == t || y == b - 1 || x == l || x == r - 1) {
+                    borderLumSum += lum
+                    borderCount++
+                }
                 if (binary[off + x]) {
-                    darkCount++
-                    val c = pixels[off + x]
-                    rSum += Color.red(c)
-                    gSum += Color.green(c)
-                    bSum += Color.blue(c)
+                    darkSamples.add(lum to c)
+                }
+                if (lum >= 185) {
+                    brightCount++
+                    brSum += Color.red(c)
+                    bgSum += Color.green(c)
+                    bbSum += Color.blue(c)
                 }
             }
         }
-        val density = if (total > 0) darkCount.toFloat() / total else 0f
-        val isBold = density > 0.34f || heightPt >= 19f
-        val colorArgb = if (darkCount > 0) {
-            val rr = (rSum / darkCount).toInt()
-            val gg = (gSum / darkCount).toInt()
-            val bb = (bSum / darkCount).toInt()
+
+        val borderAvgLum = if (borderCount > 0) (borderLumSum / borderCount).toInt() else 255
+        // 黒帯・濃色帯（塗りつぶし矩形・セル背景または枠外周輝度低）の上の白抜き文字を判定する。
+        val effectiveBgLum = knownFillBgLum ?: borderAvgLum
+        if (effectiveBgLum < 130 && brightCount > 0) {
+            return true to Color.rgb(
+                (brSum / brightCount).toInt().coerceIn(225, 255),
+                (bgSum / brightCount).toInt().coerceIn(225, 255),
+                (bbSum / brightCount).toInt().coerceIn(225, 255),
+            )
+        }
+
+        val density = if (total > 0) darkSamples.size.toFloat() / total else 0f
+        val isBold = density > 0.34f || fontSizePt >= 16f
+        val colorArgb = if (darkSamples.isNotEmpty()) {
+            // アンチエイリアスの薄い縁を取り除くため、文字線芯となる最暗上位 38% の代表色を用いる。
+            darkSamples.sortBy { it.first }
+            val coreCount = max(1, (darkSamples.size * 0.38f).roundToInt())
+            var rSum = 0L
+            var gSum = 0L
+            var bSum = 0L
+            for (i in 0 until coreCount) {
+                val c = darkSamples[i].second
+                rSum += Color.red(c)
+                gSum += Color.green(c)
+                bSum += Color.blue(c)
+            }
+            val rr = (rSum / coreCount).toInt()
+            val gg = (gSum / coreCount).toInt()
+            val bb = (bSum / coreCount).toInt()
             val maxC = max(rr, max(gg, bb))
             val minC = min(rr, min(gg, bb))
-            if (maxC - minC < 26 && (rr + gg + bb) / 3 < 90) Color.rgb(24, 24, 26) else Color.rgb(rr, gg, bb)
+            if (maxC - minC < 30 && (rr + gg + bb) / 3 < 155) {
+                Color.rgb(20, 20, 24)
+            } else {
+                Color.rgb(rr, gg, bb)
+            }
         } else {
-            Color.rgb(24, 24, 26)
+            Color.rgb(20, 20, 24)
         }
         return isBold to colorArgb
     }

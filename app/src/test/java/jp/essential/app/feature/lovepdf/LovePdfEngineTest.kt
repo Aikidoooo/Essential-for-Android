@@ -177,6 +177,41 @@ class LovePdfEngineTest {
         val flatWall = FloatArray(w * h) { 180f }
         val flatResult = PdfScanProEngine.detectDocumentQuadFromLuma(flatWall, w, h, requireStrictDocument = true)
         assertEquals(null, flatResult)
+
+        // 上側・右上に明るい下敷きと小物の凹凸があり、紙との境界に影の段差がある悪条件シーンでも
+        // 偽の右上端 (0.99, 0.01) へ引っ張られず実際の書類 4 辺を捉える。
+        val rw = 180
+        val rh = 240
+        val clutteredScene = FloatArray(rw * rh) { idx ->
+            val x = idx % rw
+            val y = idx / rw
+            // 本物のプリント領域: x in 26..146 (傾き微あり), y in 52..192
+            val pLeft = 26f + (y - 52f) * 0.02f
+            val pRight = 148f - (y - 52f) * 0.03f
+            val pTop = 52f + (x - 26f) * 0.02f
+            val pBot = 192f - (x - 26f) * 0.015f
+            val inPaper = x >= pLeft && x <= pRight && y >= pTop && y <= pBot
+            when {
+                inPaper -> {
+                    // 境界から 2px 以内は紙厚の影線として少し暗くする
+                    val nearEdge = (x - pLeft < 2.2f) || (pRight - x < 2.2f) || (y - pTop < 2.2f) || (pBot - y < 2.2f)
+                    if (nearEdge) 142f else 222f
+                }
+                // 右上に白いクリアファイル（輝度 196）と上側の置物（暗め斑点）を配置
+                y < 52 && x in 95..178 -> 196f
+                y < 50 && x in 22..90 -> if (((x / 9 + y / 7) % 2) == 0) 95f else 155f
+                // 下側は暗いテーブル
+                y > 192 -> 28f
+                else -> 110f
+            }
+        }
+        val clutteredQuad = PdfScanProEngine.detectDocumentQuadFromLuma(clutteredScene, rw, rh, requireStrictDocument = true)
+        assertNotNull(clutteredQuad)
+        // 右上が偽の画面端 (0.99, 0.01) に飛び出さず、実紙の上辺 (~0.22) に収まる。
+        assertTrue("topLeftY=${clutteredQuad!!.topLeftY}", clutteredQuad.topLeftY in 0.16f..0.28f)
+        assertTrue("topRightY=${clutteredQuad.topRightY}", clutteredQuad.topRightY in 0.16f..0.29f)
+        assertTrue("topRightX=${clutteredQuad.topRightX}", clutteredQuad.topRightX in 0.76f..0.88f)
+        assertTrue("bottomLeftY=${clutteredQuad.bottomLeftY}", clutteredQuad.bottomLeftY in 0.74f..0.86f)
     }
 
     @Test
