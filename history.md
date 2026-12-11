@@ -11838,3 +11838,20 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - **残る制約・補足**:
   - 32bit ABI (`armeabi-v7a` / `x86`) の実機端末での `libx264` 変換はローカル未実行（コード・依存ライブラリ同梱は確認済み）。
   - 続いて、`v0.8.3` のコミット・タグ作成・GitHub へのプッシュおよび GitHub Actions リリース公開を実施する。
+
+## 2026-12-11 JST (追補) — GitHub Release v0.8.3 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `7841e1c` (`main`)
+  - タグ: `v0.8.3`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `48783714527`): **success**（`22m44s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース作成すべて完了）
+  - 公開 Release: `Essential v0.8.3`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.3`、`Latest`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-12-11T12:57:47Z`）
+  - 添付アセット（全 9 ファイル）:
+    - `Essential-0.8.3-FIRST-INSTALL-ANDROID.apk` (`87,119,424 bytes`)
+    - `Essential-0.8.3-FIRST-INSTALL-XIAOMI.apk` (`87,119,436 bytes`)
+    - `Essential-0.8.3-UPDATE-ANDROID-arm64-v8a.apk` (`87,119,424 bytes`)
+    - `Essential-0.8.3-UPDATE-ANDROID-armeabi-v7a.apk` (`98,420,260 bytes`)
+    - `Essential-0.8.3-UPDATE-ANDROID-x86.apk` (`109,902,328 bytes`)
+    - `Essential-0.8.3-UPDATE-ANDROID-x86_64.apk` (`90,958,180 bytes`)
+    - `Essential-0.8.3-UPDATE-XIAOMI-arm64-v8a.apk` (`87,119,436 bytes`)
+    - `SHA256SUMS.txt` (`762 bytes`)
+    - `SIZE_REPORT.json` (`1,918 bytes`)
