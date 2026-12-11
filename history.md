@@ -11790,3 +11790,51 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:compileDebugUnitTestKotlin :app:bundleDebugClassesToRuntimeJar :app:assembleRelease --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`3m 20s`、`98 actionable tasks`、Lint エラー 0 件、R8 縮小含む Release APK 生成成功）。
   - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (510 tests)**（`2.991s`）。
   - 続いて、`v0.8.2` のコミット・タグ作成・GitHub へのプッシュおよび GitHub Actions リリースビルドを実行する。
+
+
+## 2026-12-07 JST (追補) — GitHub Release v0.8.2 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `4fb2df7` (`main`)
+  - タグ: `v0.8.2`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `47667526660`): **success**（`22m17s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース作成すべて完了）
+  - 公開 Release: `Essential v0.8.2`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.2`、`Latest`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-12-06T15:54:35Z`）
+  - 添付アセット（全 9 ファイル）:
+    - `Essential-0.8.2-FIRST-INSTALL-ANDROID.apk` (`87,119,036 bytes`)
+    - `Essential-0.8.2-FIRST-INSTALL-XIAOMI.apk` (`87,119,160 bytes`)
+    - `Essential-0.8.2-UPDATE-ANDROID-arm64-v8a.apk` (`87,119,036 bytes`)
+    - `Essential-0.8.2-UPDATE-ANDROID-armeabi-v7a.apk` (`98,419,872 bytes`)
+    - `Essential-0.8.2-UPDATE-ANDROID-x86.apk` (`109,901,940 bytes`)
+    - `Essential-0.8.2-UPDATE-ANDROID-x86_64.apk` (`90,957,792 bytes`)
+    - `Essential-0.8.2-UPDATE-XIAOMI-arm64-v8a.apk` (`87,119,160 bytes`)
+    - `SHA256SUMS.txt` (`762 bytes`)
+    - `SIZE_REPORT.json` (`1,918 bytes`)
+
+## 2026-12-07 作業履歴の Markdown 移行 (Work history.txt → history.md)
+- 旧ファイル `Work history.txt` (11,810行 / 2,555,892 bytes) の全内容を文字欠損・文字化けゼロ（UTF-8 BOMなし）で `history.md` へ移行し、旧 `Work history.txt` を廃止・削除しました。
+- 今後の作業記録は `history.md` を参照・追記します。
+
+## 2026-12-11 JST — ダウンローダー動画出力の H.264 統一＆Essential v0.8.3 リリース公開準備
+- **変更内容**:
+  - [VideoDownloadPolicy.kt](app/src/main/java/jp/essential/app/feature/downloader/VideoDownloadPolicy.kt): `formatSort()` (`"vcodec:h264"`) を追加し、解像度 (`res`) とフレームレート (`fps`) の優先順を保ったまま、yt-dlp が同一帯域で H.264 (`[hx]264|avc`) ストリームを最優先選択するよう定義（`av01` / `vp09` / `hevc` より先行取得）。
+  - [YtDlpDownloadEngine.kt](app/src/main/java/jp/essential/app/feature/downloader/YtDlpDownloadEngine.kt):
+    - `addVideoOptions()` で `-S vcodec:h264` を常に付与し、32bit ABI (`!usesMaintainedFfmpegKit()`) では中間結合に `mkv`（MOV 選択時）を用いて yt-dlp の `--recode-video mov` による二重エンコードや失敗を回避したうえで、全 ABI 共通で `downloadWithYtDlp()` および `tryDownloadCleanTikTok()` の後段 `mergeDownloadedStreams()` へ通す設計へ統一。
+    - `videoCodecMime()` / `isH264Video()` を追加し、`MediaExtractor` により最初の映像トラックが `MediaFormat.MIMETYPE_VIDEO_AVC` (`video/avc`) かを厳密に判定。すでに H.264 かつ音声同梱（または無音）かつ目標拡張子一致の場合のみ無変換高速パスでそのまま返却し、コンテナ変換や別音声結合のみ必要な場合は `-c copy` → `-c:v copy -c:a aac -b:a 192k` を試行、非 H.264 映像（VP9 / AV1 / HEVC / MPEG-4 等）または映像コピー不可時は `transcodeToH264()` へ分岐。
+    - `transcodeToH264()` / `estimateH264Bitrate()` を新設し、元動画の幅・高さ・フレームレート・ビットレートから目標映像ビットレートを算出（解像度帯に応じ `800kbps`〜`25Mbps` で制御）、`-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" -pix_fmt yuv420p` および `-c:a aac -b:a 192k` で偶数解像度・8bit YUV420p の H.264 へ変換（64bit は `h264_mediacodec` → `libopenh264`、32bit は `libx264` を使用し、旧来の `mpeg4` フォールバックを廃止）。保存前の最終検証として `check(isH264Video(output))` を必須化。
+  - テスト追加・更新:
+    - [VideoDownloadPolicyTest.kt](app/src/test/java/jp/essential/app/feature/downloader/VideoDownloadPolicyTest.kt): `formatSortPrioritizesH264Codec` 単体テストを追加。
+    - [YtDlpMergeInstrumentedTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/YtDlpMergeInstrumentedTest.kt): H.264 無変換パス（音声あり・なし）、`mpeg4` からの MKV 変換＋`DownloadTimestamp.stamp` 後の `video/avc` 維持、6 秒動画＋1 秒音声結合、単一 `mpeg4` MP4 からの MP4/MOV H.264 変換、および VP9 WebM + Opus WebM 分離ストリームからの H.264 + AAC MP4 結合変換テストを追加・更新。
+    - [YouTubeDownloadDiagnosticTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/YouTubeDownloadDiagnosticTest.kt) / [TikTokDownloadDiagnosticTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/TikTokDownloadDiagnosticTest.kt): MediaStore へ保存された動画ファイルを `MediaExtractor` で検証し、`video/avc` (H.264) であることを必須確認するチェックを追加。
+  - リリース準備:
+    - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `37` → `38`、`versionName` を `"0.8.2"` → `"0.8.3"` へ更新。
+    - [.github/release-notes/v0.8.3.md](.github/release-notes/v0.8.3.md)（新規）: ダウンローダー動画出力の H.264 統一に関するリリースノートを作成。
+- **検証結果 (`0.8.3`)**:
+  - **ビルド & Lint (`.\gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileDebugUnitTestKotlin :app:bundleDebugClassesToRuntimeJar :app:assembleRelease -PUPDATE_REPOSITORY=Aikidoooo/Essential-for-Android --offline --no-daemon`)**: **BUILD SUCCESSFUL**（`2m 50s`・125 tasks、`lintDebug`・`lintVitalRelease` エラー 0 件）。
+  - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（`arm64-v8a`: `87,098,268` bytes / 概算 `255,857,420` bytes、`armeabi-v7a`: `98,401,244` bytes / 概算 `246,728,087` bytes、`x86`: `109,888,004` bytes / 概算 `292,334,124` bytes、`x86_64`: `90,939,528` bytes / 概算 `275,695,790` bytes、上限 `400,000,000` bytes）。
+  - **全 JVM 単体テスト (`JUnitCore` / 131 クラス)**: **OK (511 tests)**（`2.203s`）。
+  - **端末 (`emulator-5554` / `Pixel_10a` / `jp.essential.app.debug` / `0.8.3-debug`)**:
+    - SHA-256 一致: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末 `base.apk` が `6D3A41D7B1BA1EE53E2ACEEEC057B7D265E9B9ED97967446B9A1BFE1EF8F162F` で一致（`MATCH=True`）。
+    - `YtDlpMergeInstrumentedTest`（6件）・`TikTokDirectVideoExtractorTest`（3件）・`DownloaderLayoutTest`（2件）: **OK (11 tests)**（`12.95s`）。
+    - `YouTubeDownloadDiagnosticTest`（`https://youtu.be/dJIYm9ad49Q?si=vo9MGHrSIfyBTc5q` 実ダウンロード → MediaStore 保存 → `MediaExtractor` `video/avc` 検証、保存テストファイル自動削除）: **OK (1 test)**（`91.398s`、実装コード同一の `0.8.2-debug` ビルドで検証済み）。
+- **残る制約・補足**:
+  - 32bit ABI (`armeabi-v7a` / `x86`) の実機端末での `libx264` 変換はローカル未実行（コード・依存ライブラリ同梱は確認済み）。
+  - 続いて、`v0.8.3` のコミット・タグ作成・GitHub へのプッシュおよび GitHub Actions リリース公開を実施する。

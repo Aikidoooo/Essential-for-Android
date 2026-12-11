@@ -44,6 +44,9 @@ internal object VideoDownloadPolicy {
         }
     }
 
+    /** 解像度とフレームレートの優先順位を保ったまま、同一帯域でH.264 (AVC) を最優先に選択するソート指定を返す。 */
+    fun formatSort(): String = "vcodec:h264"
+
     fun audioFormat(url: String): String =
         if (isTikTok(url)) {
             "bestaudio[format_id!*=download][format_note!*=?watermark]/best[format_id!*=download][format_note!*=?watermark]/bestaudio/best"

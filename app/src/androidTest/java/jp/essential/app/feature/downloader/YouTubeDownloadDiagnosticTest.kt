@@ -2,11 +2,14 @@ package jp.essential.app.feature.downloader
 
 import android.content.ContentUris
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -54,10 +57,22 @@ class YouTubeDownloadDiagnosticTest {
         )!!.use { cursor ->
             assertTrue("MediaStore に保存された動画が見つかるべき", cursor.moveToFirst())
             assertTrue("ファイルサイズは 0 より大きいはず", cursor.getLong(1) > 0)
+            val id = cursor.getLong(0)
+            val savedUri = ContentUris.withAppendedId(collection, id)
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(context, savedUri, null)
+                val videoMimes = (0 until extractor.trackCount)
+                    .mapNotNull { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.lowercase() }
+                    .filter { it.startsWith("video/") }
+                assertTrue("映像トラックが存在するはず: $videoMimes", videoMimes.isNotEmpty())
+                assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC, videoMimes.first())
+            } finally {
+                extractor.release()
+            }
             // テスト用に作成した動画が端末ライブラリに残らないよう後始末する（keep_file=1 の場合は残す）。
             if (InstrumentationRegistry.getArguments().getString("keep_file") != "1") {
-                val id = cursor.getLong(0)
-                runCatching { context.contentResolver.delete(ContentUris.withAppendedId(collection, id), null, null) }
+                runCatching { context.contentResolver.delete(savedUri, null, null) }
             }
         }
         Unit

@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -201,12 +203,20 @@ class YtDlpDownloadEngine(private val context: Context) {
                     }
                 executeWithExtractorRecovery(stagingDirectory, ::buildRequest, processId, selection, onState)
 
-                val stagedFiles = when {
-                    selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit() ->
-                        listOf(mergeDownloadedStreams(stagingDirectory, selection))
-                    selection.mediaType == DownloadMediaType.Audio && usesMaintainedFfmpegKit() ->
-                        listOf(transcodeDownloadedAudio(stagingDirectory, selection))
-                    else -> stagingDirectory.listFiles().orEmpty().toList()
+                val stagedFiles = when (selection.mediaType) {
+                    DownloadMediaType.Video ->
+                        listOf(
+                            mergeDownloadedStreams(stagingDirectory, selection) { status ->
+                                onState(DownloadState.Running(null, status))
+                            },
+                        )
+                    DownloadMediaType.Audio ->
+                        if (usesMaintainedFfmpegKit()) {
+                            listOf(transcodeDownloadedAudio(stagingDirectory, selection))
+                        } else {
+                            stagingDirectory.listFiles().orEmpty().toList()
+                        }
+                    DownloadMediaType.Image -> stagingDirectory.listFiles().orEmpty().toList()
                 }
                 completedFiles = filterCompletedOutputFiles(stagedFiles, selection)
                 resolvedTitle = stagingDirectory.listFiles().orEmpty().firstOrNull { it.name.endsWith(".info.json") }
@@ -243,7 +253,11 @@ class YtDlpDownloadEngine(private val context: Context) {
             onState(DownloadState.Running(pct, "取得・変換中"))
         }
         val processed = when (selection.mediaType) {
-            DownloadMediaType.Video -> listOf(mergeDownloadedStreams(stagingDirectory, selection))
+            DownloadMediaType.Video -> listOf(
+                mergeDownloadedStreams(stagingDirectory, selection) { status ->
+                    onState(DownloadState.Running(null, status))
+                },
+            )
             DownloadMediaType.Audio -> listOf(transcodeDownloadedAudio(stagingDirectory, selection))
             DownloadMediaType.Image -> emptyList()
         }
@@ -374,6 +388,7 @@ class YtDlpDownloadEngine(private val context: Context) {
 
     private fun YoutubeDLRequest.addVideoOptions(selection: DownloaderSelection) {
         addOption("-f", VideoDownloadPolicy.format(selection, usesMaintainedFfmpegKit()))
+        addOption("-S", VideoDownloadPolicy.formatSort())
         // 欠落した断片を飛ばして成功扱いにしない。
         addOption("--abort-on-unavailable-fragments")
         addOption("--fragment-retries", "10")
@@ -381,27 +396,34 @@ class YtDlpDownloadEngine(private val context: Context) {
             addOption("--abort-on-error")
             return
         }
-        addOption("--merge-output-format", selection.videoFormat.extension)
-        if (selection.videoFormat == VideoFormat.Mov) {
-            addOption("--recode-video", "mov")
-        } else {
-            addOption("--remux-video", selection.videoFormat.extension)
-        }
+        // 32bit環境でも最終的なコンテナ変換とH.264化は後段のmergeDownloadedStreamsで統一実行する。
+        val intermediateFormat = if (selection.videoFormat == VideoFormat.Mov) "mkv" else selection.videoFormat.extension
+        addOption("--merge-output-format", intermediateFormat)
         addOption("--no-keep-video")
         addOption("--no-keep-fragments")
         addOption("--abort-on-error")
     }
 
-    internal fun mergeDownloadedStreams(stagingDirectory: File, selection: DownloaderSelection): File {
-        val inputs = stagingDirectory.listFiles().orEmpty().filter { it.isFile && it.length() > 0L && it.extension !in setOf("part", "ytdl", "json") }
-        val video = inputs.filter { hasTrack(it, MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) }.maxByOrNull(::durationMillis)
+    internal fun mergeDownloadedStreams(
+        stagingDirectory: File,
+        selection: DownloaderSelection,
+        onStatus: ((String) -> Unit)? = null,
+    ): File {
+        val inputs = stagingDirectory.listFiles().orEmpty()
+            .filter { it.isFile && it.length() > 0L && it.extension !in setOf("part", "ytdl", "json") }
+        val video = inputs.filter { hasTrack(it, MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) }
+            .maxByOrNull(::durationMillis)
             ?: error("映像ストリームを取得できませんでした")
         val embeddedAudio = hasTrack(video, MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
         val audio = if (embeddedAudio) null else inputs.firstOrNull {
             it != video && hasTrack(it, MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) &&
                 !hasTrack(it, MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
         }
-        if (embeddedAudio && video.extension.equals(selection.videoFormat.extension, ignoreCase = true)) return video
+        val alreadyH264 = isH264Video(video)
+        val sameExtension = video.extension.equals(selection.videoFormat.extension, ignoreCase = true)
+        if (alreadyH264 && (embeddedAudio || audio == null) && sameExtension) {
+            return video
+        }
         val output = File(stagingDirectory, "Essential-video-${System.currentTimeMillis()}.${selection.videoFormat.extension}")
         val inputArguments = buildList {
             addAll(listOf("-fflags", "+genpts", "-i", video.absolutePath))
@@ -410,37 +432,148 @@ class YtDlpDownloadEngine(private val context: Context) {
             addAll(listOf("-map", if (audio != null) "1:a:0" else "0:a:0?"))
         }
         val containerArguments = if (selection.videoFormat == VideoFormat.Mkv) emptyList() else listOf("-movflags", "+faststart")
-        val copyArguments = inputArguments + listOf("-c", "copy") + containerArguments + listOf("-y", output.absolutePath)
-        runCatching { FfmpegRunner.execute(context, copyArguments) }
-            .recoverCatching {
+        if (alreadyH264) {
+            val copyArguments = inputArguments + listOf("-c", "copy") + containerArguments + listOf("-y", output.absolutePath)
+            val copied = runCatching { FfmpegRunner.execute(context, copyArguments) }
+                .recoverCatching {
+                    output.delete()
+                    // 映像は無劣化のままコピーし、Opus 等の音声だけを AAC へ変換して結合する。
+                    FfmpegRunner.execute(
+                        context,
+                        inputArguments + listOf(
+                            "-c:v", "copy",
+                            "-c:a", "aac",
+                            "-b:a", "192k",
+                        ) + containerArguments + listOf("-y", output.absolutePath),
+                    )
+                }
+            if (copied.isFailure || !output.exists() || output.length() <= 0L || !isH264Video(output)) {
                 output.delete()
-                // 映像は無劣化のままコピーし、Opus 等の音声だけを AAC へ変換して結合する。
-                FfmpegRunner.execute(
-                    context,
-                    inputArguments + listOf(
-                        "-c:v", "copy",
-                        "-c:a", "aac",
-                        "-b:a", "192k",
-                    ) + containerArguments + listOf("-y", output.absolutePath),
-                )
+                onStatus?.invoke("H.264へ変換しています")
+                transcodeToH264(video, inputArguments, containerArguments, output)
             }
-            .getOrElse {
-                output.delete()
-                FfmpegRunner.execute(
-                    context,
-                    inputArguments + listOf(
-                        "-c:v", "mpeg4",
-                        "-c:a", "aac",
-                    ) + containerArguments + listOf("-y", output.absolutePath),
-                )
-            }
+        } else {
+            onStatus?.invoke("H.264へ変換しています")
+            transcodeToH264(video, inputArguments, containerArguments, output)
+        }
         check(output.exists() && output.length() > 0L) { "動画と音声を結合できませんでした" }
         check(hasTrack(output, MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)) { "出力に映像がありません" }
+        check(isH264Video(output)) { "出力動画をH.264形式で生成できませんでした" }
         check(durationMillis(output) + 500 >= durationMillis(video)) { "映像が途中で切れたため保存を中止しました" }
         if (embeddedAudio || audio != null) check(hasTrack(output, MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)) { "出力に音声がありません" }
         inputs.filter { it != output }.forEach(File::delete)
         return output
     }
+
+    /** 映像ストリームを H.264 (AVC / YUV420p) + AAC へ変換する。非H.264コーデック時は必ずこの経路を使用する。 */
+    private fun transcodeToH264(
+        sourceVideo: File,
+        inputArguments: List<String>,
+        containerArguments: List<String>,
+        output: File,
+    ) {
+        val targetBitrate = estimateH264Bitrate(sourceVideo)
+        val filterArguments = listOf(
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+            "-pix_fmt", "yuv420p",
+        )
+        val audioArguments = listOf("-c:a", "aac", "-b:a", "192k")
+        val encoderAttempts: List<List<String>> = if (usesMaintainedFfmpegKit()) {
+            listOf(
+                listOf("-c:v", "h264_mediacodec", "-b:v", targetBitrate.toString()) + filterArguments + audioArguments,
+                listOf("-c:v", "libopenh264", "-b:v", targetBitrate.toString()) + filterArguments + audioArguments,
+            )
+        } else {
+            listOf(
+                listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "20") + filterArguments + audioArguments,
+            )
+        }
+        var primaryError: Throwable? = null
+        for (encoderArguments in encoderAttempts) {
+            output.delete()
+            val attempt = runCatching {
+                FfmpegRunner.execute(
+                    context,
+                    inputArguments + encoderArguments + containerArguments + listOf("-y", output.absolutePath),
+                )
+            }
+            if (attempt.isSuccess && output.exists() && output.length() > 0L && isH264Video(output)) {
+                return
+            }
+            val attemptError = attempt.exceptionOrNull()
+                ?: IllegalStateException("H.264出力の検証に失敗しました (mime=${videoCodecMime(output)}, size=${output.length()})")
+            if (primaryError == null) {
+                primaryError = attemptError
+            } else {
+                primaryError.addSuppressed(attemptError)
+            }
+        }
+        output.delete()
+        throw IllegalStateException("動画をH.264形式へ変換できませんでした: ${primaryError?.message.orEmpty()}", primaryError)
+    }
+
+    /** 入力動画の解像度と元ビットレートから、H.264変換時の目標映像ビットレートを算出する。 */
+    private fun estimateH264Bitrate(file: File): Long {
+        var width = 0L
+        var height = 0L
+        var sourceBitrate = 0L
+        var captureFps = 0f
+        runCatching {
+            jp.essential.app.core.withMetadataRetriever { retriever ->
+                retriever.setDataSource(file.absolutePath)
+                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toLongOrNull() ?: 0L
+                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toLongOrNull() ?: 0L
+                sourceBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
+                captureFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull() ?: 0f
+            }
+        }
+        val pixels = (width * height).coerceAtLeast(1L)
+        val fpsFactor = ((captureFps.takeIf { it > 0f } ?: 30f) / 30f).coerceIn(1f, 2f)
+        val pixelBased = if (width > 0L && height > 0L) {
+            (pixels.toDouble() * 3.5 * fpsFactor).toLong()
+        } else {
+            6_000_000L
+        }
+        val minBitrate = when {
+            width <= 0L || height <= 0L -> 3_000_000L
+            pixels <= 320L * 240L -> 800_000L
+            pixels <= 640L * 480L -> 1_500_000L
+            pixels <= 1280L * 720L -> 3_000_000L
+            pixels <= 1920L * 1080L -> 5_000_000L
+            else -> 12_000_000L
+        }
+        val maxBitrate = when {
+            width <= 0L || height <= 0L -> 12_000_000L
+            pixels <= 640L * 480L -> 3_000_000L
+            pixels <= 1280L * 720L -> 6_000_000L
+            pixels <= 1920L * 1080L -> 12_000_000L
+            else -> 25_000_000L
+        }
+        val sourceSuggested = if (sourceBitrate > 0L) (sourceBitrate * 1.35).toLong() else pixelBased
+        return maxOf(pixelBased, sourceSuggested).coerceIn(minBitrate, maxBitrate)
+    }
+
+    /** 動画の最初の映像トラックが H.264 (video/avc) であるかを判定する。 */
+    internal fun isH264Video(file: File): Boolean =
+        videoCodecMime(file) == MediaFormat.MIMETYPE_VIDEO_AVC
+
+    /** コンテナ内の最初の映像トラックの MIME タイプを返す。取得できない場合は null。 */
+    internal fun videoCodecMime(file: File): String? = runCatching {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME)?.lowercase() ?: continue
+                if (mime.startsWith("video/")) {
+                    return@runCatching mime
+                }
+            }
+            null
+        } finally {
+            extractor.release()
+        }
+    }.getOrNull()
 
     private fun hasTrack(file: File, metadataKey: Int): Boolean = runCatching {
         jp.essential.app.core.withMetadataRetriever { retriever ->

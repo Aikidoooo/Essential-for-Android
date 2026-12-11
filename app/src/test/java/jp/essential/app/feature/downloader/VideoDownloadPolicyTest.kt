@@ -35,4 +35,8 @@ class VideoDownloadPolicyTest {
         assertTrue(value.contains("bv[height<=?1080][fps<=?60][ext=mp4],ba"))
         assertFalse(value.startsWith("(bv"))
     }
+
+    @Test fun formatSortPrioritizesH264Codec() {
+        assertEquals("vcodec:h264", VideoDownloadPolicy.formatSort())
+    }
 }
