@@ -11982,3 +11982,20 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - **変更内容**:
   - タグ書き換え（force-push）を避けて安全に公開するため、`versionCode` を `39` → `40`、`versionName` を `"0.8.4"` → `"0.8.5"` へ更新（[app/build.gradle.kts](app/build.gradle.kts)）。
   - [.github/release-notes/v0.8.5.md](.github/release-notes/v0.8.5.md)（新規）を作成し、`v0.8.4` からの全変更点および CI メモリ修正を記載。
+
+## 2026-12-19 JST (追補2) — GitHub Release v0.8.5 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `86cf5a4` (`main`)
+  - タグ: `v0.8.5`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `50465076266`): **success**（`15m44s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース公開すべて完了）
+  - 公開 Release: `Essential v0.8.5`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.5`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-12-19T08:40:59Z`）
+  - 添付アセット（全 9 ファイル、`uploaded` 確認済み）:
+    - `Essential-0.8.5-FIRST-INSTALL-ANDROID.apk` (`87,436,715 bytes`)
+    - `Essential-0.8.5-FIRST-INSTALL-XIAOMI.apk` (`87,436,539 bytes`)
+    - `Essential-0.8.5-UPDATE-ANDROID-arm64-v8a.apk` (`87,436,715 bytes`)
+    - `Essential-0.8.5-UPDATE-ANDROID-armeabi-v7a.apk` (`98,737,551 bytes`)
+    - `Essential-0.8.5-UPDATE-ANDROID-x86.apk` (`110,219,615 bytes`)
+    - `Essential-0.8.5-UPDATE-ANDROID-x86_64.apk` (`91,275,471 bytes`)
+    - `Essential-0.8.5-UPDATE-XIAOMI-arm64-v8a.apk` (`87,436,539 bytes`)
+    - `SHA256SUMS.txt` (`762 bytes`)
+    - `SIZE_REPORT.json` (`1,918 bytes`)
