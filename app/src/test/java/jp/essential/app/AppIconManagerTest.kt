@@ -7,12 +7,12 @@ import org.junit.Test
 
 class AppIconManagerTest {
     @Test
-    fun legacyDefaultsResolveToOneSolidWhiteLightBackground() {
+    fun legacyDefaultsResolveToCoolMistLightBackground() {
         val default = AppIconManager.defaultBackground
         assertEquals(listOf(default), AppIconManager.options.filter { it.unlockLevel == 0 })
         assertEquals(default, AppIconManager.optionForId("default_light"))
         assertEquals(default, AppIconManager.optionForId("default_dark"))
-        assertArrayEquals(intArrayOf(-1, -1), default.backgroundColors(dark = false))
+        assertArrayEquals(intArrayOf(0xFFF5F7FC.toInt(), 0xFFE8EEF7.toInt()), default.backgroundColors(dark = false))
     }
 
     @Test

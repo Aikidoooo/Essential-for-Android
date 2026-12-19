@@ -52,9 +52,9 @@ internal fun GlassModeSelector(labels: List<String>, tags: List<String>, selecte
             }
             drawRoundRect(pillBrush, Offset(left, inset), Size(width, height), radius)
             drawRoundRect(
-                if (useLightText) Color.White.copy(alpha = .34f) else Color.Black.copy(alpha = .14f),
+                if (useLightText) Color.White.copy(alpha = .34f) else Color(0xFF0F172A).copy(alpha = .12f),
                 Offset(left, inset), Size(width, height),
-                radius, style = Stroke(1.1.dp.toPx()))
+                radius, style = Stroke(1.0.dp.toPx()))
         }
         Row(Modifier.fillMaxSize().padding(3.dp)) {
             labels.forEachIndexed { index, label ->

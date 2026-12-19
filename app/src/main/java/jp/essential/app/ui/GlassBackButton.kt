@@ -49,7 +49,7 @@ fun GlassBackButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(19.dp, 24.dp)) {
-            val color = if (dark) Color.White.copy(alpha = 0.96f) else Color(0xFF20242B)
+            val color = if (dark) Color.White.copy(alpha = 0.96f) else Color(0xFF0F141C)
             val centerX = this.size.width * 0.57f
             val centerY = this.size.height * 0.5f
             val leftX = this.size.width * 0.19f

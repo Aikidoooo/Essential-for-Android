@@ -6,13 +6,22 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 
 internal object InstagramImageParser {
+    private val srcsetPattern = Regex("([^,\\s]+)\\s+(\\d+)w")
+    private val cropParamPattern = Regex("[?&]stp=[^&]*c\\d+(?:\\.\\d+)+a_")
+    private val sidecarFlagPattern = Regex("\"isSidecar\"\\s*:\\s*true")
+
     fun parse(html: String, code: String): List<ImageCandidate> {
         var result = emptyList<ImageCandidate>()
+        var isSidecarDeclared = false
+        val document = Jsoup.parse(html)
         // 埋め込みJSONのラッパーだけを探索し、対象投稿と一致したデータを採用する。
         fun visit(value: Any?, depth: Int) {
             if (depth > 48) return
             when (value) {
                 is JSONObject -> {
+                    if (value.optBoolean("isSidecar")) {
+                        isSidecarDeclared = true
+                    }
                     if (value.optString("shortcode") == code &&
                         (value.has("display_url") || value.has("edge_sidecar_to_children"))) {
                         val photos = photos(value)
@@ -28,10 +37,13 @@ internal object InstagramImageParser {
                 is JSONArray -> for (index in 0 until value.length()) visit(value.opt(index), depth + 1)
             }
         }
-        for (script in Jsoup.parse(html).select("script")) {
+        for (script in document.select("script")) {
             val data = script.data()
             if (script.attr("type") == "application/json") {
                 visit(runCatching { JSONObject(data) }.getOrNull(), 0)
+            }
+            if (sidecarFlagPattern.containsMatchIn(data)) {
+                isSidecarDeclared = true
             }
             // JavaScriptは実行せず、ServerJS内のJSON文字列だけを安全に復号する。
             for (match in Regex("\"contextJSON\"\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\")").findAll(data)) {
@@ -41,8 +53,69 @@ internal object InstagramImageParser {
                 visit(context, 0)
             }
         }
-        return result
+        if (result.isNotEmpty()) return result
+        // 単一写真投稿で contextJSON が null になった場合のみ、埋め込み本体の高解像度画像を採用する。
+        // カルーセル（isSidecar=true / GraphSidecar）欠落時は表紙だけを全件として返さない。
+        if (isSidecarDeclared) return emptyList()
+        return parseEmbeddedSingleMedia(document, code)
     }
+
+    /** embed/captioned の DOM 本体から、対象投稿に一致する単一メディアの高解像度URLを抽出する。 */
+    private fun parseEmbeddedSingleMedia(document: org.jsoup.nodes.Document, code: String): List<ImageCandidate> {
+        val embedRoot = document.selectFirst("div.Embed") ?: return emptyList()
+        val mediaType = embedRoot.attr("data-media-type")
+        if (mediaType == "GraphSidecar") return emptyList()
+        val permalink = embedRoot.attr("data-permalink")
+        val mediaLink = embedRoot.selectFirst("a.EmbeddedMedia")?.attr("href").orEmpty()
+        val targetPathMatch = listOf(permalink, mediaLink)
+            .filter { it.isNotBlank() }
+            .any { raw -> raw.contains("/$code/") || raw.endsWith("/$code") }
+        if (!targetPathMatch) return emptyList()
+
+        val imageElement = embedRoot.selectFirst("img.EmbeddedMediaImage") ?: return emptyList()
+        val srcsetEntries = srcsetPattern.findAll(imageElement.attr("srcset"))
+            .map { match -> match.groupValues[1] to (match.groupValues[2].toIntOrNull() ?: 0) }
+            .filter { (raw, _) -> isSafeHttpsUrl(raw) }
+            .toList()
+        val srcUrl = imageElement.attr("src").takeIf(::isSafeHttpsUrl)
+
+        // クロップ指定（stp=c...a_）を含まない原本・最大幅を優先する。
+        val rankedUrls = buildList {
+            srcsetEntries
+                .filter { (url, _) -> !cropParamPattern.containsMatchIn(url) }
+                .sortedByDescending { it.second }
+                .forEach { add(it.first) }
+            srcUrl?.let { add(it) }
+            srcsetEntries
+                .filter { (url, _) -> cropParamPattern.containsMatchIn(url) }
+                .sortedByDescending { it.second }
+                .forEach { add(it.first) }
+        }.distinct()
+        if (rankedUrls.isEmpty()) return emptyList()
+
+        val width = srcsetEntries
+            .filter { (url, _) -> !cropParamPattern.containsMatchIn(url) }
+            .maxByOrNull { it.second }
+            ?.second
+            ?.takeIf { it > 0 }
+        val isVideo = mediaType == "GraphVideo"
+        val mediaId = embedRoot.attr("data-media-id").ifBlank { code }
+        return listOf(
+            ImageCandidate(
+                id = "instagram-$mediaId",
+                url = rankedUrls.first(),
+                width = width,
+                height = null,
+                label = if (isVideo) "動画のサムネイル 1" else "画像 1",
+                alternateUrls = rankedUrls.drop(1),
+            ),
+        )
+    }
+
+    private fun isSafeHttpsUrl(raw: String): Boolean = runCatching {
+        val uri = URI(raw)
+        uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null
+    }.getOrDefault(false)
 
     private fun photos(post: JSONObject): List<ImageCandidate> {
         val edges = post.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
@@ -59,10 +132,8 @@ internal object InstagramImageParser {
             val variants = (0 until resources.length()).mapNotNull { resources.optJSONObject(it) }
                 .sortedByDescending { it.optLong("config_width") * it.optLong("config_height") }
             val urls = (variants.map { it.optString("src") } + node.optString("display_url"))
-                .filter { raw -> runCatching {
-                    val uri = URI(raw)
-                    uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null
-                }.getOrDefault(false) }.distinct()
+                .filter(::isSafeHttpsUrl)
+                .distinct()
             if (urls.isEmpty()) error("Instagramの写真情報が不足しています。画像一覧を再読み込みしてください")
             val dimensions = node.optJSONObject("dimensions")
             ImageCandidate(

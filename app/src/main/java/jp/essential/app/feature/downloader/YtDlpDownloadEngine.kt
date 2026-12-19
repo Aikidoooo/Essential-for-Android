@@ -156,6 +156,14 @@ class YtDlpDownloadEngine(private val context: Context) {
                     if (error is CancellationException) throw error
                     stagingDirectory.listFiles()?.forEach { it.deleteRecursively() }
                 }.getOrNull()
+            } else if (InstagramRequestPolicy.isInstagramUrl(selection.url)) {
+                onState(DownloadState.Preparing("Instagramの動画情報を取得しています"))
+                directResult = runCatching {
+                    tryDownloadDirectInstagram(stagingDirectory, selection, onState)
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    stagingDirectory.listFiles()?.forEach { it.deleteRecursively() }
+                }.getOrNull()
             }
 
             val completedFiles: List<File>
@@ -235,6 +243,30 @@ class YtDlpDownloadEngine(private val context: Context) {
         } finally {
             stagingDirectory.deleteRecursively()
         }
+    }
+
+    /** Instagramの公開埋め込みページから動画直リンクを取得し、選択形式へ変換して返す。 */
+    private fun tryDownloadDirectInstagram(
+        stagingDirectory: File,
+        selection: DownloaderSelection,
+        onState: (DownloadState) -> Unit,
+    ): Pair<String, List<File>>? {
+        val directVideo = InstagramDirectVideoExtractor.resolveVideo(selection.url) ?: return null
+        val source = File(stagingDirectory, "${directVideo.id}.mp4")
+        onState(DownloadState.Running(0f, "取得・変換中"))
+        InstagramDirectVideoExtractor.downloadVideoToFile(directVideo, source) { pct ->
+            onState(DownloadState.Running(pct, "取得・変換中"))
+        }
+        val processed = when (selection.mediaType) {
+            DownloadMediaType.Video -> listOf(
+                mergeDownloadedStreams(stagingDirectory, selection) { status ->
+                    onState(DownloadState.Running(null, status))
+                },
+            )
+            DownloadMediaType.Audio -> listOf(transcodeDownloadedAudio(stagingDirectory, selection))
+            DownloadMediaType.Image -> emptyList()
+        }
+        return directVideo.title to filterCompletedOutputFiles(processed, selection)
     }
 
     /** TikTok公式WebリフローJSONからウォーターマークなしの動画を直接取得し、形式変換して返す。 */

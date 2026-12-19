@@ -2,7 +2,6 @@ package jp.essential.app.feature.downloader
 
 import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import org.json.JSONObject
 import org.jsoup.Jsoup
 
@@ -10,7 +9,7 @@ internal class ImageDiscovery {
     fun discover(url: String): List<ImageCandidate> {
         val host = URI(url).host.orEmpty().lowercase()
         if (host == "instagram.com" || host.endsWith(".instagram.com")) {
-            val code = Regex("^/(?:p|reel|tv)/([A-Za-z0-9_-]+)(?:/|$)")
+            val code = Regex("^/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)(?:/|$)")
                 .find(URI(url).path)?.groupValues?.get(1)
                 ?: error("Instagramの投稿URLを入力してください")
             // 公開埋め込みページだけを読み、ログイン情報は使用しない。
@@ -50,12 +49,16 @@ internal class ImageDiscovery {
         } finally { connection.disconnect() }
     }
 
-    private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15_000
-        readTimeout = 20_000
-        instanceFollowRedirects = true
+    private fun open(url: String) = PublicUrlPolicy.openVerifiedConnection(
+        initialUrl = url,
+        connectTimeoutMs = 15_000,
+        readTimeoutMs = 20_000,
+    ) { currentUrl ->
         setRequestProperty("User-Agent", "Mozilla/5.0 (Android) Essential/1.0")
-        if (isTikTok(url)) setRequestProperty("Referer", "https://www.tiktok.com/")
+        setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+        setRequestProperty("Accept-Language", "ja,en-US;q=0.8,en;q=0.6")
+        if (isTikTok(currentUrl)) setRequestProperty("Referer", "https://www.tiktok.com/")
+        if (InstagramRequestPolicy.isInstagramUrl(currentUrl)) setRequestProperty("Referer", "https://www.instagram.com/")
     }
 
     private fun readText(connection: HttpURLConnection): String = connection.inputStream.use { input ->

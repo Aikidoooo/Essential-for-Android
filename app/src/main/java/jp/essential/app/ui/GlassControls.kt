@@ -66,11 +66,16 @@ internal fun GlassButton(
     val dark = LocalEssentialDark.current
     val filledColors = if (enabled && tint == ButtonDefaults.buttonColors().containerColor) {
         colors.copy(
-            containerColor = if (dark) LiquidGlassStyle.activeCeramicContainer else tint.copy(alpha = tint.alpha * .90f),
-            contentColor = if (dark) LiquidGlassStyle.activeCeramicContent else colors.contentColor,
+            containerColor = if (dark) LiquidGlassStyle.activeCeramicContainer else tint.copy(alpha = 0.96f),
+            contentColor = if (dark) LiquidGlassStyle.activeCeramicContent else Color.White,
+        )
+    } else if (!enabled && !dark) {
+        colors.copy(
+            disabledContainerColor = Color(0xFF0F172A).copy(alpha = 0.08f),
+            disabledContentColor = Color(0xFF0F141C).copy(alpha = 0.44f),
         )
     } else {
-        colors.copy(containerColor = tint.copy(alpha = tint.alpha * .88f))
+        colors.copy(containerColor = tint.copy(alpha = tint.alpha * .92f))
     }
     androidx.compose.material3.Button(
         onClick = onClick,

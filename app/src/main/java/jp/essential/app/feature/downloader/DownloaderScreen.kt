@@ -29,26 +29,16 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.items
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.CancellationException
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -56,14 +46,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.TextFieldDefaults
@@ -81,14 +68,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
@@ -117,7 +101,8 @@ fun DownloaderScreen(
     var imageQuality by rememberSaveable { mutableStateOf(ImageQuality.P4K) }
     var imageFormat by rememberSaveable { mutableStateOf(ImageFormat.Png) }
     var candidates by remember { mutableStateOf<List<ImageCandidate>>(emptyList()) }
-    var selectedCandidateIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedCandidateIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var galleryPreviewIndex by remember { mutableStateOf<Int?>(null) }
     var state by remember { mutableStateOf<DownloadState>(DownloadState.Idle) }
     var pendingDownload by remember { mutableStateOf<DownloaderSelection?>(null) }
     val downloadTasks = remember { mutableStateListOf<DownloadTask>() }
@@ -156,7 +141,8 @@ fun DownloaderScreen(
 
     LaunchedEffect(url, mediaType, imageReload) {
         candidates = emptyList()
-        selectedCandidateIds = emptySet()
+        selectedCandidateIds = emptyList()
+        galleryPreviewIndex = null
         analyzedUrl = ""
         imageError = null
         imageLoading = false
@@ -168,17 +154,63 @@ fun DownloaderScreen(
                 val result = engine.analyzeImages(requestedUrl)
                 // URL変更や画面離脱後に古い解析結果を反映しない。
                 coroutineContext.ensureActive()
-                result.fold(onSuccess = {
-                    candidates = it
+                result.fold(onSuccess = { found ->
+                    candidates = found
                     analyzedUrl = requestedUrl
+                    // 単一画像の投稿は自動で選択状態にし、1タップで保存できるようにする。
+                    if (found.size == 1) {
+                        selectedCandidateIds = listOf(found.first().id)
+                    }
                 }, onFailure = { imageError = it.message ?: "画像を読み込めませんでした" })
             } finally { imageLoading = false }
         }
     }
 
+    val isImageMode = mediaType == DownloadMediaType.Image
+    val canStartDownload = pendingDownload == null && url.isNotBlank() &&
+        (!isImageMode || (!imageLoading && analyzedUrl == url && selectedCandidateIds.isNotEmpty()))
+    val triggerDownload: () -> Unit = {
+        val selection = DownloaderSelection(
+            url = url,
+            mediaType = mediaType,
+            videoResolution = videoResolution,
+            frameRate = frameRate,
+            videoFormat = videoFormat,
+            audioQuality = audioQuality,
+            audioFormat = audioFormat,
+            imageQuality = imageQuality,
+            imageFormat = imageFormat,
+            selectedImages = selectedCandidateIds.mapNotNull { id -> candidates.firstOrNull { it.id == id } },
+        )
+        if (
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownload = selection
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            enqueueDownload(selection)
+        }
+    }
+    val saveButtonLabel = if (isImageMode) {
+        "選択した${selectedCandidateIds.size}枚を保存"
+    } else if (Build.VERSION.SDK_INT < 29) {
+        "Download/Essentialへ保存"
+    } else if (mediaType == DownloadMediaType.Video) {
+        "Movies/Essentialへ保存"
+    } else {
+        "Music/Essentialへ保存"
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         overscrollEffect = null, modifier = Modifier.fixedHeaderMask().elasticListEdges().fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            top = 18.dp,
+            end = 20.dp,
+            bottom = if (isImageMode) 112.dp else 28.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         var motionIndex = 0
@@ -306,78 +338,164 @@ fun DownloaderScreen(
             }
         }
         if (mediaType == DownloadMediaType.Image) {
-            progressiveItem(motionIndex++) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (imageLoading) {
-                        DownloaderProgressBar(modifier = Modifier.fillMaxWidth(), progress = null)
-                        Text("URL内の画像を読み込んでいます", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when {
+                imageLoading -> {
+                    progressiveItem(motionIndex++) {
+                        ImageSelectionLoadingGrid()
                     }
-                    imageError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (candidates.isNotEmpty()) Text("${candidates.size}枚の画像・${selectedCandidateIds.size}枚選択中")
-                    Text("横にスワイプして確認・タップで選択・長押しで拡大プレビュー", style = MaterialTheme.typography.bodyMedium)
                 }
-            }
-            progressiveItem(motionIndex++) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(candidates, key = { it.url }) { candidate ->
-                ImageCandidateCard(candidate, candidate.id in selectedCandidateIds, analyzedUrl == url,
-                    modifier = Modifier.width(168.dp),
-                    loadPreview = engine::preview,
-                    previewKey = "$imageQuality-$imageFormat",
-                    loadExpandedPreview = { engine.expandedPreview(it, imageQuality, imageFormat) },
-                    onToggle = {
-                        selectedCandidateIds = if (candidate.id in selectedCandidateIds) selectedCandidateIds - candidate.id
-                        else selectedCandidateIds + candidate.id
-                    })
+                imageError != null -> {
+                    progressiveItem(motionIndex++) {
+                        ImageSelectionNoticeCard(
+                            message = imageError.orEmpty(),
+                            isError = true,
+                            actionLabel = "再試行",
+                            onAction = { imageReload++ },
+                        )
+                    }
                 }
+                url.isBlank() -> {
+                    progressiveItem(motionIndex++) {
+                        ImageSelectionNoticeCard(
+                            message = "公開URLを入力すると画像候補が表示されます",
+                            isError = false,
+                        )
+                    }
+                }
+                candidates.isNotEmpty() -> {
+                    val columns = 2
+                    progressiveItem(motionIndex++) {
+                        ImageSelectionToolbar(
+                            totalCount = candidates.size,
+                            selectedCount = selectedCandidateIds.size,
+                            enabled = analyzedUrl == url,
+                            onSelectAll = { selectedCandidateIds = candidates.map(ImageCandidate::id) },
+                        )
+                    }
+                    val rows = candidates.chunked(columns)
+                    items(
+                        items = rows,
+                        key = { row -> row.joinToString("|") { it.id } },
+                    ) { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            row.forEach { candidate ->
+                                val order = selectedCandidateIds.indexOf(candidate.id).takeIf { it >= 0 }?.plus(1)
+                                val candidateIndex = candidates.indexOfFirst { it.id == candidate.id }
+                                ImageCandidateCard(
+                                    candidate = candidate,
+                                    selected = order != null,
+                                    enabled = analyzedUrl == url,
+                                    loadPreview = engine::preview,
+                                    previewKey = "$imageQuality-$imageFormat",
+                                    loadExpandedPreview = { engine.expandedPreview(it, imageQuality, imageFormat) },
+                                    selectionOrder = order,
+                                    onOpenGalleryPreview = {
+                                        if (candidateIndex >= 0) galleryPreviewIndex = candidateIndex
+                                    },
+                                    onToggle = {
+                                        selectedCandidateIds = if (candidate.id in selectedCandidateIds) {
+                                            selectedCandidateIds - candidate.id
+                                        } else {
+                                            selectedCandidateIds + candidate.id
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(columns - row.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+                analyzedUrl == url -> {
+                    progressiveItem(motionIndex++) {
+                        ImageSelectionNoticeCard(
+                            message = "選択可能な画像が見つかりませんでした",
+                            isError = false,
+                        )
+                    }
                 }
             }
         }
         progressiveItem(motionIndex++) {
             DownloadStatus(state)
         }
-        progressiveItem(motionIndex++) {
-            GlassButton(
-                onClick = {
-                    val selection = DownloaderSelection(
-                        url = url,
-                        mediaType = mediaType,
-                        videoResolution = videoResolution,
-                        frameRate = frameRate,
-                        videoFormat = videoFormat,
-                        audioQuality = audioQuality,
-                        audioFormat = audioFormat,
-                        imageQuality = imageQuality,
-                        imageFormat = imageFormat,
-                        selectedImages = candidates.filter { it.id in selectedCandidateIds },
-                    )
-                    if (
-                        Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        pendingDownload = selection
-                        storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    } else {
-                        enqueueDownload(selection)
-                    }
-                },
-                enabled = pendingDownload == null && url.isNotBlank() &&
-                    (mediaType != DownloadMediaType.Image || (!imageLoading && analyzedUrl == url && selectedCandidateIds.isNotEmpty())),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    disabledContainerColor = Color.Transparent,
-                    disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)),
-            ) {
-                Text(if (mediaType == DownloadMediaType.Image) "選択した${selectedCandidateIds.size}枚を保存" else if (Build.VERSION.SDK_INT < 29) "Download/Essentialへ保存" else if (mediaType == DownloadMediaType.Video) "Movies/Essentialへ保存" else "Music/Essentialへ保存")
+        if (!isImageMode) {
+            progressiveItem(motionIndex++) {
+                GlassButton(
+                    onClick = triggerDownload,
+                    enabled = canStartDownload,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        disabledContainerColor = Color.Transparent,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)),
+                ) {
+                    Text(saveButtonLabel)
+                }
             }
         }
         items(downloadTasks, key = { it.id }) { task ->
             DownloaderProgressCard(state = task.state, url = task.url)
+        }
+    }
+
+        if (isImageMode) {
+            val isDark = jp.essential.app.ui.theme.LocalEssentialDark.current
+            val barPlate = if (isDark) Color(0xFF0E1116) else Color(0xFFF4F6FA)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                barPlate.copy(alpha = 0.82f),
+                                barPlate.copy(alpha = 0.96f),
+                            ),
+                        ),
+                    )
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 14.dp),
+            ) {
+                GlassButton(
+                    onClick = triggerDownload,
+                    enabled = canStartDownload,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        disabledContainerColor = if (isDark) Color(0xFF1F242D).copy(alpha = 0.94f) else Color(0xFFE3E7EE).copy(alpha = 0.95f),
+                        disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                    ),
+                ) {
+                    Text(saveButtonLabel, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    galleryPreviewIndex?.let { startIndex ->
+        if (candidates.isNotEmpty()) {
+            ImageExpandedPreviewDialog(
+                candidates = candidates,
+                initialIndex = startIndex,
+                previewKey = "$imageQuality-$imageFormat",
+                loadExpandedPreview = { engine.expandedPreview(it, imageQuality, imageFormat) },
+                onDismiss = { galleryPreviewIndex = null },
+            )
         }
     }
 }
@@ -419,7 +537,7 @@ private fun AudioOptions(
     enabled: Boolean,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("音質", style = MaterialTheme.typography.titleMedium)
+        Text("音質", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OptionRow(AudioQuality.entries.take(3), quality, AudioQuality::label, enabled, onQuality)
             OptionRow(AudioQuality.entries.drop(3), quality, AudioQuality::label, enabled, onQuality)
@@ -454,107 +572,6 @@ private fun ImageOptions(
 }
 
 @Composable
-internal fun ImageCandidateCard(
-    candidate: ImageCandidate,
-    selected: Boolean,
-    enabled: Boolean,
-    loadPreview: suspend (ImageCandidate) -> android.graphics.Bitmap?,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-    previewKey: String = "",
-    loadExpandedPreview: suspend (ImageCandidate) -> android.graphics.Bitmap? = loadPreview,
-) {
-    var showPreview by remember(candidate.url) { mutableStateOf(false) }
-    var previewFailed by remember(candidate.url) { mutableStateOf(false) }
-    val preview by produceState<android.graphics.Bitmap?>(null, candidate.url) {
-        try {
-            value = loadPreview(candidate)
-            previewFailed = value == null
-        } catch (error: Exception) {
-            if (error is CancellationException) throw error
-            previewFailed = true
-        }
-    }
-    MotionSurface(
-        shape = RoundedCornerShape(22.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-        enabled = enabled, onClick = onToggle, onLongClick = { showPreview = true }, modifier = modifier,
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-                val bitmap = preview
-                if (bitmap != null) Image(bitmap.asImageBitmap(), candidate.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                else if (previewFailed) Text("プレビューを読み込めませんでした", style = MaterialTheme.typography.bodySmall)
-                else CircularProgressIndicator(Modifier.size(28.dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = selected, onCheckedChange = { onToggle() }, enabled = enabled)
-                Text(candidate.label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-    if (showPreview) {
-        var expandedFailed by remember(candidate.url, previewKey) { mutableStateOf(false) }
-        val expanded by produceState<android.graphics.Bitmap?>(null, candidate.url, previewKey) {
-            try {
-                value = loadExpandedPreview(candidate)
-                expandedFailed = value == null
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                expandedFailed = true
-            } catch (_: OutOfMemoryError) {
-                expandedFailed = true
-            }
-        }
-        Dialog(onDismissRequest = { showPreview = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            val backgroundInteraction = remember { MutableInteractionSource() }
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .clickable(
-                        interactionSource = backgroundInteraction,
-                        indication = null,
-                        onClick = { showPreview = false },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                val bitmap = expanded
-                if (bitmap != null) {
-                    val density = LocalDensity.current
-                    val availableWidth = with(density) { maxWidth.toPx() }
-                    val availableHeight = with(density) { maxHeight.toPx() }
-                    val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-                    val imageWidth = minOf(availableWidth, availableHeight * aspect)
-                    val imageHeight = minOf(availableHeight, availableWidth / aspect)
-                    val imageInteraction = remember { MutableInteractionSource() }
-                    Image(
-                        bitmap.asImageBitmap(),
-                        "画像プレビュー",
-                        Modifier
-                            .size(
-                                with(density) { imageWidth.toDp() },
-                                with(density) { imageHeight.toDp() },
-                            )
-                            .clickable(
-                                interactionSource = imageInteraction,
-                                indication = null,
-                                onClick = {},
-                            ),
-                        contentScale = ContentScale.Fit,
-                    )
-                } else if (expandedFailed) {
-                    Text("プレビューを読み込めませんでした", color = Color.White)
-                } else {
-                    CircularProgressIndicator(color = Color.White)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun <T> LabeledOptions(
     label: String,
     values: List<T>,
@@ -564,7 +581,7 @@ private fun <T> LabeledOptions(
     onSelected: (T) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, style = MaterialTheme.typography.titleMedium)
+        Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         OptionRow(values, selected, text, enabled, onSelected)
     }
 }

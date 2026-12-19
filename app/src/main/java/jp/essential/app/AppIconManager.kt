@@ -24,8 +24,8 @@ internal data class AppIconOption(
 ) {
     /** 各背景の色相を保ち、表示モードに合わせた背景の明るさを返す。 */
     fun backgroundColors(dark: Boolean): IntArray {
-        if (id == "default" && !dark) return intArrayOf(-1, -1)
-        val base = if (dark) 0xFF0D1018.toInt() else 0xFFFFFCF7.toInt()
+        if (id == "default" && !dark) return intArrayOf(0xFFF5F7FC.toInt(), 0xFFE8EEF7.toInt())
+        val base = if (dark) 0xFF0D1018.toInt() else 0xFFF4F7FC.toInt()
         val intensity = if (dark) 0.32f else 0.22f
         val fullGradient = id in setOf("mint", "sunset", "violet", "forest", "ocean", "ruby", "sky", "rose")
         // 八つの人物テーマは全画面で濃淡が分かるよう、始点と終点の強度を分ける。

@@ -26,26 +26,28 @@ import jp.essential.app.ui.rememberSystemMotionScale
 import jp.essential.app.ui.scaledMotionDurationMillis
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF3E5200),
+    // 濁った暗オリーブを廃し、ダークモードの青と連続する高コントラストなクリアサファイアを主色にする。
+    primary = Color(0xFF0A66D6),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD9F894),
-    onPrimaryContainer = EssentialInk,
-    secondary = Color(0xFF8A4B00),
+    primaryContainer = Color(0xFFDDEBFF),
+    onPrimaryContainer = Color(0xFF072F66),
+    secondary = Color(0xFF3E5573),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFFFDDB8),
-    onSecondaryContainer = Color(0xFF2C1600),
-    tertiary = Color(0xFFA12B12),
+    secondaryContainer = Color(0xFFE8EEF7),
+    onSecondaryContainer = Color(0xFF16263B),
+    tertiary = Color(0xFFC0392B),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFDAD1),
-    onTertiaryContainer = Color(0xFF3D0700),
-    background = EssentialCream,
-    onBackground = Color(0xFF101318),
-    surface = Color(0xFFFFFBF2),
-    onSurface = Color(0xFF101318),
-    surfaceVariant = Color(0xFFF0EBD9),
-    onSurfaceVariant = Color(0xFF282D37),
-    outline = Color(0xFF6B6D64),
-    outlineVariant = Color(0xFFCCC8B8),
+    tertiaryContainer = Color(0xFFFFE1DD),
+    onTertiaryContainer = Color(0xFF5A1109),
+    // 黄ばみを除いたクールミストのキャンバスで、白い Liquid Glass の輪郭と文字をくっきり浮かせる。
+    background = Color(0xFFF3F6FB),
+    onBackground = Color(0xFF0F141C),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0F141C),
+    surfaceVariant = Color(0xFFE6ECF5),
+    onSurfaceVariant = Color(0xFF434D5E),
+    outline = Color(0xFF626D7F),
+    outlineVariant = Color(0xFFD1DAE6),
 )
 
 val LocalEssentialDark = staticCompositionLocalOf { false }
@@ -135,14 +137,14 @@ fun EssentialTheme(
     val motionScale = rememberSystemMotionScale()
     val target = if (darkTheme) DarkColors else LightColors
     val density = LocalDensity.current
-    // 文字の背後へ柔らかな影／白ハローを加え、背景の絵柄と文字の輪郭をはっきり分離する。
+    // ダーク時は背面との分離を保つ影を残し、ライト時は滲みの原因になる白ハローを外して輪郭を鮮明にする。
     val typography = remember(darkTheme, density) {
-        val shadow = with(density) {
-            if (darkTheme) {
+        val shadow = if (darkTheme) {
+            with(density) {
                 Shadow(Color.Black.copy(alpha = .92f), offset = Offset(0f, 1.dp.toPx()), blurRadius = 3.5.dp.toPx())
-            } else {
-                Shadow(Color.White.copy(alpha = .94f), offset = Offset(0f, .5.dp.toPx()), blurRadius = 3.5.dp.toPx())
             }
+        } else {
+            Shadow.None
         }
         EssentialTypography.copy(
             displayLarge = EssentialTypography.displayLarge.copy(shadow = shadow),

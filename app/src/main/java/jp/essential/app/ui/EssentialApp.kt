@@ -733,7 +733,13 @@ private fun EssentialApp(
 internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultBackground, motionEnabled: Boolean = true) {
     val dark = LocalEssentialDark.current
     if (!dark && appIcon == AppIconManager.defaultBackground) {
-        Box(Modifier.fillMaxSize().background(Color.White))
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFFF6F8FC), Color(0xFFEDF2F9), Color(0xFFE5ECF6)),
+                ),
+            ),
+        )
         return
     }
     val fullGradient = appIcon.id in setOf("mint", "sunset", "violet", "forest", "ocean", "ruby", "sky", "rose")
@@ -1200,15 +1206,19 @@ private fun FeatureCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) {
+                val iconTint = cardSymbolTint(feature.accent)
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .background(feature.accent.copy(alpha = 0.20f), RoundedCornerShape(15.dp)),
+                        .background(
+                            iconTint.copy(alpha = if (LocalEssentialDark.current) 0.20f else 0.12f),
+                            RoundedCornerShape(15.dp),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     EssentialSymbol(
                         symbol = feature.symbol,
-                        tint = cardSymbolTint(feature.accent),
+                        tint = iconTint,
                         modifier = Modifier.size(23.dp).windowExpansionIcon(),
                         description = null,
                     )
@@ -3181,8 +3191,22 @@ private fun FeatureRoute.displayName(): String = when (this) {
 }
 
 @Composable
-private fun cardSymbolTint(accent: Color): Color =
-    if (accent == EssentialYellow && !LocalEssentialDark.current) Color(0xFF785900) else accent
+private fun cardSymbolTint(accent: Color): Color {
+    if (LocalEssentialDark.current) return accent
+    // ライトモードの明るいガラス面上で低コントラストになる淡いアクセント色を引き締める。
+    return when (accent) {
+        EssentialYellow -> Color(0xFF946800)
+        EssentialLime -> Color(0xFF157A4F)
+        EssentialOrange -> Color(0xFFC85100)
+        EssentialRed -> Color(0xFFC62E18)
+        Color(0xFF69C9B0), Color(0xFF27B99A) -> Color(0xFF0E7B64)
+        Color(0xFF38D4FF), Color(0xFF78D9EF) -> Color(0xFF00709A)
+        Color(0xFFFF90B5) -> Color(0xFFB83265)
+        Color(0xFFB09AF5), Color(0xFF9C6BFF) -> Color(0xFF5D39C9)
+        Color(0xFF4C9BFF) -> Color(0xFF155DC2)
+        else -> accent
+    }
+}
 
 private fun FeatureRoute.accentColor(): Color = when (this) {
     FeatureRoute.Downloader -> EssentialOrange

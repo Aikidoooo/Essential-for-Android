@@ -40,9 +40,9 @@ internal object LiquidGlassStyle {
     val activeCeramicContainer = Color(0xFFF3F6FC).copy(alpha = 0.94f)
     val activeCeramicContent = Color(0xFF121620)
     val frostTint = listOf(
-        Color.White.copy(alpha = .24f),
-        Color.White.copy(alpha = .16f),
-        Color.White.copy(alpha = .20f),
+        Color.White.copy(alpha = .46f),
+        Color.White.copy(alpha = .32f),
+        Color.White.copy(alpha = .40f),
     )
     val darkFrostTint = listOf(
         darkFrostColor.copy(alpha = .22f),
@@ -54,26 +54,26 @@ internal object LiquidGlassStyle {
 
     /** ガラス面上の文字コントラストを保つため、モードに応じた可読性ベールを返す。 */
     fun frostScrim(dark: Boolean): Color =
-        if (dark) Color(0xFF141414).copy(alpha = .28f) else Color.White.copy(alpha = .20f)
+        if (dark) Color(0xFF141414).copy(alpha = .28f) else Color.White.copy(alpha = .58f)
 
     /** 複雑な背景イラスト上でも背後色を通しながら文字を浮かせる HyperOS 4 薄霧ベール。 */
     fun contentGlassScrim(dark: Boolean): Color =
-        if (dark) Color(0xFF121212).copy(alpha = .22f) else Color(0xFFFAFBFD).copy(alpha = .20f)
+        if (dark) Color(0xFF121212).copy(alpha = .22f) else Color(0xFFF6F8FC).copy(alpha = .48f)
 
     fun frostRim(dark: Boolean) = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = if (dark) .46f else .76f),
-        .26f to Color.White.copy(alpha = if (dark) .13f else .22f),
-        .62f to (if (dark) Color.White.copy(alpha = .05f) else Color.Black.copy(alpha = .065f)),
-        1f to Color.White.copy(alpha = if (dark) .28f else .42f),
+        0f to Color.White.copy(alpha = if (dark) .46f else .92f),
+        .28f to Color.White.copy(alpha = if (dark) .13f else .42f),
+        .68f to (if (dark) Color.White.copy(alpha = .05f) else Color(0xFF0F172A).copy(alpha = .11f)),
+        1f to (if (dark) Color.White.copy(alpha = .28f) else Color(0xFF0F172A).copy(alpha = .14f)),
     )
 
     /** 左上角から右下角へ抜ける HyperOS 4 特有の異方性コーナーキャッチライト境界。 */
     fun diagonalRim(dark: Boolean, width: Float = 900f, height: Float = 900f) = Brush.linearGradient(
-        0f to Color.White.copy(alpha = if (dark) .52f else .84f),
-        .28f to Color.White.copy(alpha = if (dark) .14f else .28f),
-        .54f to (if (dark) Color.White.copy(alpha = .04f) else Color.Black.copy(alpha = .075f)),
-        .80f to Color.White.copy(alpha = if (dark) .11f else .18f),
-        1f to Color.White.copy(alpha = if (dark) .30f else .44f),
+        0f to Color.White.copy(alpha = if (dark) .52f else .95f),
+        .28f to Color.White.copy(alpha = if (dark) .14f else .44f),
+        .56f to (if (dark) Color.White.copy(alpha = .04f) else Color(0xFF0F172A).copy(alpha = .11f)),
+        .82f to (if (dark) Color.White.copy(alpha = .11f) else Color(0xFF0F172A).copy(alpha = .09f)),
+        1f to (if (dark) Color.White.copy(alpha = .30f) else Color(0xFF0F172A).copy(alpha = .14f)),
         start = Offset.Zero,
         end = Offset(width.coerceAtLeast(1f), height.coerceAtLeast(1f)),
     )

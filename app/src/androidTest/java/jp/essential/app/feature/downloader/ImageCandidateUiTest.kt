@@ -37,7 +37,13 @@ class ImageCandidateUiTest {
         compose.onAllNodes(isToggleable())[0].assertIsOn()
         compose.onAllNodesWithContentDescription("画像 1")[0].performTouchInput { longClick() }
         compose.onNodeWithContentDescription("拡大プレビュー").assertIsDisplayed()
-        compose.onNodeWithText("閉じる").performClick()
+        // 全画面ではUIを出さず、空白部分タップまたは下スワイプで閉じる。
+        compose.onNodeWithText("閉じる").assertDoesNotExist()
+        compose.onNodeWithContentDescription("拡大プレビュー").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(center.x, 8f))
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("拡大プレビュー").assertDoesNotExist()
         compose.onAllNodes(isToggleable())[0].assertIsOn()
     }
 }

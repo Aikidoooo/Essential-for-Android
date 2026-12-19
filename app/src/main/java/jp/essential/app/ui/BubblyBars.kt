@@ -56,9 +56,10 @@ private fun BubblyRail(
                 .clip(RoundedCornerShape(railHeight / 2))
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.74f)),
         ) {
+            val fillColor = MaterialTheme.colorScheme.primary
             Box(
                 modifier = Modifier.fillMaxHeight().fillMaxWidth()
-                    .drawBehind { drawRect(Color(0xFFB77BF4), size = Size(size.width * fraction(), size.height)) },
+                    .drawBehind { drawRect(fillColor, size = Size(size.width * fraction(), size.height)) },
             )
             Canvas(Modifier.fillMaxSize()) {
                 clipRect(right = size.width * fraction()) {

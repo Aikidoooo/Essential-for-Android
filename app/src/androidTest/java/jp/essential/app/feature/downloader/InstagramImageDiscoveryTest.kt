@@ -44,6 +44,54 @@ class InstagramImageDiscoveryTest {
         assertEquals("https://example.com/photo.jpg?sig=x%2Fy&next=1", images.single().url)
     }
 
+    @Test fun fallsBackToEmbeddedSingleMediaWhenContextJsonIsNull() {
+        val html = """
+            <script>["PolarisEmbedSimple","init",[],[{"isSidecar":false,"contextJSON":null}]]</script>
+            <div class="Embed" data-media-type="GraphImage" data-media-id="40548" data-permalink="https://www.instagram.com/p/DhFluO6x6Kx/?utm_source=ig_embed">
+              <a class="EmbeddedMedia" href="https://www.instagram.com/p/DhFluO6x6Kx/?utm_source=ig_embed">
+                <img class="EmbeddedMediaImage"
+                     src="https://scontent.cdninstagram.com/full.jpg?stp=dst-jpg_e35_tt6"
+                     srcset="https://scontent.cdninstagram.com/crop.jpg?stp=c0.504.3088.3088a_dst-jpg_s1080x1080 1080w,https://scontent.cdninstagram.com/full.jpg?stp=dst-jpg_e35_tt6 3088w,https://scontent.cdninstagram.com/small.jpg?stp=dst-jpg_p720x720 720w" />
+              </a>
+            </div>
+        """.trimIndent()
+        val images = InstagramImageParser.parse(html, "DhFluO6x6Kx")
+        assertEquals(1, images.size)
+        assertEquals("instagram-40548", images.single().id)
+        assertEquals("https://scontent.cdninstagram.com/full.jpg?stp=dst-jpg_e35_tt6", images.single().url)
+        assertEquals(3088, images.single().width)
+        assertEquals("画像 1", images.single().label)
+        assertTrue(InstagramImageParser.parse(html, "different").isEmpty())
+    }
+
+    @Test fun rejectsEmbeddedFallbackWhenSidecarIsDeclared() {
+        val sidecarFlagHtml = """
+            <script>["PolarisEmbedSimple","init",[],[{"isSidecar":true,"contextJSON":null}]]</script>
+            <div class="Embed" data-media-type="GraphImage" data-permalink="https://www.instagram.com/p/abc/">
+              <img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/cover.jpg" />
+            </div>
+        """.trimIndent()
+        assertTrue(InstagramImageParser.parse(sidecarFlagHtml, "abc").isEmpty())
+
+        val sidecarTypeHtml = """
+            <div class="Embed" data-media-type="GraphSidecar" data-permalink="https://www.instagram.com/p/abc/">
+              <img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/cover.jpg" />
+            </div>
+        """.trimIndent()
+        assertTrue(InstagramImageParser.parse(sidecarTypeHtml, "abc").isEmpty())
+    }
+
+    @Test fun labelsEmbeddedVideoThumbnailCorrectly() {
+        val html = """
+            <div class="Embed" data-media-type="GraphVideo" data-media-id="vid99" data-permalink="https://www.instagram.com/reel/xyz/">
+              <img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/thumb.jpg" />
+            </div>
+        """.trimIndent()
+        val images = InstagramImageParser.parse(html, "xyz")
+        assertEquals(1, images.size)
+        assertEquals("動画のサムネイル 1", images.single().label)
+    }
+
     @Test fun providedPublicPostLoadsAllTenPreviews() = runBlocking {
         // 実通信は明示指定時だけ実行し、ログイン情報は使用しない。
         assumeTrue(InstrumentationRegistry.getArguments().getString("instagramLive") == "true")

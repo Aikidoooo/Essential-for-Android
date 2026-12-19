@@ -11999,3 +11999,114 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `Essential-0.8.5-UPDATE-XIAOMI-arm64-v8a.apk` (`87,436,539 bytes`)
     - `SHA256SUMS.txt` (`762 bytes`)
     - `SIZE_REPORT.json` (`1,918 bytes`)
+
+## 2026-12-20 JST — Instagram 写真・動画ダウンロード修正および画像選択画面のリニューアル
+- **調査・原因特定**:
+  - 対象実体リポジトリ: `D:\#AI開発\大型アプリ\Essential\Android`（通常 Debug `jp.essential.app.debug`）
+  - **単一写真投稿 (`https://www.instagram.com/p/DhFluO6x6Kx/`)**:
+    - `embed/captioned/` が `PolarisEmbedSimple` で `"isSidecar":false, "contextJSON":null` を返すように変更されており、`contextJSON` のみを解析していた既存 `InstagramImageParser` では空リストになり取得失敗していた。
+    - 一方、同 HTML 内の `<div class="Embed" data-media-type="GraphImage">` → `<img class="EmbeddedMediaImage" src="..." srcset="...">` には非クロップのフル解像度画像（`3088×4096` / `1,890,825 bytes` / HTTP 200）がそのまま含まれていた。
+  - **リール動画 (`https://www.instagram.com/reel/DhHLu5jS99P/`)**:
+    - `YtDlpDownloadEngine` は Instagram 動画に対してダイレクト抽出経路を持たず `yt-dlp` のみに依存していた。
+    - 実際には `embed/captioned/` の `contextJSON` → `gql_data.shortcode_media.video_url` に、完全な H.264 + AAC の MP4 直リンク（`720×1280` / `30fps` / `117.03秒` / `21,842,834 bytes` / HTTP 200）が含まれていた。
+- **実装変更**:
+  - `app/src/main/java/jp/essential/app/feature/downloader/InstagramDirectVideoExtractor.kt`（新規）:
+    - 公開 `embed/captioned/` の `contextJSON`（JS 非実行）から対象 `shortcode` に一致する `video_url`・`video_versions`・`edge_sidecar_to_children` 内動画 URL を安全に抽出。
+    - `PublicUrlPolicy.openVerifiedConnection` によるリダイレクト各段の SSRF 検証、HTTPS / `userInfo == null` 検証、`Referer: https://www.instagram.com/`、サイズ上限 512MB、進捗通知を実装。
+  - `app/src/main/java/jp/essential/app/feature/downloader/InstagramImageParser.kt`:
+    - 既存 `contextJSON` 解析を優先維持しつつ、`contextJSON` で結果が得られない場合かつ `isSidecar != true`・`data-media-type != GraphSidecar`・`data-permalink`/`a.EmbeddedMedia` が対象 `code` に一致する場合に限り `img.EmbeddedMediaImage` の `srcset`/`src` を抽出するフォールバックを追加。
+    - クロップ指定（`stp=c...a_`）を含まない原本・最大幅 URL を最優先にランク付けし、カルーセル欠落・`og:image` のみ・別投稿の誤採用を拒否。
+  - `app/src/main/java/jp/essential/app/feature/downloader/ImageDiscovery.kt`:
+    - Instagram の `/reels/` URL パスに対応し、`open()` を `PublicUrlPolicy.openVerifiedConnection` へ統一、`Accept` / `Accept-Language` / Instagram `Referer` ヘッダーを追加。
+  - `app/src/main/java/jp/essential/app/feature/downloader/YtDlpDownloadEngine.kt`:
+    - `downloadWithYtDlp()` に `tryDownloadDirectInstagram()` を追加し、Instagram 動画・音声はダイレクト抽出を優先し失敗時のみ従来の `yt-dlp` へフォールバック。
+  - `app/src/main/java/jp/essential/app/feature/downloader/DownloaderImagePicker.kt`（新規）:
+    - デザインスキル4種（`anti-ui-slop`, `impeccable`, `stageshow`, `unslop`）と Essential Liquid Glass 方針・Progressive Motion に沿って画像選択 UI を全面刷新。
+    - `ImageSelectionToolbar`: `選択数 / 総数`（`tabular-nums`）、`全選択`、`解除`、`2列`/`3列` 切替を1行集約。
+    - `ImageCandidateCard`: 写真全体を塗りつぶさず、アクセント枠・選択順番号バッジ（`1, 2, 3...`、`isToggleable()` 互換）・最小メタ（解像度/サムネイル）・下部スクリム・ワンタップ拡大ボタンを配置。読み込み中 `CircularProgressIndicator` は `trackColor` 付きで視認性を確保。
+    - `ImageExpandedPreviewDialog`: `HorizontalPager` による左右スワイプ比較、ダブルタップ/ピンチズーム＆パン、上部 `1 / N`・`閉じる` ボタン、下部ラベル・解像度・その場選択切替ピルを実装。
+    - `ImageSelectionLoadingGrid` / `ImageSelectionNoticeCard`: 読み込み・空・エラー状態を統一デザインで整備。
+  - `app/src/main/java/jp/essential/app/feature/downloader/DownloaderScreen.kt`:
+    - 横スクロール `LazyRow` を 2列/3列縦グリッドへ刷新し、選択順を `List<String>` で保持。
+    - 単一画像取得時の自動選択を追加、冗長な説明文（「横にスワイプして確認…」等）を削除。
+    - 画像モード時は画面下部にグラデーションスクリム＆不透明プレート付きのフローティング保存バーを配置し、多枚数スクロール中でも即保存可能化。
+    - `LabeledOptions` / `AudioOptions` の見出しに `MaterialTheme.colorScheme.onSurface` を明示し、ダーク背景での可読性を改善。
+- **テスト追加**:
+  - `app/src/androidTest/java/jp/essential/app/feature/downloader/InstagramDirectVideoExtractorTest.kt`（新規）
+  - `app/src/androidTest/java/jp/essential/app/feature/downloader/InstagramImageDiscoveryTest.kt`（単一 `EmbeddedMediaImage`・`isSidecar` 拒否・`GraphVideo` ラベルの3テスト追加）
+  - `app/src/androidTest/java/jp/essential/app/feature/downloader/DownloaderImagePickerUiTest.kt`（新規：ツールバー一括操作・列切替・拡大ビューア・実写真 `DhFluO6x6Kx` DL・10枚カルーセルグリッド検証）
+- **検証結果（JDK 23 / `emulator-5554` / `jp.essential.app.debug`）**:
+  - **`:app:testDebugUnitTest --tests "jp.essential.app.feature.downloader.*"`**（`subst Q:` 経由）: **BUILD SUCCESSFUL**（16s）
+  - **`:app:assembleDebug :app:assembleDebugAndroidTest`**: **BUILD SUCCESSFUL**（23s）
+  - **`:app:lintDebug`**: **BUILD SUCCESSFUL**（2m 10s、エラー 0 件）
+  - **端末 APK SHA-256 一致**: `2AD3C737A9BEFAE0932E38D601BD62D7EAFFDB04E2DC6752ABBBCF80B23677FB`（`SHA256_MATCH=True`）
+  - **インストルメンテッドテスト**:
+    - `InstagramDirectVideoExtractorTest`: **OK (3 tests)**
+    - `InstagramImageDiscoveryTest`: **OK (6 tests)** ＋ ライブ10枚カルーセル `providedPublicPostLoadsAllTenPreviews`: **OK (1 test, 13.594s)**
+    - `ImageCandidateUiTest`: **OK (1 test)**
+    - `DownloaderLayoutTest`: **OK (2 tests)**
+    - `InstagramDownloadDiagnosticTest`（実URL `https://www.instagram.com/reel/DhHLu5jS99P/?gwpx=aHZldHYwY2JhcTN1`）: **OK (1 test, 6.037s)**、`/sdcard/Movies/Essential/Essential_Piano at Scottsdale fashion square #piano #publicpiano #fyp #scriabin.mp4` (`21,843,040 bytes`) 保存確認
+    - `DownloaderImagePickerUiTest`:
+      - `liveInstagramSinglePhotoDownloadsFullRes`（実URL `https://www.instagram.com/p/DhFluO6x6Kx/?gwpx=MTBweXBiY3lqa3J3ZQ==`）: **OK**、`/sdcard/Pictures/Essential/Essential-image-1-2895x3840-e7a6e494-fd6d-420e-b3ca-e70c29c2eb8f.jpg` (`3,610,544 bytes`) 保存確認
+      - `toolbarSupportsSelectAllClearAndColumnToggle`: **OK**
+      - `liveDownloaderScreenShowsCarouselGrid`: **OK**
+  - **スクリーンショット目視確認**: `downloader-image-reload-dark.png`、`picker-2col-selected.png`、`picker-3col.png`、`picker-expanded-preview.png`、`picker-live-carousel-2col.png`、`picker-live-carousel-3col.png` を確認し、見出しコントラスト・下部保存バーの視認性・2列/3列グリッド整列・拡大ビューアの動作とデザインを確認。
+- **残る制約**:
+  - ログイン必須・非公開・埋め込み禁止の Instagram 投稿には対応していない（従来方針通り、公開データのみ使用）。
+  - `embed/captioned/` が `video_url` を返さない動画投稿は従来通り `yt-dlp` へフォールバックする。
+
+## 2026-12-20 JST (追補) — 画像選択ツールバー整理・右下全画面アイコン削除・UIなし全画面プレビュー化
+- **変更内容**:
+  - [DownloaderImagePicker.kt](app/src/main/java/jp/essential/app/feature/downloader/DownloaderImagePicker.kt):
+    - `ImageSelectionToolbar` から「解除」「2列（列数切替）」ボタンを削除し、`選択数 / 総数` と複数枚かつ未全選択時の「全選択」のみに整理。
+    - `ImageCandidateCard` 右下の全画面（拡大）アイコンおよび `ExpandGlyph` を削除。画像を長押しすると全画面表示が開く構成に統一。
+    - `ImageExpandedPreviewDialog` の上部バー（`1 / N`・`閉じる`）および下部バー（ラベル・解像度・`選択中 #N`）を全削除し、黒背景の上に画像だけを表示する純粋な全画面プレビューへ変更。
+    - `ZoomablePreviewPage` のジェスチャーを単一 `pointerInput` 経路へ統合:
+      - ピンチズーム（常時 1x〜4x）＋拡大中パン移動
+      - 画像内ダブルタップズーム（`1.0x ⇄ 2.5x` スプリング補間）
+      - 非拡大時の下スワイプ（指の移動量に応じて画像が下がり・縮小・背景黒が薄くなり、距離/速度しきい値で縮小してクローズ）
+      - 空白部分（`ContentScale.Fit` 描画矩形の外側）タップでダブルタップ待ちを挟まず即座にクローズ
+      - 非拡大・非ドラッグ時は `HorizontalPager` による左右スワイプで次画像へ移動
+  - [DownloaderScreen.kt](app/src/main/java/jp/essential/app/feature/downloader/DownloaderScreen.kt):
+    - 列数を 2 列固定にし、`gridColumns` ステート・不要なコールバック引数を整理。
+  - [ImageCandidateUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/ImageCandidateUiTest.kt) / [DownloaderImagePickerUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/downloader/DownloaderImagePickerUiTest.kt):
+    - UIなし全画面プレビュー・`解除`/`2列`/右下拡大アイコン非存在・長押し表示・空白タップ即クローズ・下スワイプクローズの検証へ更新。
+- **検証結果（JDK 23 / `emulator-5554` / `jp.essential.app.debug`）**:
+  - **`:app:assembleDebug :app:lintDebug`**: **BUILD SUCCESSFUL**（2m 32s、エラー 0 件）
+  - **端末 APK SHA-256 一致**: `16F6B83FD98485F831D14BAEE2D6866906E5FDC7EEDEB917FDFE586D1E095C52`（`SHA256_MATCH=True`）
+  - **インストルメンテッドテスト**: `ImageCandidateUiTest`・`DownloaderLayoutTest`・`DownloaderImagePickerUiTest` **OK (5 tests, 18.255s)**
+  - **スクリーンショット目視確認**: `picker-clean-2col.png`、`picker-clean-fullscreen.png`、`picker-clean-live-carousel.png` を確認。
+
+## 2026-12-20 JST (追補2) — アプリ全体のライトモード UI 一新（クリアサファイア＆クールミスト＆文字コントラスト改善）
+- **課題**:
+  - 旧ライトモードは濁った暗オリーブ（`#3E5200`）と黄ばみクリーム（`#FFF9EB`）、さらに全文字への白ハロー（`Shadow(Color.White.copy(alpha = .94f), blurRadius = 3.5.dp)`）が重なり、ボタン・選択状態・文字が全体的に見にくかった。
+  - 標準背景が純白ベタ塗りのため白い Liquid Glass の輪郭が消えやすく、機能カードの蛍光黄緑（`EssentialLime`）等の淡いアクセント色も白カード上で低コントラストだった。
+- **変更内容（ダークモードは無変更）**:
+  - [Theme.kt](app/src/main/java/jp/essential/app/ui/theme/Theme.kt):
+    - `LightColors` を一新: `primary = #0A66D6`（クリアサファイア、白文字/白面とも約 5.4:1）、`primaryContainer = #DDEBFF`、`onPrimaryContainer = #072F66`、`secondary = #3E5573`、`secondaryContainer = #E8EEF7`、`tertiary = #C0392B`、`background = #F3F6FB`（クールミスト）、`surface = #FFFFFF`、`onSurface = #0F141C`、`onSurfaceVariant = #434D5E`、`outline = #626D7F`、`outlineVariant = #D1DAE6`。
+    - ライトモードのテキスト `Shadow` を `Shadow.None` へ変更し、白ハローによる滲みを完全解消。
+  - [LiquidGlassStyle.kt](app/src/main/java/jp/essential/app/ui/LiquidGlassStyle.kt):
+    - ライト時の `frostScrim` を `Color.White.copy(alpha = .58f)`、`frostTint` を `.46/.32/.40f`、`contentGlassScrim` を `Color(0xFFF6F8FC).copy(alpha = .48f)` へ調整。
+    - `frostRim` / `diagonalRim` に繊細なニュートラルヘアライン（`Color(0xFF0F172A).copy(alpha = .09〜.14f)`）を追加し、明るい背景上でもガラスの輪郭を鮮明化。
+  - [AppIconManager.kt](app/src/main/java/jp/essential/app/AppIconManager.kt) / [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt):
+    - 標準ライト背景を純白ベタからクールミストのグラデーション（`#F6F8FC` → `#EDF2F9` → `#E5ECF6`）へ更新し、他テーマのライトベース色も `#F4F7FC` へ統一。
+    - `cardSymbolTint()` を拡張し、ライトモード時に `EssentialLime`（→ `#157A4F`）を含む淡い機能アクセント色（黄・橙・赤・ミント・シアン・ピンク・紫・青）を高コントラスト色へ補正。アイコン背景ティントも連動させた。
+  - [GlassControls.kt](app/src/main/java/jp/essential/app/ui/GlassControls.kt) / [GlassBackButton.kt](app/src/main/java/jp/essential/app/ui/GlassBackButton.kt) / [GlassModeSelector.kt](app/src/main/java/jp/essential/app/ui/GlassModeSelector.kt) / [BubblyBars.kt](app/src/main/java/jp/essential/app/ui/BubblyBars.kt):
+    - ライト時の `GlassButton` の通常・無効色、`GlassBackButton` 矢印色（`#0F141C`）、`GlassModeSelector` 境界線、`BubblyBars` の塗り（テーマ `primary` 連動）を統一。
+  - [LightThemeVisualTest.kt](app/src/androidTest/java/jp/essential/app/ui/LightThemeVisualTest.kt)（新規）:
+    - ホーム・ダウンローダー・画像選択のライトモードスクリーンショット検証テストを追加。
+- **検証結果（JDK 23 / `emulator-5554` / `jp.essential.app.debug`）**:
+  - **`:app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug`**: **BUILD SUCCESSFUL**（2m、エラー 0 件）
+  - **端末 APK SHA-256 一致**: `7295F9C6D9247766EB45C36B58DC1CE2F82FEC615C159BB62E15456C22B8A0E3`（`MATCH=True`）
+  - **インストルメンテッドテスト**: `LightThemeVisualTest`・`DownloaderLayoutTest`・`ImageCandidateUiTest`・`DownloaderImagePickerUiTest` **OK (5 tests, 18.526s)**
+  - **スクリーンショット目視確認**: `light-home.png`、`light-downloader.png`、`light-picker.png` を確認。
+    - 旧オリーブ・黄ばみ・文字滲みが完全に解消され、クールミスト背景＋クリアサファイア＋シャープな黒文字＋澄んだ Liquid Glass 境界を確認。
+
+## 2026-12-20 JST — Essential v0.8.6 リリース公開準備
+- **バージョン・リリースノート**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `40` → `41`、`versionName` を `"0.8.5"` → `"0.8.6"` へ更新。
+  - [.github/release-notes/v0.8.6.md](.github/release-notes/v0.8.6.md)（新規）: Instagram 写真・動画（リール）ダウンロード対応、画像選択 UI 刷新（2列グリッド・UIなし全画面・ズーム・下スワイプ/空白タップクローズ）、アプリ全体のライトモード UI 一新を記載。
+- **公開前検証（JDK 23）**:
+  - 初回 `:app:testDebugUnitTest`（`subst Q:` 経由、518 tests）で `AppIconManagerTest.legacyDefaultsResolveToOneSolidWhiteLightBackground` が旧純白ベタ（`intArrayOf(-1, -1)`）前提のため 1 件失敗。
+  - [AppIconManagerTest.kt](app/src/test/java/jp/essential/app/AppIconManagerTest.kt) を新クールミスト標準ライト背景（`intArrayOf(0xFFF5F7FC.toInt(), 0xFFE8EEF7.toInt())`）へ更新し、再実行で **全 518 tests / BUILD SUCCESSFUL**（15s）を確認。
+  - `:app:lintDebug`: 直前のビルドでエラー 0 件を確認済み。
