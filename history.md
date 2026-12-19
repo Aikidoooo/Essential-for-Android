@@ -11977,3 +11977,8 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - [.github/workflows/release.yml](.github/workflows/release.yml): `testDebugUnitTest lintDebug` と `assembleRelease` を別 `gradlew --no-daemon` 実行に分割し、Debug/Release の同時コンパイルによるヒープ競合を解消。
 - **次の対応**:
   - 未公開の `v0.8.4` タグを修正後コミットへ付け直して再実行するか、`v0.8.5` として新規公開するかユーザーへ確認する。
+
+## 2026-12-19 JST — Essential v0.8.5 リリース公開準備（v0.8.4 未公開に伴う繰り上げ）
+- **変更内容**:
+  - タグ書き換え（force-push）を避けて安全に公開するため、`versionCode` を `39` → `40`、`versionName` を `"0.8.4"` → `"0.8.5"` へ更新（[app/build.gradle.kts](app/build.gradle.kts)）。
+  - [.github/release-notes/v0.8.5.md](.github/release-notes/v0.8.5.md)（新規）を作成し、`v0.8.4` からの全変更点および CI メモリ修正を記載。
