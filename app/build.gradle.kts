@@ -23,8 +23,8 @@ android {
         applicationId = "jp.essential.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "0.8.3"
+        versionCode = 39
+        versionName = "0.8.4"
         buildConfigField("boolean", "IS_XIAOMI_PACKAGE", hyperOsPackage.toString())
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
 
@@ -213,6 +213,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    implementation("com.google.mlkit:genai-prompt:1.0.0")
 
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")

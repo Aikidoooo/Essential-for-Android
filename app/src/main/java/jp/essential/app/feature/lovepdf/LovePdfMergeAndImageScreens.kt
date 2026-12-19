@@ -202,7 +202,7 @@ internal fun ImagesToPdfWorkspace(
     val scope = rememberCoroutineScope()
     val items = remember { mutableStateListOf<ImagePickedItem>() }
     var pageSize by remember { mutableStateOf(ImageToPdfPageSize.A4Auto) }
-    var margin by remember { mutableStateOf(ImageToPdfMargin.Standard) }
+    var margin by remember { mutableStateOf(ImageToPdfMargin.None) }
     var highQuality by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var busyLabel by remember { mutableStateOf("") }

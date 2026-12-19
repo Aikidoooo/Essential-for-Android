@@ -95,7 +95,6 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import jp.essential.app.R
 import jp.essential.app.ui.progressiveItem
-import jp.essential.app.ui.EssentialBubblyProgressBar
 
 private data class DownloadTask(val id: String, val url: String, val state: DownloadState)
 
@@ -310,8 +309,8 @@ fun DownloaderScreen(
             progressiveItem(motionIndex++) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (imageLoading) {
-                        EssentialBubblyProgressBar(modifier = Modifier.fillMaxWidth())
-                        Text("URL内の画像を読み込んでいます")
+                        DownloaderProgressBar(modifier = Modifier.fillMaxWidth(), progress = null)
+                        Text("URL内の画像を読み込んでいます", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     imageError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (candidates.isNotEmpty()) Text("${candidates.size}枚の画像・${selectedCandidateIds.size}枚選択中")
@@ -378,10 +377,7 @@ fun DownloaderScreen(
             }
         }
         items(downloadTasks, key = { it.id }) { task ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(task.url, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                DownloadStatus(task.state)
-            }
+            DownloaderProgressCard(state = task.state, url = task.url)
         }
     }
 }
@@ -613,40 +609,7 @@ private fun <T> OptionRow(
 @Composable
 private fun DownloadStatus(state: DownloadState) {
     AnimatedVisibility(state !is DownloadState.Idle) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .liquidGlass(RoundedCornerShape(20.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            when (state) {
-                DownloadState.Idle -> Unit
-                is DownloadState.Preparing -> {
-                    EssentialBubblyProgressBar(modifier = Modifier.fillMaxWidth())
-                    Text(state.message, style = MaterialTheme.typography.bodyMedium)
-                }
-                is DownloadState.Running -> {
-                    if (state.progress != null) {
-                        EssentialBubblyProgressBar(
-                            progress = state.progress / 100f,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        EssentialBubblyProgressBar(modifier = Modifier.fillMaxWidth())
-                    }
-                    Text(state.message, style = MaterialTheme.typography.bodyMedium)
-                }
-                is DownloadState.Completed -> {
-                    Text("保存完了", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                    state.savedNames.forEach { Text("・$it", style = MaterialTheme.typography.bodyMedium) }
-                }
-                is DownloadState.Failed -> {
-                    Text("完了できませんでした", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                    Text(state.message, style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
+        DownloaderProgressCard(state = state)
     }
 }
 

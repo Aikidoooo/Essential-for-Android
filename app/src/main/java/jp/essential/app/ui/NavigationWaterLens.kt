@@ -64,6 +64,7 @@ internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, positi
             } else null
         }
     }
+    val clipPath = remember { Path() }
     Canvas(modifier.layout { measurable, constraints ->
         // 拡大した水滴がバーの上下左右で切れないよう、描画領域だけを広げる。
         val margin = 20.dp.roundToPx()
@@ -81,8 +82,9 @@ internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, positi
         val height = (size.height - margin * 2 - 10.dp.toPx()) * (1f + .2f * expansion)
         val left = margin + cellWidth * (position + .5f) - width / 2
         val top = (size.height - height) / 2
-        val path = Path().apply { addRoundRect(RoundRect(left, top, left + width, top + height, CornerRadius(height / 2))) }
-        clipPath(path) { this@drawWithContent.drawContent() }
+        clipPath.reset()
+        clipPath.addRoundRect(RoundRect(left, top, left + width, top + height, CornerRadius(height / 2)))
+        clipPath(clipPath) { this@drawWithContent.drawContent() }
     }.graphicsLayer {
         val expansion = expansion()
         val position = position()

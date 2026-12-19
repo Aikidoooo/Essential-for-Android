@@ -10,10 +10,7 @@ import jp.essential.app.ui.GlassFeatureTitle
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import jp.essential.app.ui.rememberDecorativePhase
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -97,11 +94,12 @@ internal fun SnakeGameScreen(onBack: () -> Unit) {
     var foodCount by remember { mutableIntStateOf(0) }
     var bestScore by remember { mutableIntStateOf(preferences.getInt("best_score", 0)) }
     var xpAwarded by remember { mutableStateOf(false) }
-    val pulse by rememberInfiniteTransition(label = "snake-food-pulse").animateFloat(
+    val pulse = rememberDecorativePhase(
+        durationMillis = 650,
         initialValue = 0.82f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-        label = "snake-food-scale",
+        repeatMode = RepeatMode.Reverse,
+        enabled = status == SnakeStatus.Playing,
     )
     GamePlayXp("snake", status == SnakeStatus.Playing, 16)
     val score = foodCount * 10
@@ -222,7 +220,7 @@ internal fun SnakeGameScreen(onBack: () -> Unit) {
                     }
                 }
                 val foodCenter = Offset((food.column + 0.5f) * cellWidth, (food.row + 0.5f) * cellHeight)
-                drawCircle(Color(0xFFFF866F).copy(alpha = 0.17f), cellWidth * 0.47f * pulse, foodCenter)
+                drawCircle(Color(0xFFFF866F).copy(alpha = 0.17f), cellWidth * 0.47f * pulse.value, foodCenter)
                 drawCircle(Color(0xFFFF8B70), cellWidth * 0.29f, foodCenter)
                 snake.asReversed().forEachIndexed { index, cell ->
                     val inset = cellWidth * 0.09f

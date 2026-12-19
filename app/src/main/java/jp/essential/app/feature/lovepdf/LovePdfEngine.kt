@@ -158,30 +158,75 @@ internal class LovePdfEngine(private val context: Context) {
         val document = PdfDocument()
         try {
             items.forEachIndexed { idx, item ->
-                val bmp = PdfScanProEngine.decodeCorrectedSourceBitmap(context, item.uri, maxEdgePx = maxEdge)
+                val decodedBmp = PdfScanProEngine.decodeCorrectedSourceBitmap(context, item.uri, maxEdgePx = maxEdge)
+                val bmp = PdfScanProEngine.normalizeToSrgbOpaqueBitmap(decodedBmp)
+                if (bmp !== decodedBmp && !decodedBmp.isRecycled) decodedBmp.recycle()
                 try {
-                    val (pageW, pageH) = when (pageSize) {
-                        ImageToPdfPageSize.A4Auto -> if (bmp.width > bmp.height) 842 to 595 else 595 to 842
-                        ImageToPdfPageSize.A4Portrait -> 595 to 842
-                        ImageToPdfPageSize.FitImage -> {
-                            val scale = 595f / bmp.width.coerceAtLeast(1)
-                            595 to (bmp.height * scale).roundToInt().coerceIn(200, 1600)
+                    val imgW = bmp.width.coerceAtLeast(1)
+                    val imgH = bmp.height.coerceAtLeast(1)
+                    val aspect = imgH.toFloat() / imgW.toFloat()
+                    val isNoMargin = margin == ImageToPdfMargin.None
+                    val (pageW, pageH) = if (isNoMargin) {
+                        // 余白なし時は白帯・欠けを一切発生させないよう、ページ寸法を画像アスペクト比へ厳密に合わせる。
+                        when (pageSize) {
+                            ImageToPdfPageSize.A4Auto -> {
+                                if (imgW >= imgH) {
+                                    val w = 842
+                                    val h = (w * aspect).roundToInt().coerceAtLeast(1)
+                                    w to h
+                                } else {
+                                    val w = 595
+                                    val h = (w * aspect).roundToInt().coerceAtLeast(1)
+                                    w to h
+                                }
+                            }
+                            ImageToPdfPageSize.A4Portrait -> {
+                                val w = 595
+                                val h = (w * aspect).roundToInt().coerceAtLeast(1)
+                                w to h
+                            }
+                            ImageToPdfPageSize.FitImage -> {
+                                val w = 595
+                                val h = (w * aspect).roundToInt().coerceAtLeast(1)
+                                w to h
+                            }
+                        }
+                    } else {
+                        when (pageSize) {
+                            ImageToPdfPageSize.A4Auto -> if (imgW > imgH) 842 to 595 else 595 to 842
+                            ImageToPdfPageSize.A4Portrait -> 595 to 842
+                            ImageToPdfPageSize.FitImage -> {
+                                val padInt = margin.marginPt.roundToInt() * 2
+                                val innerW = 595
+                                val innerH = (innerW * aspect).roundToInt().coerceAtLeast(1)
+                                (innerW + padInt) to (innerH + padInt)
+                            }
                         }
                     }
-                    val pad = if (pageSize == ImageToPdfPageSize.FitImage) 0f else margin.marginPt
                     val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, idx + 1).create()
                     val page = document.startPage(pageInfo)
                     val canvas = page.canvas
-                    canvas.drawColor(Color.WHITE)
-                    val availW = (pageW - pad * 2f).coerceAtLeast(1f)
-                    val availH = (pageH - pad * 2f).coerceAtLeast(1f)
-                    val scale = min(availW / bmp.width.coerceAtLeast(1), availH / bmp.height.coerceAtLeast(1))
-                    val drawW = bmp.width * scale
-                    val drawH = bmp.height * scale
-                    val left = (pageW - drawW) / 2f
-                    val top = (pageH - drawH) / 2f
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                    canvas.drawBitmap(bmp, null, RectF(left, top, left + drawW, top + drawH), paint)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        alpha = 255
+                        colorFilter = null
+                        xfermode = null
+                        isDither = false
+                    }
+                    if (isNoMargin) {
+                        // 余白ゼロ保証：丸め誤差による端の白スジも残らないようページ全面へぴったり描画する。
+                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()), paint)
+                    } else {
+                        val pad = margin.marginPt
+                        canvas.drawColor(Color.WHITE)
+                        val availW = (pageW - pad * 2f).coerceAtLeast(1f)
+                        val availH = (pageH - pad * 2f).coerceAtLeast(1f)
+                        val scale = min(availW / imgW.toFloat(), availH / imgH.toFloat())
+                        val drawW = imgW * scale
+                        val drawH = imgH * scale
+                        val left = (pageW - drawW) / 2f
+                        val top = (pageH - drawH) / 2f
+                        canvas.drawBitmap(bmp, null, RectF(left, top, left + drawW, top + drawH), paint)
+                    }
                     document.finishPage(page)
                 } finally {
                     bmp.recycle()
@@ -689,7 +734,7 @@ internal class LovePdfEngine(private val context: Context) {
             return@withContext imagesToPdf(
                 items = listOf(imgItem),
                 pageSize = ImageToPdfPageSize.A4Auto,
-                margin = ImageToPdfMargin.Standard,
+                margin = ImageToPdfMargin.None,
                 highQuality = true,
             ).copy(suggestedName = "${sourceName.substringBeforeLast('.').ifBlank { "Essential-Image" }}.pdf")
         }

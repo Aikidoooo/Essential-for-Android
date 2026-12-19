@@ -124,12 +124,14 @@ internal fun ProgressiveWidget(index: Int, modifier: Modifier = Modifier, conten
         modifier
             .then(Modifier.semantics { this[ProgressiveMotionFraction] = progress.value })
             .onGloballyPositioned { coordinates ->
+                if (eagerMotion || revealed || motionCompleted || motionPending) return@onGloballyPositioned
                 val bounds = coordinates.boundsInWindow()
                 val viewportWidth = rootView.width.toFloat()
                 val viewportHeight = rootView.height.toFloat()
-                visibleInViewport = viewportWidth > 0f && viewportHeight > 0f &&
+                val visible = viewportWidth > 0f && viewportHeight > 0f &&
                     bounds.right > 0f && bounds.left < viewportWidth &&
                     bounds.bottom > 0f && bounds.top < viewportHeight
+                if (visibleInViewport != visible) visibleInViewport = visible
             }
             .graphicsLayer {
                 val fraction = progress.value

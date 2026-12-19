@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -211,43 +212,49 @@ internal fun Modifier.liquidGlass(shape: Shape, drawBorder: Boolean = true, samp
             coordinates = it
             layoutOrigin = it.positionInWindow()
         } else Modifier)
-        .drawWithContent {
-            if (backdrop != null) {
-                val lastOrigin = layoutOrigin
-                val origin = coordinates?.takeIf { it.isAttached }?.positionInWindow() ?: lastOrigin
-                val backdropOrigin = backdrop.origin()
-                val liveCoordinates = coordinates?.takeIf { it.isAttached }
-                val scaleX = liveCoordinates?.let { (it.localToWindow(Offset(1f, 0f)).x - origin.x).coerceAtLeast(.01f) } ?: 1f
-                val scaleY = liveCoordinates?.let { (it.localToWindow(Offset(0f, 1f)).y - origin.y).coerceAtLeast(.01f) } ?: 1f
-                withTransform({
-                    translate((backdropOrigin.x - origin.x) / scaleX, (backdropOrigin.y - origin.y) / scaleY)
-                    scale(1f / scaleX, 1f / scaleY, pivot = Offset.Zero)
-                }) { drawLayer(backdrop.blurredLayer) }
-            }
-            drawRect(scrim)
-            drawRect(tint)
-            drawRect(sheen)
-            // 左上コーナーからの柔らかいクッション光散乱と内縁のフェザー光彩を重ねる。
-            if (size.minDimension > 4f) {
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(
-                            glowColor.copy(alpha = if (dark) 0.08f else 0.14f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(size.width * 0.16f, size.height * 0.08f),
-                        radius = size.maxDimension * 0.85f,
+        .drawWithCache {
+            val cushionBrush = if (size.minDimension > 4f) {
+                Brush.radialGradient(
+                    listOf(
+                        glowColor.copy(alpha = if (dark) 0.08f else 0.14f),
+                        Color.Transparent,
                     ),
+                    center = Offset(size.width * 0.16f, size.height * 0.08f),
+                    radius = size.maxDimension * 0.85f,
                 )
+            } else null
+            val cachedOutline = if (drawBorder) shape.createOutline(size, layoutDirection, this) else null
+            val cachedStroke = if (drawBorder) Stroke(width = 2.4.dp.toPx()) else null
+            val cachedStrokeColor = glowColor.copy(alpha = if (dark) 0.06f else 0.12f)
+            onDrawWithContent {
+                if (backdrop != null) {
+                    val lastOrigin = layoutOrigin
+                    val liveCoordinates = coordinates?.takeIf { it.isAttached }
+                    val origin = liveCoordinates?.positionInWindow() ?: lastOrigin
+                    val backdropOrigin = backdrop.origin()
+                    val scaleX = liveCoordinates?.let { (it.localToWindow(Offset(1f, 0f)).x - origin.x).coerceAtLeast(.01f) } ?: 1f
+                    val scaleY = liveCoordinates?.let { (it.localToWindow(Offset(0f, 1f)).y - origin.y).coerceAtLeast(.01f) } ?: 1f
+                    withTransform({
+                        translate((backdropOrigin.x - origin.x) / scaleX, (backdropOrigin.y - origin.y) / scaleY)
+                        scale(1f / scaleX, 1f / scaleY, pivot = Offset.Zero)
+                    }) { drawLayer(backdrop.blurredLayer) }
+                }
+                drawRect(scrim)
+                drawRect(tint)
+                drawRect(sheen)
+                // 左上コーナーからの柔らかいクッション光散乱と内縁のフェザー光彩を重ねる。
+                if (cushionBrush != null) {
+                    drawRect(cushionBrush)
+                }
+                if (cachedOutline != null && cachedStroke != null) {
+                    drawOutline(
+                        outline = cachedOutline,
+                        color = cachedStrokeColor,
+                        style = cachedStroke,
+                    )
+                }
+                drawContent()
             }
-            if (drawBorder) {
-                drawOutline(
-                    outline = shape.createOutline(size, layoutDirection, this),
-                    color = glowColor.copy(alpha = if (dark) 0.06f else 0.12f),
-                    style = Stroke(width = 2.4.dp.toPx()),
-                )
-            }
-            drawContent()
         }
         .then(if (drawRimOnTop) Modifier else rim)
 }

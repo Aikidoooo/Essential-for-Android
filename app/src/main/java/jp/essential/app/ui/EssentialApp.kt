@@ -752,6 +752,10 @@ internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultBac
     val phase = rememberDecorativePhase(56_000, enabled = motionEnabled)
     val effectPaths = remember { List(3) { androidx.compose.ui.graphics.Path() } }
 
+    val firstGlowBrush = remember { arrayOfNulls<Brush>(1) }
+    val secondGlowBrush = remember { arrayOfNulls<Brush>(1) }
+    val cachedGlowKey = remember { arrayOfNulls<Any>(3) }
+
     Canvas(modifier = Modifier.fillMaxSize()) {
         val angle = phase.value * 2f * kotlin.math.PI.toFloat()
         val horizontal = .32f + .12f * kotlin.math.sin(angle)
@@ -764,24 +768,24 @@ internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultBac
             start = Offset(size.width * (-.12f + .10f * kotlin.math.sin(angle)), 0f),
             end = Offset(size.width * (1.12f + .10f * kotlin.math.cos(angle)), size.height),
         )) else drawRect(Brush.linearGradient(listOf(iconStart, bottom), Offset.Zero, Offset(size.width, size.height)))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(firstGlow, Color.Transparent),
-                center = Offset(size.width * horizontal, size.height * vertical),
-                radius = size.maxDimension * 0.80f,
-            ),
-            radius = size.maxDimension * 0.80f,
-            center = Offset(size.width * horizontal, size.height * vertical),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(secondGlow, Color.Transparent),
-                center = Offset(size.width * (1f - horizontal), size.height * (1f - vertical)),
-                radius = size.maxDimension * 0.72f,
-            ),
-            radius = size.maxDimension * 0.72f,
-            center = Offset(size.width * (1f - horizontal), size.height * (1f - vertical)),
-        )
+        val dim = size.maxDimension
+        val r1 = dim * 0.80f
+        val r2 = dim * 0.72f
+        if (cachedGlowKey[0] != dim || cachedGlowKey[1] != firstGlow || cachedGlowKey[2] != secondGlow) {
+            cachedGlowKey[0] = dim
+            cachedGlowKey[1] = firstGlow
+            cachedGlowKey[2] = secondGlow
+            firstGlowBrush[0] = Brush.radialGradient(colors = listOf(firstGlow, Color.Transparent), center = Offset.Zero, radius = r1)
+            secondGlowBrush[0] = Brush.radialGradient(colors = listOf(secondGlow, Color.Transparent), center = Offset.Zero, radius = r2)
+        }
+        drawContext.canvas.save()
+        drawContext.canvas.translate(size.width * horizontal, size.height * vertical)
+        drawCircle(brush = firstGlowBrush[0]!!, radius = r1, center = Offset.Zero)
+        drawContext.canvas.restore()
+        drawContext.canvas.save()
+        drawContext.canvas.translate(size.width * (1f - horizontal), size.height * (1f - vertical))
+        drawCircle(brush = secondGlowBrush[0]!!, radius = r2, center = Offset.Zero)
+        drawContext.canvas.restore()
         if (appIcon.id == "violet") {
             // 紫の粒子は画面内の異なる位置でゆっくり上下左右へ漂う。
             for (index in 0 until 36) {

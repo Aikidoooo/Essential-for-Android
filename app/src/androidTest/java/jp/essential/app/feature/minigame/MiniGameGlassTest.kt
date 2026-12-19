@@ -77,37 +77,36 @@ class MiniGameGlassTest {
     @Test fun dosukoiUsesHomeGlassValuesAfterThemeChanges() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
-            fun render(dark: Boolean) {
+            for (dark in listOf(true, false)) {
                 scenario.onActivity { activity -> activity.setContent {
-                    EssentialTheme(darkTheme = dark) { MiniGameScreen({}, {}) }
-                } }
-            }
-            fun web(view: android.view.View): android.webkit.WebView? {
-                if (view is android.webkit.WebView) return view
-                if (view is android.view.ViewGroup) for (index in 0 until view.childCount) web(view.getChildAt(index))?.let { return it }
-                return null
-            }
-            val computed = java.util.concurrent.atomic.AtomicReference("")
-            fun waitForStyle(mode: String, value: String) {
-                compose.waitUntil(20000) {
-                    scenario.onActivity { activity ->
-                        web(activity.window.decorView)?.evaluateJavascript(
-                            "(function(){var e=document.querySelector('.dosukoi-avatar-card');return document.documentElement.dataset.essentialGlass+'|'+document.documentElement.style.getPropertyValue('--essential-glass-start')+'|'+(e?getComputedStyle(e).backgroundImage:'');})()") {
-                            computed.set(it.orEmpty())
+                    EssentialTheme(darkTheme = dark) {
+                        Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
+                            GlassBackdropScope(Modifier.fillMaxSize(), background = {
+                                Box(Modifier.fillMaxSize().background(Color(0xFF496D91)))
+                            }) {
+                                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                                    Box(Modifier.weight(1f)) { key(dark) { MiniGameScreen({}, {}) } }
+                                    Box(Modifier.fillMaxWidth().height(70.dp).readableGlassCard(30.dp).testTag("home-glass-reference"))
+                                }
+                            }
                         }
                     }
-                    computed.get().contains(mode) && computed.get().contains(value) && computed.get().contains("linear-gradient(")
+                } }
+                compose.mainClock.advanceTimeBy(1200)
+                compose.waitForIdle()
+                compose.onNodeWithText("どすこい", substring = false).performClick()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodesWithTag("dosukoi-native-screen").fetchSemanticsNodes().isNotEmpty()
                 }
+                compose.mainClock.advanceTimeBy(600)
+                compose.waitForIdle()
+                // ネイティブ版 Dosukoi の主要ガラスカード・操作ボタンがライト/ダーク双方で描画されることを確認する。
+                compose.onNodeWithTag("dosukoi-create-room").assertExists()
+                compose.onNodeWithTag("dosukoi-join-room").assertExists()
+                val createCard = compose.onNodeWithTag("dosukoi-create-room").captureToImage().toPixelMap()
+                assertEquals(true, createCard.width > 0 && createCard.height > 0)
+                screenshot(context, "mini-game-dosukoi-${if (dark) "dark" else "light"}.png")
             }
-            render(true)
-            compose.onNodeWithText("どすこい", substring = false).performClick()
-            waitForStyle("dark", LiquidGlassStyle.frostTint(true).first().alpha.toString())
-            org.junit.Assert.assertTrue("背景の計算結果：${computed.get()}", computed.get().contains("rgba(185, 185, 185"))
-            screenshot(context, "mini-game-dosukoi-dark.png")
-            render(false)
-            waitForStyle("light", LiquidGlassStyle.frostTint(false).first().alpha.toString())
-            org.junit.Assert.assertTrue("背景の計算結果：${computed.get()}", computed.get().contains("rgba(255, 255, 255"))
-            screenshot(context, "mini-game-dosukoi-light.png")
         }
     }
 

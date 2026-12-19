@@ -1,0 +1,613 @@
+package jp.essential.app.feature.minigame
+
+import org.json.JSONObject
+import java.text.Normalizer
+import java.util.UUID
+
+/** どすこい新システムの画面状態。 */
+internal enum class DosukoiScreenStage {
+    Menu,
+    Waiting,
+    Playing,
+}
+
+/** どすこい対戦のフェーズ種別（Web版 Firebase スキーマと完全互換）。 */
+internal object DosukoiPhase {
+    const val WAITING = "waiting"
+    const val DOSUKOI = "dosukoi"
+    const val NUMBER = "number"
+    const val WORD = "word"
+    const val RESULT = "result"
+}
+
+/** どすこいの参加者1名分の状態。 */
+internal data class DosukoiPlayer(
+    val peerId: String,
+    val name: String,
+    val icon: String,
+    val isHost: Boolean = false,
+    val selectedNumber: Int? = null,
+    val hasSubmittedWord: Boolean = false,
+    val status: String = "online",
+)
+
+/** 提出された回答1件分の状態（投票情報を含む）。 */
+internal data class DosukoiAnswer(
+    val id: String,
+    val peerId: String,
+    val word: String,
+    val status: String, // "pending" | "approved" | "rejected"
+    val timestamp: Long,
+    val votes: Map<String, String> = emptyMap(),
+) {
+    val approvals: List<String> get() = votes.filterValues { it == "approve" }.keys.toList()
+    val rejections: List<String> get() = votes.filterValues { it == "reject" }.keys.toList()
+}
+
+/** 定型文メッセージ1件分。 */
+internal data class DosukoiPhraseMessage(
+    val seq: Long,
+    val choice: Int,
+    val senderId: String,
+    val atMillis: Long,
+)
+
+/** Firebase RTDB 上の `gameData` スナップショット。 */
+internal data class DosukoiGameData(
+    val phase: String = DosukoiPhase.WAITING,
+    val starter: String = "",
+    val round: String = "",
+    val char: String = "",
+    val count: Int? = null,
+    val numbers: Map<String, Int> = emptyMap(),
+    val total: Int = 0,
+    val answers: Map<String, DosukoiAnswer> = emptyMap(),
+    val answerSequence: Long? = null,
+    val departedWords: Map<String, String> = emptyMap(),
+    val loserId: String = "",
+    val loserName: String = "",
+)
+
+/** Firebase RTDB 上のルーム全体状態。 */
+internal data class DosukoiRoomState(
+    val hostId: String = "",
+    val createdAt: Any? = null,
+    val gameStatus: String = "waiting",
+    val players: Map<String, DosukoiPlayer> = emptyMap(),
+    val offline: Map<String, Long> = emptyMap(),
+    val rejectedWords: Map<String, String> = emptyMap(),
+    val phrases: Map<String, DosukoiPhraseMessage> = emptyMap(),
+    val phraseSequence: Long = 0L,
+    val gameData: DosukoiGameData? = null,
+)
+
+/** 接続状態表示用の列挙型。 */
+internal enum class DosukoiConnectionStatus {
+    Connecting,
+    Online,
+    Reconnecting,
+    Offline,
+}
+
+/** どすこい新システムの純粋ゲームルール・正規化・互換JSON変換。 */
+internal object DosukoiRules {
+
+    const val MAX_PLAYERS = 10
+    const val OFFLINE_GRACE_MS = 30_000L
+    const val PHRASE_TTL_MS = 10_000L
+
+    /** ランダム1文字ボタンで使う44文字（Web版と同一）。 */
+    val ALLOWED_CHARS: List<String> = listOf(
+        "あ", "い", "う", "え", "お", "か", "き", "く", "け", "こ",
+        "さ", "し", "す", "せ", "そ", "た", "ち", "つ", "て", "と",
+        "な", "に", "ね", "の", "は", "ひ", "ふ", "へ", "ほ", "ま",
+        "み", "む", "め", "も", "や", "ゆ", "よ", "ら", "り", "る",
+        "れ", "ろ", "わ",
+    )
+
+    /** 頭文字に使用できない文字（Web版と同一）。 */
+    val PROHIBITED_CHARS: Set<String> = setOf("ぬ", "を", "ん", "っ", "ぁ", "ぃ", "ぅ", "ぇ", "ぉ")
+
+    /** 定型文8種（インデックスのみ送信する完全互換仕様）。 */
+    val PHRASES: List<String> = listOf(
+        "でなかった...",
+        "ナイス！",
+        "それはちゃうくね笑",
+        "???",
+        "なんで負けたのか明日までに考えといてください",
+        "lol",
+        "おっそwwwww",
+        "わからないの？？",
+    )
+
+    /** アバター選択肢。 */
+    val AVATAR_CHOICES: List<String> = listOf("😊", "😎", "🔥", "🌸", "🐱", "🦊", "🐼", "⚡️", "🌊", "🎯")
+
+    /** 6桁英数字大文字のルームコードを生成する。 */
+    fun generateRoomCode(): String {
+        val chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        val sb = StringBuilder(6)
+        repeat(6) {
+            sb.append(chars[(Math.random() * chars.length).toInt().coerceIn(0, chars.lastIndex)])
+        }
+        return sb.toString()
+    }
+
+    /** プレイヤー人数に応じた選択可能な数字範囲を返す。 */
+    fun numberRangeForPlayerCount(playerCount: Int): IntRange {
+        return when (playerCount) {
+            2 -> 1..6
+            3 -> 1..4
+            4 -> 1..3
+            5 -> 0..3
+            else -> 0..2
+        }
+    }
+
+    /** 全角・半角、英字大小、カタカナ・ひらがな差を吸収する照合キー。 */
+    fun wordKey(word: String): String {
+        val normalized = Normalizer.normalize(word, Normalizer.Form.NFKC).lowercase()
+        val out = StringBuilder(normalized.length)
+        for (ch in normalized) {
+            if (ch in 'ァ'..'ヶ') {
+                out.append((ch.code - 0x60).toChar())
+            } else {
+                out.append(ch)
+            }
+        }
+        return out.toString()
+    }
+
+    /** 入力文字列をどすこい用のNFC正規化・空白除去文字列へ整える。 */
+    fun normalizeWordInput(raw: String, maxLength: Int? = null): String {
+        val cleaned = Normalizer.normalize(raw, Normalizer.Form.NFC)
+            .filterNot { it.isWhitespace() }
+        return if (maxLength != null && maxLength > 0) cleaned.take(maxLength) else cleaned
+    }
+
+    /** ルームコード入力を6桁の英数字大文字へ正規化する。 */
+    fun normalizeRoomCode(raw: String): String {
+        return Normalizer.normalize(raw, Normalizer.Form.NFKC)
+            .uppercase()
+            .filter { it in 'A'..'Z' || it in '0'..'9' }
+            .take(6)
+    }
+
+    /** 頭文字1文字のバリデーション。問題なければ null、不正ならエラーメッセージを返す。 */
+    fun validateDosukoiChar(raw: String): String? {
+        val char = normalizeWordInput(raw).take(1)
+        if (char.isEmpty()) return "ひらがなかカタカナを1文字入力してください"
+        val ch = char[0]
+        val isKana = ch in 'ぁ'..'ゖ' || ch in 'ァ'..'ヶ' || ch == 'ー'
+        if (!isKana) return "ひらがなかカタカナを入力してください"
+        if (wordKey(char) in PROHIBITED_CHARS) return "「$char」は使用できません"
+        return null
+    }
+
+    /** 回答単語のバリデーション。問題なければ null、不正ならエラーメッセージを返す。 */
+    fun validateAnswerWord(
+        word: String,
+        requiredChar: String,
+        requiredLength: Int,
+        answers: Collection<DosukoiAnswer>,
+        departedWords: Map<String, String>,
+        rejectedWords: Map<String, String>,
+    ): String? {
+        if (word.length != requiredLength) return "${requiredLength}文字ではありません"
+        if (!wordKey(word).startsWith(wordKey(requiredChar))) return "「$requiredChar」から始まっていません"
+        if (wasRejected(word, rejectedWords)) {
+            return "この言葉はこの部屋ですでに却下されています。別の言葉を入力してください"
+        }
+        if (alreadyUsed(word, answers, departedWords)) {
+            return "この言葉はこのラウンドですでに使われています"
+        }
+        return null
+    }
+
+    fun wasRejected(word: String, rejectedWords: Map<String, String>): Boolean {
+        val key = wordKey(word)
+        return rejectedWords.values.any { wordKey(it) == key }
+    }
+
+    fun alreadyUsed(
+        word: String,
+        answers: Collection<DosukoiAnswer>,
+        departedWords: Map<String, String>,
+    ): Boolean {
+        val key = wordKey(word)
+        return answers.any { wordKey(it.word) == key } ||
+            departedWords.values.any { wordKey(it) == key }
+    }
+
+    /** 切断猶予を超過した参加者を削除する。 */
+    fun expireOffline(room: DosukoiRoomState, nowMs: Long): Pair<DosukoiRoomState, Boolean> {
+        if (room.offline.isEmpty()) return room to false
+        val nextPlayers = room.players.toMutableMap()
+        val nextOffline = room.offline.toMutableMap()
+        var changed = false
+        for ((id, at) in room.offline) {
+            if (id !in nextPlayers || nowMs - at >= OFFLINE_GRACE_MS) {
+                if (nextPlayers.remove(id) != null) changed = true
+                nextOffline.remove(id)
+                changed = true
+            }
+        }
+        return if (changed) {
+            room.copy(players = nextPlayers, offline = nextOffline) to true
+        } else {
+            room to false
+        }
+    }
+
+    /**
+     * Web版 `FirebaseClient.reconcile` と完全同一のルーム状態調停処理。
+     * ホスト継承・人数不足リセット・数字範囲再調整・投票集計・敗者確定を一括実行する。
+     */
+    fun reconcile(room: DosukoiRoomState): DosukoiRoomState? {
+        val players = room.players
+        val ids = players.keys.sorted()
+        if (ids.isEmpty()) return null
+
+        val hostId = if (room.hostId in players) room.hostId else ids.first()
+        if (ids.size < 2) {
+            return room.copy(
+                hostId = hostId,
+                gameStatus = "waiting",
+                phrases = emptyMap(),
+                gameData = null,
+            )
+        }
+
+        val game = room.gameData ?: return room.copy(hostId = hostId)
+        if (game.phase.isEmpty() || game.phase == DosukoiPhase.RESULT || game.phase == DosukoiPhase.WAITING) {
+            return room.copy(hostId = hostId)
+        }
+
+        val starter = if (game.starter in players) game.starter else hostId
+        var nextGame = game.copy(starter = starter)
+
+        if (nextGame.phase == DosukoiPhase.NUMBER) {
+            val range = numberRangeForPlayerCount(ids.size)
+            val nextNumbers = nextGame.numbers.filter { (id, value) ->
+                id in players && (nextGame.count == ids.size || value in range)
+            }
+            nextGame = nextGame.copy(count = ids.size, numbers = nextNumbers)
+            if (ids.all { it in nextNumbers }) {
+                val total = ids.sumOf { nextNumbers[it] ?: 0 }
+                nextGame = if (total > 0) {
+                    nextGame.copy(total = total, phase = DosukoiPhase.WORD)
+                } else {
+                    nextGame.copy(total = 0, numbers = emptyMap())
+                }
+            }
+        }
+
+        if (nextGame.phase != DosukoiPhase.WORD) {
+            return room.copy(hostId = hostId, gameData = nextGame)
+        }
+
+        val cleared = HashSet<String>()
+        val nextAnswers = LinkedHashMap<String, DosukoiAnswer>()
+        val nextDeparted = nextGame.departedWords.toMutableMap()
+        val nextRejected = room.rejectedWords.toMutableMap()
+
+        for ((key, answer) in nextGame.answers) {
+            if (answer.peerId !in players) {
+                nextDeparted[key] = answer.word
+                continue
+            }
+            var updatedAnswer = answer
+            if (updatedAnswer.status == "pending") {
+                val validVotes = updatedAnswer.votes.filterKeys { it in players && it != updatedAnswer.peerId }
+                val required = minOf(2, ids.size - 1)
+                val yesCount = validVotes.values.count { it == "approve" }
+                val nextStatus = when {
+                    yesCount >= required -> "approved"
+                    validVotes.size - yesCount >= required || validVotes.size == ids.size - 1 -> "rejected"
+                    else -> "pending"
+                }
+                updatedAnswer = updatedAnswer.copy(votes = validVotes, status = nextStatus)
+            }
+            if (updatedAnswer.status == "rejected") {
+                nextRejected[key] = updatedAnswer.word
+            }
+            if (updatedAnswer.status == "approved") {
+                cleared.add(updatedAnswer.peerId)
+            }
+            nextAnswers[key] = updatedAnswer
+        }
+
+        val remaining = ids.filter { it !in cleared }
+        if (remaining.size <= 1) {
+            val loserId = remaining.firstOrNull().orEmpty()
+            val loserName = players[loserId]?.name.orEmpty()
+            nextGame = nextGame.copy(
+                phase = DosukoiPhase.RESULT,
+                answers = nextAnswers,
+                departedWords = nextDeparted,
+                loserId = loserId,
+                loserName = loserName,
+            )
+        } else {
+            nextGame = nextGame.copy(
+                answers = nextAnswers,
+                departedWords = nextDeparted,
+            )
+        }
+
+        return room.copy(
+            hostId = hostId,
+            rejectedWords = nextRejected,
+            gameData = nextGame,
+        )
+    }
+
+    /** 投票キューを返す（未勝ち抜け優先 → 送信順）。 */
+    fun voteQueue(answers: Collection<DosukoiAnswer>, myPeerId: String): List<DosukoiAnswer> {
+        val cleared = answers.filter { it.status == "approved" }.map { it.peerId }.toSet()
+        return answers
+            .filter { it.status == "pending" && it.peerId != myPeerId && myPeerId !in it.votes }
+            .sortedWith(
+                compareBy<DosukoiAnswer>(
+                    { if (it.peerId in cleared) 1 else 0 },
+                    { it.timestamp },
+                    { it.id },
+                ),
+            )
+    }
+
+    /** 表示用の回答ログ順を返す（未勝ち抜け優先、保留中は送信順、承認済みは新着順）。 */
+    fun sortAnswersForDisplay(answers: Collection<DosukoiAnswer>): List<DosukoiAnswer> {
+        val cleared = answers.filter { it.status == "approved" }.map { it.peerId }.toSet()
+        return answers
+            .filter { it.status != "rejected" }
+            .sortedWith { a, b ->
+                val pDiff = (if (a.peerId in cleared) 1 else 0) - (if (b.peerId in cleared) 1 else 0)
+                if (pDiff != 0) return@sortedWith pDiff
+                val sDiff = (if (a.status == "approved") 1 else 0) - (if (b.status == "approved") 1 else 0)
+                if (sDiff != 0) return@sortedWith sDiff
+                if (a.status == "pending") {
+                    val tDiff = a.timestamp.compareTo(b.timestamp)
+                    if (tDiff != 0) tDiff else a.id.compareTo(b.id)
+                } else {
+                    val tDiff = b.timestamp.compareTo(a.timestamp)
+                    if (tDiff != 0) tDiff else b.id.compareTo(a.id)
+                }
+            }
+    }
+
+    /** Firebase RTDB JSON オブジェクトを `DosukoiRoomState` へ変換する。 */
+    fun parseRoomJson(obj: JSONObject?): DosukoiRoomState? {
+        if (obj == null) return null
+        val playersObj = obj.optJSONObject("players") ?: return null
+        val hostId = obj.optString("hostId", "")
+        val gameDataObj = obj.optJSONObject("gameData")
+        val numbersMap = HashMap<String, Int>()
+        gameDataObj?.optJSONObject("numbers")?.let { numObj ->
+            val keys = numObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!numObj.isNull(k)) numbersMap[k] = numObj.optInt(k)
+            }
+        }
+
+        val answersMap = LinkedHashMap<String, DosukoiAnswer>()
+        gameDataObj?.optJSONObject("answers")?.let { ansObj ->
+            val keys = ansObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val a = ansObj.optJSONObject(k) ?: continue
+                val votes = HashMap<String, String>()
+                a.optJSONObject("votes")?.let { vObj ->
+                    val vKeys = vObj.keys()
+                    while (vKeys.hasNext()) {
+                        val vk = vKeys.next()
+                        votes[vk] = vObj.optString(vk, "")
+                    }
+                }
+                answersMap[k] = DosukoiAnswer(
+                    id = k,
+                    peerId = a.optString("peerId", ""),
+                    word = a.optString("word", ""),
+                    status = a.optString("status", "pending"),
+                    timestamp = a.optLong("timestamp", 0L),
+                    votes = votes,
+                )
+            }
+        }
+        val approvedPeers = answersMap.values.filter { it.status == "approved" }.map { it.peerId }.toSet()
+
+        val playersMap = LinkedHashMap<String, DosukoiPlayer>()
+        val pKeys = playersObj.keys()
+        while (pKeys.hasNext()) {
+            val id = pKeys.next()
+            val p = playersObj.optJSONObject(id) ?: continue
+            val displayName = p.optString("name", "").ifBlank { p.optString("nickname", "Player") }
+            val avatar = p.optString("icon", "").ifBlank { p.optString("emoji", "😊") }
+            playersMap[id] = DosukoiPlayer(
+                peerId = id,
+                name = displayName,
+                icon = avatar,
+                isHost = id == hostId,
+                selectedNumber = numbersMap[id],
+                hasSubmittedWord = id in approvedPeers,
+                status = p.optString("status", "online"),
+            )
+        }
+        if (playersMap.isEmpty()) return null
+
+        val offlineMap = HashMap<String, Long>()
+        obj.optJSONObject("offline")?.let { offObj ->
+            val keys = offObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                offlineMap[k] = offObj.optLong(k, 0L)
+            }
+        }
+
+        val rejectedMap = HashMap<String, String>()
+        obj.optJSONObject("rejectedWords")?.let { rejObj ->
+            val keys = rejObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                rejectedMap[k] = rejObj.optString(k, "")
+            }
+        }
+
+        val departedMap = HashMap<String, String>()
+        gameDataObj?.optJSONObject("departedWords")?.let { depObj ->
+            val keys = depObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                departedMap[k] = depObj.optString(k, "")
+            }
+        }
+
+        val phrasesMap = HashMap<String, DosukoiPhraseMessage>()
+        obj.optJSONObject("phrases")?.let { phObj ->
+            val keys = phObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val m = phObj.optJSONObject(k) ?: continue
+                phrasesMap[k] = DosukoiPhraseMessage(
+                    seq = m.optLong("seq", 0L),
+                    choice = m.optInt("choice", -1),
+                    senderId = m.optString("sender", ""),
+                    atMillis = m.optLong("at", 0L),
+                )
+            }
+        }
+
+        val parsedGame = gameDataObj?.let { g ->
+            DosukoiGameData(
+                phase = g.optString("phase", DosukoiPhase.WAITING),
+                starter = g.optString("starter", ""),
+                round = g.optString("round", ""),
+                char = g.optString("char", ""),
+                count = if (g.has("count") && !g.isNull("count")) g.optInt("count") else null,
+                numbers = numbersMap,
+                total = g.optInt("total", 0),
+                answers = answersMap,
+                answerSequence = if (g.has("answerSequence") && !g.isNull("answerSequence")) g.optLong("answerSequence") else null,
+                departedWords = departedMap,
+                loserId = g.optString("loserId", ""),
+                loserName = g.optString("loserName", ""),
+            )
+        }
+
+        return DosukoiRoomState(
+            hostId = hostId,
+            createdAt = obj.opt("createdAt"),
+            gameStatus = obj.optString("gameStatus", "waiting"),
+            players = playersMap,
+            offline = offlineMap,
+            rejectedWords = rejectedMap,
+            phrases = phrasesMap,
+            phraseSequence = obj.optLong("phraseSequence", 0L),
+            gameData = parsedGame,
+        )
+    }
+
+    /** `DosukoiRoomState` を Firebase RTDB 互換の JSON オブジェクトへシリアライズする。 */
+    fun toRoomJson(room: DosukoiRoomState): JSONObject {
+        val root = JSONObject()
+        root.put("hostId", room.hostId)
+        room.createdAt?.let { root.put("createdAt", it) }
+        root.put("gameStatus", room.gameStatus)
+
+        val playersObj = JSONObject()
+        room.players.forEach { (id, p) ->
+            playersObj.put(
+                id,
+                JSONObject().apply {
+                    put("name", p.name)
+                    put("icon", p.icon)
+                    put("peerId", id)
+                    put("status", p.status)
+                },
+            )
+        }
+        root.put("players", playersObj)
+
+        if (room.offline.isNotEmpty()) {
+            val offObj = JSONObject()
+            room.offline.forEach { (k, v) -> offObj.put(k, v) }
+            root.put("offline", offObj)
+        }
+
+        if (room.rejectedWords.isNotEmpty()) {
+            val rejObj = JSONObject()
+            room.rejectedWords.forEach { (k, v) -> rejObj.put(k, v) }
+            root.put("rejectedWords", rejObj)
+        }
+
+        if (room.phraseSequence > 0L) {
+            root.put("phraseSequence", room.phraseSequence)
+        }
+        if (room.phrases.isNotEmpty()) {
+            val phObj = JSONObject()
+            room.phrases.forEach { (k, m) ->
+                phObj.put(
+                    k,
+                    JSONObject().apply {
+                        put("seq", m.seq)
+                        put("choice", m.choice)
+                        put("sender", m.senderId)
+                        put("at", m.atMillis)
+                    },
+                )
+            }
+            root.put("phrases", phObj)
+        }
+
+        room.gameData?.let { g ->
+            val gObj = JSONObject().apply {
+                put("phase", g.phase)
+                if (g.starter.isNotEmpty()) put("starter", g.starter)
+                if (g.round.isNotEmpty()) put("round", g.round)
+                if (g.char.isNotEmpty()) put("char", g.char)
+                g.count?.let { put("count", it) }
+                if (g.total > 0) put("total", g.total)
+                g.answerSequence?.let { put("answerSequence", it) }
+                if (g.loserId.isNotEmpty()) put("loserId", g.loserId)
+                if (g.loserName.isNotEmpty()) put("loserName", g.loserName)
+                if (g.numbers.isNotEmpty()) {
+                    val numObj = JSONObject()
+                    g.numbers.forEach { (k, v) -> numObj.put(k, v) }
+                    put("numbers", numObj)
+                }
+                if (g.departedWords.isNotEmpty()) {
+                    val depObj = JSONObject()
+                    g.departedWords.forEach { (k, v) -> depObj.put(k, v) }
+                    put("departedWords", depObj)
+                }
+                if (g.answers.isNotEmpty()) {
+                    val ansObj = JSONObject()
+                    g.answers.forEach { (k, a) ->
+                        ansObj.put(
+                            k,
+                            JSONObject().apply {
+                                put("peerId", a.peerId)
+                                put("word", a.word)
+                                put("status", a.status)
+                                put("timestamp", a.timestamp)
+                                if (a.votes.isNotEmpty()) {
+                                    val vObj = JSONObject()
+                                    a.votes.forEach { (vk, vv) -> vObj.put(vk, vv) }
+                                    put("votes", vObj)
+                                }
+                            },
+                        )
+                    }
+                    put("answers", ansObj)
+                }
+            }
+            root.put("gameData", gObj)
+        }
+
+        return root
+    }
+
+    /** 新しいランダムIDを生成する。 */
+    fun newId(): String = UUID.randomUUID().toString()
+}

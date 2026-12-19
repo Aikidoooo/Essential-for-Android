@@ -11,9 +11,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import jp.essential.app.ui.theme.LocalEssentialDark
 import kotlin.math.cos
 import kotlin.math.sin
@@ -21,18 +18,12 @@ import kotlin.math.sin
 /** 設定の背面だけをゆっくり動かし、前面の配置と操作を変えない。 */
 @Composable
 internal fun SettingsGradientBackground() {
-    val owner = LocalLifecycleOwner.current
-    var active by remember(owner) { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { _, _ -> active = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
-        owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer) }
-    }
-    val phase = if (active) {
-        val transition = rememberInfiniteTransition(label = "設定背景の流れ")
-        transition.animateFloat(0f, (Math.PI * 2).toFloat(),
-            infiniteRepeatable(tween(24_000, easing = LinearEasing), RepeatMode.Restart), label = "設定背景の周期")
-    } else remember { mutableFloatStateOf(0f) }
+    val phase = rememberDecorativePhase(
+        durationMillis = 24_000,
+        initialValue = 0f,
+        targetValue = (Math.PI * 2).toFloat(),
+        repeatMode = RepeatMode.Restart,
+    )
     val dark = LocalEssentialDark.current
     val base = if (dark) MaterialTheme.colorScheme.background else Color(0xFFFBEFF8)
     Box(Modifier.fillMaxSize().drawWithCache {

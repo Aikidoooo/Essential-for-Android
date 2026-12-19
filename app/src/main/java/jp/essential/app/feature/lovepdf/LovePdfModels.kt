@@ -136,6 +136,8 @@ data class ScannedDocumentPage(
     val lines: List<ScannedLineSegment>,
     val fills: List<ScannedRectFill>,
     val graphics: List<ScannedGraphicRegion>,
+    val shapes: List<ScannedVectorShape> = emptyList(),
+    val reconstructedByAi: Boolean = false,
 )
 
 /** 打ち直し対象のテキストブロック（段落と行のまとまり）。 */
@@ -217,6 +219,42 @@ data class ScannedGraphicRegion(
     val heightPt: Float,
     val bitmap: Bitmap,
 )
+
+/** ベクター描画する幾何図形・グラフ要素（枠・円・楕円・折れ線・多角形）。 */
+sealed interface ScannedVectorShape {
+    val strokeWidthPt: Float
+    val strokeColorArgb: Int?
+    val fillColorArgb: Int?
+
+    data class RectBox(
+        val leftPt: Float,
+        val topPt: Float,
+        val widthPt: Float,
+        val heightPt: Float,
+        val cornerRadiusPt: Float = 0f,
+        override val strokeWidthPt: Float = 0.8f,
+        override val strokeColorArgb: Int? = null,
+        override val fillColorArgb: Int? = null,
+    ) : ScannedVectorShape
+
+    data class Oval(
+        val leftPt: Float,
+        val topPt: Float,
+        val widthPt: Float,
+        val heightPt: Float,
+        override val strokeWidthPt: Float = 0.9f,
+        override val strokeColorArgb: Int? = null,
+        override val fillColorArgb: Int? = null,
+    ) : ScannedVectorShape
+
+    data class Poly(
+        val pointsPt: List<Pair<Float, Float>>,
+        val closed: Boolean,
+        override val strokeWidthPt: Float = 0.9f,
+        override val strokeColorArgb: Int? = null,
+        override val fillColorArgb: Int? = null,
+    ) : ScannedVectorShape
+}
 
 /** PDF Scan Pro の撮影後の四隅クロップ座標（0..1 の正規化座標）。 */
 data class NormalizedQuad(

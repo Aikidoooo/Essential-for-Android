@@ -5,9 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -98,7 +100,13 @@ internal object PdfScanProEngine {
                 while (max(rawOrigW, rawOrigH) / sample > maxEdgePx * 2) sample *= 2
                 val raw = BitmapFactory.decodeFile(
                     tempFile.absolutePath,
-                    BitmapFactory.Options().apply { inSampleSize = sample },
+                    BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+                        }
+                    },
                 )
                 if (raw != null) {
                     decoded = if (rotation != 0) {
@@ -119,6 +127,7 @@ internal object PdfScanProEngine {
                     val src = ImageDecoder.createSource(tempFile)
                     ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
                         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
                         val sw = info.size.width
                         val sh = info.size.height
                         if (sw > 0 && sh > 0) {
@@ -150,7 +159,7 @@ internal object PdfScanProEngine {
             }
 
             val longest = max(finalRaw.width, finalRaw.height)
-            val resultBitmap = if (longest > maxEdgePx) {
+            val resizedBitmap = if (longest > maxEdgePx) {
                 val scale = maxEdgePx.toFloat() / longest
                 val scaled = Bitmap.createScaledBitmap(
                     finalRaw,
@@ -163,6 +172,8 @@ internal object PdfScanProEngine {
             } else {
                 finalRaw
             }
+            val resultBitmap = normalizeToSrgbOpaqueBitmap(resizedBitmap)
+            if (resultBitmap !== resizedBitmap && !resizedBitmap.isRecycled) resizedBitmap.recycle()
 
             DecodedImageResult(
                 bitmap = resultBitmap,
@@ -173,6 +184,34 @@ internal object PdfScanProEngine {
         } finally {
             tempFile.delete()
         }
+    }
+
+    /**
+     * 広色域 (Display P3 / BT2020 等)・RGBA_F16・HARDWARE・透過付き Bitmap を、
+     * PDF 書き出し時に暗くならない標準 sRGB・不透明 ARGB_8888 ソフトウェア Bitmap へ安全に変換する。
+     */
+    internal fun normalizeToSrgbOpaqueBitmap(source: Bitmap): Bitmap {
+        val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
+        val isHardware = source.config == Bitmap.Config.HARDWARE
+        val isArgb8888 = source.config == Bitmap.Config.ARGB_8888
+        val isSrgb = source.colorSpace == null || source.colorSpace == srgb
+        if (!isHardware && isArgb8888 && isSrgb && !source.hasAlpha()) {
+            return source
+        }
+        val safeW = source.width.coerceAtLeast(1)
+        val safeH = source.height.coerceAtLeast(1)
+        val out = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888, false, srgb)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = 255
+            colorFilter = null
+            xfermode = null
+            isDither = false
+        }
+        canvas.drawBitmap(source, 0f, 0f, paint)
+        out.setHasAlpha(false)
+        return out
     }
 
     private fun copyImageUriToTempFile(context: Context, uri: Uri, dest: File): Long {
@@ -1371,7 +1410,8 @@ internal object PdfScanProEngine {
 
                 val minC = min(nr, min(ng, nb))
                 val maxC = max(nr, max(ng, nb))
-                if (minC >= 218 && (maxC - minC) <= 28) {
+                // 薄いグレー文字や細罫線を白飛びさせないようクリップ閾値を引き締める。
+                if (minC >= 232 && (maxC - minC) <= 22) {
                     nr = 255; ng = 255; nb = 255
                 }
                 out[rowOff + x] = Color.rgb(nr, ng, nb)
@@ -1390,8 +1430,10 @@ internal object PdfScanProEngine {
         val pageHeightPt = (TARGET_PAGE_WIDTH_PT * imgH.toFloat() / imgW.toFloat()).coerceIn(300f, 1400f)
         val pxToPt = pageWidthPt / imgW.toFloat()
 
-        // 0. 照明ムラ・色かぶり正規化画像を作成（OCR・色判定・切り抜きすべてで高精度化）
-        val cleanBitmap = normalizeDocumentLighting(correctedBitmap)
+        // 0. 照明ムラ・色かぶり正規化 + 微細傾き自動補正（±4°以内の残留スキューを解消）
+        val litNormalized = normalizeDocumentLighting(correctedBitmap)
+        val cleanBitmap = deskewDocumentIfNeeded(litNormalized)
+        if (cleanBitmap !== litNormalized && !litNormalized.isRecycled) litNormalized.recycle()
 
         // 1. ML Kit による高精度テキスト認識（日本語・英語混在対応）
         val recognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
@@ -1603,6 +1645,68 @@ internal object PdfScanProEngine {
                 graphic.topPt + graphic.heightPt,
             )
             canvas.drawBitmap(graphic.bitmap, null, dst, imgPaint)
+        }
+
+        // レイヤー3.5: ベクター幾何図形（枠・円/楕円・折れ線・多角形）
+        val shapeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val shapeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        for (shape in page.shapes) {
+            when (shape) {
+                is ScannedVectorShape.RectBox -> {
+                    val r = RectF(shape.leftPt, shape.topPt, shape.leftPt + shape.widthPt, shape.topPt + shape.heightPt)
+                    shape.fillColorArgb?.let { fc ->
+                        shapeFill.color = fc
+                        if (shape.cornerRadiusPt > 0f) canvas.drawRoundRect(r, shape.cornerRadiusPt, shape.cornerRadiusPt, shapeFill)
+                        else canvas.drawRect(r, shapeFill)
+                    }
+                    shape.strokeColorArgb?.let { sc ->
+                        shapeStroke.color = sc
+                        shapeStroke.strokeWidth = shape.strokeWidthPt.coerceIn(0.35f, 6f)
+                        if (shape.cornerRadiusPt > 0f) canvas.drawRoundRect(r, shape.cornerRadiusPt, shape.cornerRadiusPt, shapeStroke)
+                        else canvas.drawRect(r, shapeStroke)
+                    }
+                }
+                is ScannedVectorShape.Oval -> {
+                    val r = RectF(shape.leftPt, shape.topPt, shape.leftPt + shape.widthPt, shape.topPt + shape.heightPt)
+                    shape.fillColorArgb?.let { fc ->
+                        shapeFill.color = fc
+                        canvas.drawOval(r, shapeFill)
+                    }
+                    shape.strokeColorArgb?.let { sc ->
+                        shapeStroke.color = sc
+                        shapeStroke.strokeWidth = shape.strokeWidthPt.coerceIn(0.35f, 6f)
+                        canvas.drawOval(r, shapeStroke)
+                    }
+                }
+                is ScannedVectorShape.Poly -> {
+                    if (shape.pointsPt.size < 2) continue
+                    val path = Path().apply {
+                        val first = shape.pointsPt.first()
+                        moveTo(first.first, first.second)
+                        for (i in 1 until shape.pointsPt.size) {
+                            lineTo(shape.pointsPt[i].first, shape.pointsPt[i].second)
+                        }
+                        if (shape.closed) close()
+                    }
+                    if (shape.closed) {
+                        shape.fillColorArgb?.let { fc ->
+                            shapeFill.color = fc
+                            canvas.drawPath(path, shapeFill)
+                        }
+                    }
+                    shape.strokeColorArgb?.let { sc ->
+                        shapeStroke.color = sc
+                        shapeStroke.strokeWidth = shape.strokeWidthPt.coerceIn(0.35f, 6f)
+                        canvas.drawPath(path, shapeStroke)
+                    }
+                }
+            }
         }
 
         // レイヤー4: 表罫線・単独罫線・枠線・グラフ線分をベクター描画
@@ -2026,12 +2130,18 @@ internal object PdfScanProEngine {
                         analysisToPt = analysisToPt,
                     )
                     val ptSegs = compSegs.map { seg ->
+                        val isH = seg.isHorizontal
+                        // 端点を最寄りの行Y・列Xへ厳密スナップし、Word 作成表のような閉じた交点を再現する。
+                        val sX = if (isH) snapCoord(seg.startX, colXs, 12) else snapCoord((seg.startX + seg.endX) / 2, colXs, 12)
+                        val eX = if (isH) snapCoord(seg.endX, colXs, 12) else sX
+                        val sY = if (isH) snapCoord((seg.startY + seg.endY) / 2, rowYs, 12) else snapCoord(seg.startY, rowYs, 12)
+                        val eY = if (isH) sY else snapCoord(seg.endY, rowYs, 12)
                         ScannedLineSegment(
-                            startXPt = seg.startX * analysisToPt,
-                            startYPt = seg.startY * analysisToPt,
-                            endXPt = seg.endX * analysisToPt,
-                            endYPt = seg.endY * analysisToPt,
-                            strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.6f, 2.0f),
+                            startXPt = sX * analysisToPt,
+                            startYPt = sY * analysisToPt,
+                            endXPt = eX * analysisToPt,
+                            endYPt = eY * analysisToPt,
+                            strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.45f, 3.5f),
                             colorArgb = seg.colorArgb,
                         )
                     }
@@ -2063,13 +2173,19 @@ internal object PdfScanProEngine {
                         startYPt = seg.startY * analysisToPt,
                         endXPt = seg.endX * analysisToPt,
                         endYPt = seg.endY * analysisToPt,
-                        strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.6f, 2.0f),
+                        strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.45f, 3.5f),
                         colorArgb = seg.colorArgb,
                     ),
                 )
             }
         }
         return Triple(tables, standalone, tableRects)
+    }
+
+    /** 座標を最寄りの表グリッド線へスナップする。 */
+    private fun snapCoord(value: Int, grid: List<Int>, tol: Int): Int {
+        val nearest = grid.minByOrNull { abs(it - value) } ?: return value
+        return if (abs(nearest - value) <= tol) nearest else value
     }
 
     private fun segmentsIntersectOrTouch(a: RawSegment, b: RawSegment, tolerance: Int): Boolean {
@@ -2545,6 +2661,79 @@ internal object PdfScanProEngine {
         return regions
     }
 
+    /** AI 切り抜き図版向けにも同じ背景透過化処理を公開する。 */
+    internal fun cleanGraphicBackgroundForAi(bmp: Bitmap) {
+        cleanGraphicBackgroundInPlace(bmp)
+    }
+
+    /** 水平投影プロファイル分散最大化で ±4° 以内の微細な残留傾きを自動補正する。 */
+    internal fun deskewDocumentIfNeeded(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w < 64 || h < 64) return source
+        val sampleEdge = 320
+        val scale = sampleEdge.toFloat() / max(w, h).toFloat()
+        val sw = (w * scale).roundToInt().coerceAtLeast(32)
+        val sh = (h * scale).roundToInt().coerceAtLeast(32)
+        val small = Bitmap.createScaledBitmap(source, sw, sh, true)
+        val bestAngle = try {
+            val px = IntArray(sw * sh)
+            small.getPixels(px, 0, sw, 0, 0, sw, sh)
+            val ink = BooleanArray(sw * sh) { i ->
+                val c = px[i]
+                val lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                lum < 195
+            }
+            var bestVar = -1.0
+            var bestDeg = 0f
+            val rowCounts = DoubleArray(sh)
+            // 0.5度刻みで -4.0° .. +4.0° を探索
+            var step = -8
+            while (step <= 8) {
+                val deg = step * 0.5f
+                val rad = Math.toRadians(deg.toDouble())
+                val sinA = kotlin.math.sin(rad)
+                val cosA = kotlin.math.cos(rad)
+                val cx = sw * 0.5
+                val cy = sh * 0.5
+                rowCounts.fill(0.0)
+                for (y in 2 until sh - 2 step 2) {
+                    val off = y * sw
+                    val dy = y - cy
+                    for (x in 2 until sw - 2 step 2) {
+                        if (!ink[off + x]) continue
+                        val ny = (-(x - cx) * sinA + dy * cosA + cy).roundToInt()
+                        if (ny in 0 until sh) rowCounts[ny] += 1.0
+                    }
+                }
+                var sum = 0.0
+                for (v in rowCounts) sum += v
+                val mean = sum / sh
+                var variance = 0.0
+                for (v in rowCounts) {
+                    val d = v - mean
+                    variance += d * d
+                }
+                if (variance > bestVar) {
+                    bestVar = variance
+                    bestDeg = deg
+                }
+                step++
+            }
+            bestDeg
+        } finally {
+            if (small !== source) small.recycle()
+        }
+        if (abs(bestAngle) < 0.75f) return source
+        val m = Matrix().apply { postRotate(bestAngle) }
+        val rotated = Bitmap.createBitmap(source, 0, 0, w, h, m, true)
+        return if (rotated !== source) {
+            val canvasSafe = normalizeToSrgbOpaqueBitmap(rotated)
+            if (canvasSafe !== rotated && !rotated.isRecycled) rotated.recycle()
+            canvasSafe
+        } else source
+    }
+
     /** 切り抜いたイラスト・幾何図形の紙地（明るい無彩色背景）を完全透過へ変換し、他のベクター要素と綺麗に重ねる。 */
     private fun cleanGraphicBackgroundInPlace(bmp: Bitmap) {
         val w = bmp.width
@@ -2615,7 +2804,7 @@ internal object PdfScanProEngine {
                     rx in pRightPt..cLeftPt && midYPt in (y0 - 4f)..(y1 + 4f)
                 }
 
-                if (crossesVertRule || gapPx > refHeight * 1.45f) {
+                if (crossesVertRule || gapPx > refHeight * 1.05f) {
                     result.add(SplitSegment(curText.toString().trim(), curBox))
                     curText = StringBuilder(curr.text)
                     curBox = Rect(cb)
@@ -2702,9 +2891,36 @@ internal object PdfScanProEngine {
             } else ln
         }
 
+        // 左端がほぼ揃っている行群（誤差 ±5pt）を Word のように同一マージンへ整列させる。
+        val snappedLines = snapLeftMargins(normalizedLines, tolerancePt = 5f)
+
         // 左段／右段など読み順を意識したグルーピング・ソート
-        val sorted = normalizedLines.sortedWith(compareBy({ (it.topPt / 14f).roundToInt() }, { it.leftPt }))
+        val sorted = snappedLines.sortedWith(compareBy({ (it.topPt / 14f).roundToInt() }, { it.leftPt }))
         return listOf(ScannedTextBlock(id = UUID.randomUUID().toString(), lines = sorted))
+    }
+
+    /** 左端が近いテキスト行群の平均左座標へスナップし、縦の揃いを整える。 */
+    private fun snapLeftMargins(lines: List<ScannedTextLine>, tolerancePt: Float): List<ScannedTextLine> {
+        if (lines.size < 3) return lines
+        val sortedLefts = lines.filter { it.align == ScannedTextAlign.Left }.map { it.leftPt }.sorted()
+        if (sortedLefts.size < 3) return lines
+        val clusters = ArrayList<MutableList<Float>>()
+        for (x in sortedLefts) {
+            val last = clusters.lastOrNull()
+            if (last != null && abs(last.average().toFloat() - x) <= tolerancePt) {
+                last.add(x)
+            } else {
+                clusters.add(mutableListOf(x))
+            }
+        }
+        val anchorMap = clusters.filter { it.size >= 2 }.map { it.average().toFloat() }
+        return lines.map { ln ->
+            if (ln.align != ScannedTextAlign.Left) return@map ln
+            val anchor = anchorMap.minByOrNull { abs(it - ln.leftPt) }
+            if (anchor != null && abs(anchor - ln.leftPt) <= tolerancePt) {
+                ln.copy(leftPt = anchor)
+            } else ln
+        }
     }
 
     private fun estimateTextStyle(

@@ -123,23 +123,31 @@ internal fun CryoEssentialBackground(dark: Boolean, motionEnabled: Boolean) {
     val crestGlowTint = remember(dark) {
         ColorFilter.tint(if (dark) Color(0xFF6ED0FF) else Color(0xFF5CAEE0))
     }
+    val cachedCrestHalo = remember(dark) { arrayOfNulls<Brush>(1) }
+    val cachedCrestRadius = remember(dark) { FloatArray(1) { -1f } }
     Canvas(Modifier.fillMaxSize()) {
         val crestCenter = Offset(size.width * .5f, size.height * .36f)
         val crestSize = min(size.width * 1.12f, size.height * .56f)
+        val haloRadius = crestSize * .56f
         val shimmer = .88f + .12f * sin(crestPhase.value * (2 * PI).toFloat() * 4f)
-        // 背後の透過雪紋章を包む氷光ハロー。
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(if (dark) 0xFF9EE6FF else 0xFF58AEDB).copy(alpha = (if (dark) .22f else .15f) * shimmer),
-                    Color(if (dark) 0xFF3E9FD6 else 0xFF2E81B5).copy(alpha = (if (dark) .10f else .07f) * shimmer),
-                    Color.Transparent,
-                ),
-                center = crestCenter,
-                radius = crestSize * .56f,
+        val haloBrush = cachedCrestHalo[0]?.takeIf { cachedCrestRadius[0] == haloRadius } ?: Brush.radialGradient(
+            colors = listOf(
+                Color(if (dark) 0xFF9EE6FF else 0xFF58AEDB).copy(alpha = if (dark) .22f else .15f),
+                Color(if (dark) 0xFF3E9FD6 else 0xFF2E81B5).copy(alpha = if (dark) .10f else .07f),
+                Color.Transparent,
             ),
-            radius = crestSize * .56f,
             center = crestCenter,
+            radius = haloRadius,
+        ).also {
+            cachedCrestHalo[0] = it
+            cachedCrestRadius[0] = haloRadius
+        }
+        // 背後の透過雪紋章を包む氷光ハロー（alpha のみ shimmer で変化させ、シェーダーは再利用する）。
+        drawCircle(
+            brush = haloBrush,
+            radius = haloRadius,
+            center = crestCenter,
+            alpha = shimmer,
         )
         val crestDstSize = IntSize(crestSize.toInt(), crestSize.toInt())
         val crestDstOffset = IntOffset(

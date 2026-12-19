@@ -107,8 +107,19 @@ internal fun PdfScanProWorkspace(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val aiSettings = remember(context) { ScanProAiSettings(context) }
 
     var cameraMode by remember { mutableStateOf(false) }
+    var showAiSettingsDialog by remember { mutableStateOf(false) }
+    var preferOnDeviceAi by remember { mutableStateOf(aiSettings.preferOnDeviceAi) }
+    var onDeviceAiStatus by remember { mutableStateOf<OnDeviceAiStatus>(OnDeviceAiStatus.Checking) }
+    var downloadingAiModel by remember { mutableStateOf(false) }
+    var aiModelError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        onDeviceAiStatus = ScanProAiClient.checkOnDeviceStatus()
+    }
+    val onDeviceAiActive = preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Available
     var permissionGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
@@ -262,6 +273,35 @@ internal fun PdfScanProWorkspace(
                         Text("写真を選択")
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val engineLabel = when {
+                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Available -> "エンジン: 端末内AI"
+                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Downloadable -> "エンジン: 端末内AI（未取得）"
+                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Downloading -> "エンジン: 端末内AI（取得中）"
+                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Checking -> "エンジン: 確認中"
+                        else -> "エンジン: ローカル解析"
+                    }
+                    Text(
+                        text = engineLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LovePdfSelectableTile(
+                        label = "AI設定",
+                        selected = onDeviceAiActive,
+                        onClick = {
+                            aiModelError = null
+                            showAiSettingsDialog = true
+                        },
+                    )
+                }
             }
         }
 
@@ -347,14 +387,28 @@ internal fun PdfScanProWorkspace(
                             onClick = {
                                 scope.launch {
                                     busy = true
-                                    busyLabel = "照明補正・レイアウト・図表をデータ化中..."
+                                    busyLabel = if (onDeviceAiActive) {
+                                        "端末内AIでレイアウト・表・図形を再構築中..."
+                                    } else {
+                                        "照明・傾き補正とレイアウトをデータ化中..."
+                                    }
                                     errorMessage = null
                                     savedMessage = null
                                     runCatching {
                                         val warped = withContext(Dispatchers.Default) {
                                             PdfScanProEngine.warpDocumentPerspective(srcBmp, cropQuad)
                                         }
-                                        val reconstructed = PdfScanProEngine.analyzeAndReconstruct(warped)
+                                        val reconstructed = if (onDeviceAiActive) {
+                                            val aiResult = runCatching {
+                                                ScanProAiClient.analyzeAndReconstruct(correctedBitmap = warped)
+                                            }
+                                            aiResult.getOrElse { aiError ->
+                                                errorMessage = "端末内AIで処理できなかったためローカル解析へ切替ました: ${aiError.message.orEmpty()}"
+                                                PdfScanProEngine.analyzeAndReconstruct(warped)
+                                            }
+                                        } else {
+                                            PdfScanProEngine.analyzeAndReconstruct(warped)
+                                        }
                                         if (warped !== reconstructed.correctedPreview && !warped.isRecycled) {
                                             warped.recycle()
                                         }
@@ -478,8 +532,9 @@ internal fun PdfScanProWorkspace(
                     }
 
                     val totalLines = activePage.blocks.sumOf { it.lines.size }
+                    val engineBadge = if (activePage.reconstructedByAi) "AI再構築" else "ローカル"
                     Text(
-                        text = "テキスト $totalLines 行 · 表 ${activePage.tables.size} · 罫線 ${activePage.lines.size} · 切抜図版 ${activePage.graphics.size}",
+                        text = "$engineBadge · テキスト $totalLines 行 · 表 ${activePage.tables.size} · 図形 ${activePage.shapes.size} · 罫線 ${activePage.lines.size} · 切抜図版 ${activePage.graphics.size}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -609,6 +664,138 @@ internal fun PdfScanProWorkspace(
                 onError = { errorMessage = it },
                 onBusyChange = { b, l -> busy = b; busyLabel = l },
             )
+        }
+    }
+
+    if (showAiSettingsDialog) {
+        val statusCanUseAi = onDeviceAiStatus !is OnDeviceAiStatus.Unavailable && onDeviceAiStatus !is OnDeviceAiStatus.Checking
+        var enabledDraft by remember(preferOnDeviceAi, onDeviceAiStatus) {
+            mutableStateOf(preferOnDeviceAi && statusCanUseAi)
+        }
+        val statusText = when (val s = onDeviceAiStatus) {
+            OnDeviceAiStatus.Checking -> "確認中"
+            OnDeviceAiStatus.Available -> "利用可能"
+            OnDeviceAiStatus.Downloadable -> "未取得"
+            is OnDeviceAiStatus.Downloading -> {
+                if (s.bytesDownloaded > 0L) "${s.bytesDownloaded / (1024 * 1024)} MB 取得中" else "取得中"
+            }
+            OnDeviceAiStatus.Unavailable -> "この端末は非対応"
+        }
+        val statusColor = when (onDeviceAiStatus) {
+            OnDeviceAiStatus.Available -> MaterialTheme.colorScheme.primary
+            OnDeviceAiStatus.Unavailable -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        Dialog(onDismissRequest = { if (!downloadingAiModel) showAiSettingsDialog = false }) {
+            Surface(color = Color.Transparent) {
+                LovePdfGlassSection {
+                    Text(
+                        text = "端末内AI設定",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Gemini Nano",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = statusColor,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                    if (onDeviceAiStatus is OnDeviceAiStatus.Downloadable || onDeviceAiStatus is OnDeviceAiStatus.Downloading) {
+                        GlassOutlinedButton(
+                            onClick = {
+                                if (downloadingAiModel) return@GlassOutlinedButton
+                                downloadingAiModel = true
+                                aiModelError = null
+                                onDeviceAiStatus = OnDeviceAiStatus.Downloading(0L)
+                                scope.launch {
+                                    ScanProAiClient.downloadOnDeviceModel { progress ->
+                                        onDeviceAiStatus = progress
+                                    }.onSuccess {
+                                        onDeviceAiStatus = OnDeviceAiStatus.Available
+                                        enabledDraft = true
+                                    }.onFailure { err ->
+                                        aiModelError = err.message ?: "モデルを取得できませんでした"
+                                        onDeviceAiStatus = ScanProAiClient.checkOnDeviceStatus()
+                                    }
+                                    downloadingAiModel = false
+                                }
+                            },
+                            enabled = !downloadingAiModel,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Text(
+                                text = if (downloadingAiModel) "取得中..." else "モデルを取得",
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    aiModelError?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "端末内AIを使う",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (statusCanUseAi) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                        )
+                        jp.essential.app.ui.GlassSwitch(
+                            checked = statusCanUseAi && enabledDraft,
+                            enabled = statusCanUseAi && !downloadingAiModel,
+                            onCheckedChange = { enabledDraft = it },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlassOutlinedButton(
+                            onClick = { showAiSettingsDialog = false },
+                            enabled = !downloadingAiModel,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(16.dp),
+                        ) { Text("閉じる", maxLines = 1) }
+                        GlassButton(
+                            onClick = {
+                                if (statusCanUseAi) {
+                                    aiSettings.preferOnDeviceAi = enabledDraft
+                                    preferOnDeviceAi = enabledDraft
+                                }
+                                showAiSettingsDialog = false
+                            },
+                            enabled = !downloadingAiModel,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(16.dp),
+                        ) { Text("保存", fontWeight = FontWeight.Bold, maxLines = 1) }
+                    }
+                }
+            }
         }
     }
 }

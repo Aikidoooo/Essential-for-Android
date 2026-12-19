@@ -11855,3 +11855,115 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `Essential-0.8.3-UPDATE-XIAOMI-arm64-v8a.apk` (`87,119,436 bytes`)
     - `SHA256SUMS.txt` (`762 bytes`)
     - `SIZE_REPORT.json` (`1,918 bytes`)
+
+## 2026-12-19 JST — ダウンローダー進捗UI刷新・PDF Scan Pro AI再構築対応・Dosukoiネイティブ化（未コミット変更の記録＆エミュレーター検証）
+- **記録背景**:
+  - `2026-12-19 14:14〜14:18 JST` 時点でリポジトリに加えられていた未コミット変更（既存 8 ファイル `+491 / -398` 行、新規 7 ファイル）を精査し、起動中の Android エミュレーター（`emulator-5554` / `sdk_gphone16k_x86_64`）でビルド・テスト・画面確認を実施した記録。
+- **変更内容**:
+  1. **ダウンローダー進捗 UI の刷新**
+     - 新規: [DownloaderProgressUi.kt](app/src/main/java/jp/essential/app/feature/downloader/DownloaderProgressUi.kt)（436行）。Liquid Glass とテーマアクセントを用いた `DownloaderProgressBar`・`DownloaderProgressCard`・`DownloaderStageDots`・`DownloaderCheckMark` を追加（スプリング補間、不定進捗スキャンライン、準備・取得・変換/保存のフェーズ推定表示）。
+     - 変更: [DownloaderScreen.kt](app/src/main/java/jp/essential/app/feature/downloader/DownloaderScreen.kt)。従来の `EssentialBubblyProgressBar` および簡易ステータス表示を `DownloaderProgressBar` / `DownloaderProgressCard` へ置き換え。
+  2. **L❤VE PDF / PDF Scan Pro の AI 高精度再構築・ベクター図形対応＆画像→PDF余白ゼロ化**
+     - 新規: [ScanProAiClient.kt](app/src/main/java/jp/essential/app/feature/lovepdf/ScanProAiClient.kt)（563行）。端末内 `SharedPreferences` に Gemini API キーを保持する `ScanProAiSettings`（既定モデル `gemini-2.5-flash`）と、構造化 JSON（テキスト・塗り・罫線・図形・表・部分切抜）を要求する `ScanProAiClient`（写真全体切り抜き禁止ガード付き、失敗時は例外送出してローカル解析へフォールバック）を追加。
+     - 変更: [LovePdfModels.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfModels.kt)。`ScannedVectorShape`（`RectBox` / `Oval` / `Poly`）と `ScannedDocumentPage.shapes` / `reconstructedByAi` を追加。
+     - 変更: [PdfScanProEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfScanProEngine.kt)（+242行）。`normalizeToSrgbOpaqueBitmap` やベクター図形（矩形・角丸矩形・楕円・折れ線/多角形）描画を追加。
+     - 変更: [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt)（+103行）。エンジン表示（「ローカル解析」/「AI高精度」）、AI 設定ダイアログ、解析結果バッジ（テキスト行数・表・図形・罫線・切抜図版数）を追加。
+     - 変更: [LovePdfEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfEngine.kt)（+83行相当） / [LovePdfMergeAndImageScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfMergeAndImageScreens.kt)。画像→PDF 変換で余白なしの既定値を `ImageToPdfMargin.None` へ変更し、余白ゼロ時はページ全面へ隙間なく描画して白フチと色・輝度低下を防ぐ処理を追加。
+     - テスト追加: [LovePdfIntegrationAndUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/lovepdf/LovePdfIntegrationAndUiTest.kt)（+54行）。`imagesToPdfNoMarginHasZeroBorderAndPreservesBrightness` を追加。
+  3. **ミニゲーム「Dosukoi」の WebView → Compose ネイティブ化**
+     - 変更: [MiniGameScreen.kt](app/src/main/java/jp/essential/app/feature/minigame/MiniGameScreen.kt)（-322行相当）。`DosukoiWebViewScreen` を削除し `DosukoiNativeScreen` へ切り替え。
+     - 新規: [DosukoiNativeScreen.kt](app/src/main/java/jp/essential/app/feature/minigame/DosukoiNativeScreen.kt)（2,259行）、[DosukoiModels.kt](app/src/main/java/jp/essential/app/feature/minigame/DosukoiModels.kt)（613行 / `DosukoiPhase`, `DosukoiRules`）、[DosukoiFirebaseClient.kt](app/src/main/java/jp/essential/app/feature/minigame/DosukoiFirebaseClient.kt)（575行）、[DosukoiAudio.kt](app/src/main/java/jp/essential/app/feature/minigame/DosukoiAudio.kt)（112行）。
+     - テスト追加: [DosukoiEngineTest.kt](app/src/test/java/jp/essential/app/feature/minigame/DosukoiEngineTest.kt)（167行）。
+- **ビルド・テスト結果（2026-12-19 JST / JBR `21.0.11`）**:
+  - **コンパイル・ビルド (`:app:assembleDebug :app:assembleDebugAndroidTest`)**: **BUILD SUCCESSFUL**（新規・変更ファイルへのコンパイルエラーなし）。
+  - **Gradle `:app:testDebugUnitTest`**: プロジェクトパスに `#` が含まれる既知制約のため `BuiltinClassLoader` の `ClassNotFoundException` で全 132 クラス起動失敗（コンパイル自体は成功）。
+  - **JVM 単体テスト (`JUnitCore` / 関連 8 クラス)**: **OK (38 tests)**（`0.486s`）。対象: `DosukoiEngineTest`, `LovePdfEngineTest`, `DownloadFileNameTest`, `InstagramRequestPolicyTest`, `PublicUrlPolicyTest`, `TikTokRequestPolicyTest`, `VideoDownloadPolicyTest`, `YouTubeRequestPolicyTest`。
+  - **エミュレーター導入 (`emulator-5554` / `jp.essential.app.debug` / `0.8.3-debug` / `versionCode=38`)**:
+    - 初回インストール時は `/data` 空き `1.0G` で `INSTALL_FAILED_INSUFFICIENT_STORAGE` 発生。既存アプリデータに触れない `pm trim-caches 1500M` で `1.3G` へ解放後に `adb install -r -t` が **Success**。
+    - SHA-256 一致: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末 `base.apk` が `DDED9BFFD5FDACE7AF837E658AC241CD916A7C2A159195B621DB4F5428A745CD` で一致（`MATCH=True`）。
+  - **インストルメンテッドテスト (`emulator-5554`)**:
+    - `LovePdfIntegrationAndUiTest`: **OK (8 tests)**（`17.951s`、新規 `imagesToPdfNoMarginHasZeroBorderAndPreservesBrightness` 含む）。
+    - `DownloaderLayoutTest`: **OK (2 tests)**。
+    - `MiniGameImprovementsTest`: **OK (2 tests)**。
+    - `MiniGameGlassTest`: **1 failure / 2 tests** — `dosukoiUsesHomeGlassValuesAfterThemeChanges` が `ComposeTimeoutException`（20000ms）。テストコードが旧 WebView (`web(activity.window.decorView)`) を待機しているため、Compose ネイティブ化へ未追従。
+- **画面・ログ目視確認 (`emulator-5554`)**:
+  - `MainActivity` コールド起動（`TotalTime: 1547ms`）、`AndroidRuntime:E` / `FATAL:E` クラッシュ出力なし。
+  - **ダウンローダー**: 正常描画、レイアウト崩れなし。
+  - **Dosukoi（ネイティブ画面）**: ヘッダー（`<`、`● Dosukoi`、音量、アバター `test`）、タイトル、「ルームを作る」「ルームに参加」「貼り付け」「6桁コード入力枠」「参加する」がすべてはみ出しなく表示。
+  - **PDF Scan Pro**: 「カメラで撮影」「写真を選択」「エンジン: ローカル解析」「AI設定」が正常表示。
+  - **PDF Scan Pro AI設定ダイアログ**: 正常に開閉・表示されるが、以下の軽微な UI 確認点あり。
+    - 「Gemini APIキー（端末内のみ保存）」のラベルが 2 行に折り返され「存）」のみ改行されている。
+    - API キー未設定時でも「AI高精度再構築を有効化」トグルが初期表示で ON になっている（`enabledDraft` 初期値）。
+- **残る課題・注意点**:
+  - `DosukoiUiAndCompatibilityTest.kt`（コード確認済み: `findWebView` / `window.irohClient` 依存）および `MiniGameGlassTest.dosukoiUsesHomeGlassValuesAfterThemeChanges` が旧 WebView 前提のため、Compose ネイティブ版 `DosukoiNativeScreen` 向けにテスト更新が必要。
+  - Gemini API キーを用いた実 API 通信・PDF Scan Pro 実画像再構築、ダウンローダー実 URL ダウンロード中の `DownloaderProgressCard` 動的表示確認、および Dosukoi Firebase 実対戦ルーム接続は本検証では未実施。
+
+## 2026-12-19 JST (追補) — PDF Scan Pro の端末内 AI（Gemini Nano）移行・UI 整理・Dosukoi テストネイティブ対応
+- **変更内容**:
+  1. **PDF Scan Pro を端末搭載 AI（ML Kit GenAI Prompt API / Gemini Nano）へ移行**
+     - [app/build.gradle.kts](app/build.gradle.kts): 公式安定版 `com.google.mlkit:genai-prompt:1.0.0` を追加（`genai-common:1.0.0` / `genai-schema:1.0.0` 同梱、Google Maven 確認済み）。
+     - [ScanProAiClient.kt](app/src/main/java/jp/essential/app/feature/lovepdf/ScanProAiClient.kt):
+       - 外部 REST API 通信（`HttpURLConnection` / `Base64` / `generativelanguage.googleapis.com`）およびユーザー入力の API キー・モデル名設定を廃止し、完全オンデバイス処理へ移行。
+       - `OnDeviceAiStatus`（`Checking` / `Available` / `Downloadable` / `Downloading` / `Unavailable`）、`checkOnDeviceStatus()`、`downloadOnDeviceModel()`、`analyzeAndReconstruct(correctedBitmap)`（`Generation.getClient()` → `ImagePart` + `TextPart` → `candidates.firstOrNull()?.text`）を実装。
+       - `ScanProAiSettings` は `preferOnDeviceAi`（既定 `true`）のみを保持。非対応端末や推論失敗時は例外を送出してローカル解析へ安全にフォールバック。既存の `buildScannedPageFromAiJson()`（写真全体切り抜き禁止ガード・表/結合セル/図形再現）をそのまま再利用。
+  2. **PDF Scan Pro AI 設定ダイアログ・エンジン表示の整理**
+     - [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt):
+       - 画面起動時に `LaunchedEffect` で端末内 AI の状態を取得し、エンジン表示を `端末内AI` / `端末内AI（未取得）` / `端末内AI（取得中）` / `確認中` / `ローカル解析` に整理。
+       - API キー・モデル名入力欄を廃止し、1 行の `Gemini Nano` ステータス行、未取得時のみの「モデルを取得」ボタン、および利用可否に連動する `端末内AIを使う` トグル（`Unavailable` / `Checking` 時は OFF かつ無効）へ簡潔化。ラベルの途中改行と未設定時の誤 ON 表示を解消。
+  3. **Dosukoi インストルメンテッドテストの Compose ネイティブ対応**
+     - [MiniGameGlassTest.kt](app/src/androidTest/java/jp/essential/app/feature/minigame/MiniGameGlassTest.kt): `dosukoiUsesHomeGlassValuesAfterThemeChanges` を旧 WebView 待機から `DosukoiNativeScreen`（`dosukoi-native-screen` / `dosukoi-create-room` / `dosukoi-join-room`）のライト・ダーク両テーマ描画検証へ更新。
+     - [DosukoiUiAndCompatibilityTest.kt](app/src/androidTest/java/jp/essential/app/feature/minigame/DosukoiUiAndCompatibilityTest.kt): 旧 `findWebView` / `window.irohClient` 依存を廃止し、ネイティブ UI の主要表示・参加ボタン初期無効状態・`DosukoiRules` 互換検証（`normalizeRoomCode` / `validateDosukoiChar` / `wordKey`）へ更新。
+- **検証結果（2026-12-19 JST / JBR `21.0.11` / `emulator-5554`）**:
+  - **ビルド (`:app:assembleDebug :app:assembleDebugAndroidTest`)**: **BUILD SUCCESSFUL**（40s・エラー 0 件）。
+  - **SHA-256 一致**: ローカル [app-x86_64-debug.apk](app/build/outputs/apk/debug/app-x86_64-debug.apk) と端末 `base.apk` が `297881BB3EE5B959DCE82516362323C3FC1E0D83764B4BB140E8A8C667F8077A` で一致（`MATCH=True`）。
+  - **インストルメンテッドテスト（計 15 件）**: **全件 OK**
+    - `MiniGameGlassTest`: **OK (2 tests)**
+    - `DosukoiUiAndCompatibilityTest`: **OK (1 test)**（`3.578s`）
+    - `LovePdfIntegrationAndUiTest`: **OK (8 tests)**
+    - `DownloaderLayoutTest`: **OK (2 tests)**
+    - `MiniGameImprovementsTest`: **OK (2 tests)**
+  - **画面・ログ目視確認 (`emulator-5554`)**:
+    - `MainActivity` コールド起動（`TotalTime: 1651ms`）、`AndroidRuntime:E` / `FATAL:E` クラッシュなし。
+    - PDF Scan Pro: `エンジン: ローカル解析` ｜ `AI設定` が 1 行に整列。
+    - 端末内 AI 設定ダイアログ: `端末内AI設定`、`Gemini Nano` ｜ `この端末は非対応`、`端末内AIを使う` トグル（OFF・無効色）、`閉じる` ｜ `保存` が折り返しなく整然と表示されることを確認。
+- **残る制約・未検証事項**:
+  - エミュレーター（`sdk_gphone16k_x86_64`）は AICore / Gemini Nano 非対応のため、`Available` / `Downloadable` 状態での実モデル取得・実推論は Gemini Nano 対応実機（Pixel 9/10 等）での確認が必要。
+
+## 2026-12-19 JST (追補2) — アプリ全体の motion・描画負荷監査および軽量化
+- **監査対象と方針**:
+  - `rememberInfiniteTransition`・`RenderEffect`・`Brush`・`Path`・`onGloballyPositioned`・`withFrameNanos` を全アプリ横断で調査し、外観・操作感・Progressive Motion を損なわずに毎フレームの再コンポーズ・アロケーション・不要アニメーションを削減。
+- **軽量化した箇所（計 9 ファイル）**:
+  1. [LiquidGlassStyle.kt](app/src/main/java/jp/essential/app/ui/LiquidGlassStyle.kt): `Modifier.liquidGlass` を `drawWithContent` → `drawWithCache` 化し、全ガラスカードで毎フレーム生成していた `Brush.radialGradient`（クッション光散乱）・`shape.createOutline(...)`・`Stroke` をサイズ/形状/テーマ変更時のみの生成へ削減。
+  2. [StartupMotion.kt](app/src/main/java/jp/essential/app/ui/StartupMotion.kt): `ProgressiveWidget` の `onGloballyPositioned` で、`eagerMotion || revealed || motionCompleted || motionPending` 時は `boundsInWindow()` 行列計算を即スキップし、状態変化時のみ `visibleInViewport` を更新。
+  3. [NavigationWaterLens.kt](app/src/main/java/jp/essential/app/ui/NavigationWaterLens.kt): 水滴クリップ用 `Path()` を `remember { Path() }` で再利用し、`reset()` + `addRoundRect()` 化（ドラッグ・拡大中の毎フレーム生成を廃止）。
+  4. [SettingsGradientBackground.kt](app/src/main/java/jp/essential/app/ui/SettingsGradientBackground.kt): 独自の `LifecycleEventObserver` + `rememberInfiniteTransition` を共通 `rememberDecorativePhase` へ統合し、OS のモーション軽減設定（`LocalSystemMotionScale == 0f`）で自動停止。
+  5. [DownloaderProgressUi.kt](app/src/main/java/jp/essential/app/feature/downloader/DownloaderProgressUi.kt): `animatedFraction` の `by` 委譲をやめて `Canvas` 描画ラムダ内で `.value` 読み（毎フレーム再コンポーズ回避）。不定進捗スキャンは `rememberDecorativePhase(..., enabled = progress == null)` 化し、確定進捗中・非表示中・モーション軽減時の不要な無限アニメを停止。`sheenBrush` も `remember` 化。
+  6. [SnakeGameScreen.kt](app/src/main/java/jp/essential/app/feature/minigame/SnakeGameScreen.kt): `pulse` の `by` 委譲を廃止し、`rememberDecorativePhase(..., enabled = status == SnakeStatus.Playing)` を `Canvas` 内で参照。ゲーム待機中・停止中・モーション軽減時の画面全体の毎フレーム再コンポーズを解消。
+  7. [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `AnimatedBackdrop` の 2 つの巨大 `Brush.radialGradient` をサイズ/色変更時のみ生成して `canvas.translate(...)` で移動。
+  8. [CryoEssentialBackground.kt](app/src/main/java/jp/essential/app/ui/CryoEssentialBackground.kt) / [PyroEssentialBackground.kt](app/src/main/java/jp/essential/app/ui/PyroEssentialBackground.kt): 毎フレーム生成していた背景グラデーション（`Brush.radialGradient` / `Brush.verticalGradient`）を非リアクティブな `remember` 配列キャッシュ + `alpha` / `canvas.translate(...)` 駆動へ変更。
+- **検証結果（2026-12-19 JST / `emulator-5554` / JBR `21.0.11`）**:
+  - **ビルド (`:app:assembleDebug`)**: **BUILD SUCCESSFUL**（21s・エラー 0 件）。
+  - **SHA-256 一致**: `MATCH=True`（`177E80FFB0EBBB6E21D3F2E66F349AB69CCE0E517E810BBB0C5D5708C5B76CEF`）。
+  - **コールド起動時間**: `2167ms` → **`1789ms`**（**-378ms / -17.4% 短縮**）。
+  - **フレーム計測 (`dumpsys gfxinfo framestats`)**:
+    - アプリ側 UI スレッド処理（`PerformTraversalsStart` → `SyncQueued`）: **`約 0.35〜0.50ms`**。
+    - RenderThread コマンド発行（`IssueDrawCommandsStart` → `SwapBuffers`）: **`約 0.4〜0.6ms`**。
+    - 合計 `FrameCompleted - IntendedVsync` の `27〜29ms` 表示はエミュレーターの `DequeueBufferDuration`（仮想 OpenGL バッファ待ち **`13〜28ms`**）が支配的。
+    - アイドル 2 秒間: `Janky frames 4 (11.76%)` / `99th 69ms` → **`Janky frames 2 (5.88%)` / `99th 53ms`**。
+  - **回帰テスト（計 7 件）**: **OK (7 tests)**（`26.078s`）— `MiniGameGlassTest` (2)、`DosukoiUiAndCompatibilityTest` (1)、`DownloaderLayoutTest` (2)、`MiniGameImprovementsTest` (2)。
+  - **画面・ログ確認**: ホーム画面スクリーンショットで Liquid Glass 質感に退行なし、`AndroidRuntime:E` / `FATAL:E` クラッシュなし。
+- **残る制約・実機確認推奨**:
+  - `emulator-5554` は `lightweightGlass`（仮想 GPU ブラーなし）環境のため、実機 90Hz/120Hz での `RenderEffect` 広域ブラー・`NavigationWaterLens` AGSL シェーダーの最終体感・消費電力確認は実機での実施を推奨。
+  - ホーム写真表示時の `maskHomeArtwork`（`CompositingStrategy.Offscreen`）と `ThemeMotifBackground`（`reference`/`rose`/`ruby` 常時動作）は演出維持のため残している。実機で発熱・フレーム落ちが出る場合は機能画面表示中の停止条件追加を検討可能。
+
+## 2026-12-19 JST — Essential v0.8.4 リリース公開準備
+- **バージョン・リリースノート**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode` を `38` → `39`、`versionName` を `"0.8.3"` → `"0.8.4"` へ更新。
+  - [.github/release-notes/v0.8.4.md](.github/release-notes/v0.8.4.md)（新規）: ダウンローダー進捗 UI 刷新、PDF Scan Pro 端末内 AI（Gemini Nano）移行＆余白ゼロ化、Dosukoi Compose ネイティブ化、およびアプリ全体のモーション・描画負荷軽量化を記載。
+- **公開前検証（JBR `21.0.11`）**:
+  - **`:app:lintDebug :app:assembleRelease -PUPDATE_REPOSITORY=Aikidoooo/Essential-for-Android`**: **BUILD SUCCESSFUL**（`4m 19s`、`lintDebug`・`lintVitalRelease` エラー 0 件）。
+  - **配布 4 ABI サイズチェック (`scripts/check_app_size.py`)**: 全 4 ABI 合格（上限 `400,000,000` bytes）。
+    - `arm64-v8a`: `87,415,987` bytes / 概算 `256,175,139` bytes
+    - `armeabi-v7a`: `98,718,967` bytes / 概算 `247,045,810` bytes
+    - `x86`: `110,205,727` bytes / 概算 `292,651,847` bytes
+    - `x86_64`: `91,257,251` bytes / 概算 `276,013,513` bytes

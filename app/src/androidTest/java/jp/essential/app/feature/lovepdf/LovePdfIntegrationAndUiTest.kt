@@ -520,6 +520,60 @@ class LovePdfIntegrationAndUiTest {
         }
     }
 
+    @Test
+    fun imagesToPdfNoMarginHasZeroBorderAndPreservesBrightness() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val engine = LovePdfEngine(context)
+            // A4 比率 (0.707) とは大きく異なる横長 16:9 画像 (青みがかった明るい色) を生成する。
+            val imgFile = File(context.cacheDir, "bright_wide_test.png")
+            val srcColor = Color.rgb(180, 210, 240)
+            val srcBmp = Bitmap.createBitmap(800, 450, Bitmap.Config.ARGB_8888)
+            srcBmp.eraseColor(srcColor)
+            FileOutputStream(imgFile).use { srcBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            srcBmp.recycle()
+
+            try {
+                val item = engine.inspectImageUri(Uri.fromFile(imgFile))
+                val out = engine.imagesToPdf(
+                    items = listOf(item),
+                    pageSize = ImageToPdfPageSize.A4Auto,
+                    margin = ImageToPdfMargin.None,
+                    highQuality = true,
+                )
+                val pdfFile = File(out.filePath)
+                ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        assertEquals(1, renderer.pageCount)
+                        renderer.openPage(0).use { page ->
+                            val rendered = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+                            rendered.eraseColor(Color.WHITE)
+                            page.render(rendered, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                            // 上下左右の端ピクセルが白余白でなく画像色に一致することを確認する。
+                            val edgePixels = listOf(
+                                rendered.getPixel(rendered.width / 2, 0),
+                                rendered.getPixel(rendered.width / 2, rendered.height - 1),
+                                rendered.getPixel(0, rendered.height / 2),
+                                rendered.getPixel(rendered.width - 1, rendered.height / 2),
+                            )
+                            val expectedLum = (Color.red(srcColor) * 299 + Color.green(srcColor) * 587 + Color.blue(srcColor) * 114) / 1000
+                            edgePixels.forEach { p ->
+                                assertTrue("余白白残存を検出: r=${Color.red(p)} g=${Color.green(p)} b=${Color.blue(p)}", Color.red(p) < 230)
+                                val actualLum = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+                                assertTrue("明るさが低下: expected=$expectedLum actual=$actualLum", kotlin.math.abs(actualLum - expectedLum) <= 8)
+                            }
+                            rendered.recycle()
+                        }
+                    }
+                }
+                pdfFile.delete()
+            } finally {
+                imgFile.delete()
+            }
+        }
+    }
+
     private fun createTestPdfFile(context: Context, name: String, label: String, pages: Int): File {
         val file = File(context.cacheDir, name)
         val doc = PdfDocument()
