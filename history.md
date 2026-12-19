@@ -12110,3 +12110,20 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - 初回 `:app:testDebugUnitTest`（`subst Q:` 経由、518 tests）で `AppIconManagerTest.legacyDefaultsResolveToOneSolidWhiteLightBackground` が旧純白ベタ（`intArrayOf(-1, -1)`）前提のため 1 件失敗。
   - [AppIconManagerTest.kt](app/src/test/java/jp/essential/app/AppIconManagerTest.kt) を新クールミスト標準ライト背景（`intArrayOf(0xFFF5F7FC.toInt(), 0xFFE8EEF7.toInt())`）へ更新し、再実行で **全 518 tests / BUILD SUCCESSFUL**（15s）を確認。
   - `:app:lintDebug`: 直前のビルドでエラー 0 件を確認済み。
+
+## 2026-12-20 JST (追補3) — GitHub Release v0.8.6 公開完了記録
+- **Git / GitHub 公開情報**:
+  - コミット: `45375ae` (`main`)
+  - タグ: `v0.8.6`
+  - GitHub Actions ワークフロー (`Android Release` / Run ID: `50511018623`): **success**（`13m45s`、`testDebugUnitTest`・`lintDebug`・Rust 4 ABI 再ビルド・署名付き Standard/HyperOS APK 生成・サイズ検証・リリース公開すべて完了）
+  - 公開 Release: `Essential v0.8.6`（`https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.6`、`isDraft = false`, `isPrerelease = false`, `publishedAt = 2026-12-19T16:41:00Z`）
+  - 添付アセット（全 9 ファイル、`uploaded` 確認済み）:
+    - `Essential-0.8.6-FIRST-INSTALL-ANDROID.apk` (`87,472,031 bytes`)
+    - `Essential-0.8.6-FIRST-INSTALL-XIAOMI.apk` (`87,471,959 bytes`)
+    - `Essential-0.8.6-UPDATE-ANDROID-arm64-v8a.apk` (`87,472,031 bytes`)
+    - `Essential-0.8.6-UPDATE-ANDROID-armeabi-v7a.apk` (`98,772,871 bytes`)
+    - `Essential-0.8.6-UPDATE-ANDROID-x86.apk` (`110,254,935 bytes`)
+    - `Essential-0.8.6-UPDATE-ANDROID-x86_64.apk` (`91,310,787 bytes`)
+    - `Essential-0.8.6-UPDATE-XIAOMI-arm64-v8a.apk` (`87,471,959 bytes`)
+    - `SHA256SUMS.txt` (`762 bytes`)
+    - `SIZE_REPORT.json` (`1,918 bytes`)
