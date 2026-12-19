@@ -65,7 +65,8 @@ jobs:
           test -n "$KEYSTORE_BASE64" && test -n "$RELEASE_STORE_PASSWORD" && test -n "$RELEASE_KEY_ALIAS" && test -n "$RELEASE_KEY_PASSWORD"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RELEASE_STORE_FILE"
           trap 'rm -f "$RELEASE_STORE_FILE"' EXIT
-          bash gradlew testDebugUnitTest lintDebug assembleRelease "-PUPDATE_REPOSITORY=$UPDATE_REPO" --no-daemon
+          bash gradlew testDebugUnitTest lintDebug "-PUPDATE_REPOSITORY=$UPDATE_REPO" --no-daemon
+          bash gradlew assembleRelease "-PUPDATE_REPOSITORY=$UPDATE_REPO" --no-daemon
           mkdir -p app/build/standard-release
           cp app/build/outputs/apk/release/*.apk app/build/standard-release/
           bash gradlew assembleRelease -PHYPEROS_PACKAGE=true "-PUPDATE_REPOSITORY=$UPDATE_REPO" --no-daemon

@@ -11967,3 +11967,13 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `armeabi-v7a`: `98,718,967` bytes / 概算 `247,045,810` bytes
     - `x86`: `110,205,727` bytes / 概算 `292,651,847` bytes
     - `x86_64`: `91,257,251` bytes / 概算 `276,013,513` bytes
+
+## 2026-12-19 JST (追補) — v0.8.4 Release CI の OOM 失敗原因と修正
+- **失敗状況**:
+  - `Android Release` Run `50452964836` (`v0.8.4` / コミット `aa1f092`) がステップ 9「検査と署名付きAPK生成」にて `1h 30m 37s` 後に **failure**（Release 未作成）。
+  - 原因: `compileDebugKotlin` と `compileReleaseKotlin` が単一 `gradlew` 実行で同一 Kotlin デーモンに並列投入され、`java.lang.OutOfMemoryError: Java heap space`（`kotlin.daemon.jvmargs` 未設定）が発生。
+- **修正内容**:
+  - [gradle.properties](gradle.properties): `org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8` と `kotlin.daemon.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8` を設定。
+  - [.github/workflows/release.yml](.github/workflows/release.yml): `testDebugUnitTest lintDebug` と `assembleRelease` を別 `gradlew --no-daemon` 実行に分割し、Debug/Release の同時コンパイルによるヒープ競合を解消。
+- **次の対応**:
+  - 未公開の `v0.8.4` タグを修正後コミットへ付け直して再実行するか、`v0.8.5` として新規公開するかユーザーへ確認する。
