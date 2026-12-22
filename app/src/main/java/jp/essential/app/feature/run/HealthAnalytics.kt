@@ -56,7 +56,7 @@ internal enum class HealthMetric(
         dailyUnit = "分/日",
         averageLabel = "平均時間",
         decimals = 0,
-        aboutText = "1日の中で移動・歩行した合計時間（分）です。画面を開いている間の計測と、端末歩数センサーの増分から換算した時間を合わせて記録します。",
+        aboutText = "1日の中で記録された移動・歩行の合計時間（分）です。Health Connect 連携時は取得できた公式記録をそのまま表示します。",
     ),
     ;
 
@@ -83,6 +83,16 @@ internal enum class HealthMetric(
             String.format(Locale.US, "%,d", safe.roundToLong())
         } else {
             String.format(Locale.US, "%,.${decimals}f", safe)
+        }
+    }
+
+    companion object {
+        /** 分値を `〇h〇〇m` 形式（例: 123 → `2h03m`, 45 → `0h45m`）へ整形する。 */
+        fun formatDurationHourMinute(minutesValue: Double): String {
+            val totalMinutes = if (minutesValue.isFinite()) minutesValue.coerceAtLeast(0.0).roundToLong() else 0L
+            val hours = totalMinutes / 60L
+            val minutes = totalMinutes % 60L
+            return String.format(Locale.US, "%dh%02dm", hours, minutes)
         }
     }
 }

@@ -130,6 +130,15 @@ class HealthAnalyticsTest {
         assertEquals("12\n月", year.entries.last().axisLabel)
     }
 
+    @Test fun formatsDurationAsHourMinuteForCallout() {
+        assertEquals("0h00m", HealthMetric.formatDurationHourMinute(0.0))
+        assertEquals("0h45m", HealthMetric.formatDurationHourMinute(45.0))
+        assertEquals("1h00m", HealthMetric.formatDurationHourMinute(60.0))
+        assertEquals("2h03m", HealthMetric.formatDurationHourMinute(123.0))
+        assertEquals("0h00m", HealthMetric.formatDurationHourMinute(-5.0))
+        assertEquals("0h00m", HealthMetric.formatDurationHourMinute(Double.NaN))
+    }
+
     @Test fun addStepsAccumulatesIntoSpecifiedHour() {
         val base = RunRecord(today.toString())
         val updated = base.addSteps(500L, 70.0, 60.0, hour = 23).addSteps(250L, 70.0, 60.0, hour = 23)
@@ -137,7 +146,7 @@ class HealthAnalyticsTest {
         assertEquals(750L, updated.hourlySteps[23])
     }
 
-    @Test fun mergeHealthConnectRecordKeepsMaxWithoutDoubleCounting() {
+    @Test fun mergeHealthConnectRecordUsesExactHealthConnectValues() {
         val local = RunRecord(
             date = today.toString(),
             steps = 3_000L,
@@ -156,7 +165,7 @@ class HealthAnalyticsTest {
         )
         val merged = HealthConnectSyncManager.mergeHealthConnectRecord(local, incoming)
         assertEquals(5_400L, merged.steps)
-        assertEquals(2_100.0, merged.distanceMeters, 0.001)
+        assertEquals(1_800.0, merged.distanceMeters, 0.001)
         assertEquals(165.0, merged.calories, 0.001)
         assertEquals(40 * 60_000L, merged.activeMillis)
         assertEquals(900L, merged.hourlySteps[9])
@@ -164,12 +173,26 @@ class HealthAnalyticsTest {
         assertEquals(1_500L, merged.hourlySteps[20])
     }
 
-    @Test fun mergeHealthConnectRecordEstimatesDistanceWhenOnlyStepsExist() {
-        val empty = RunRecord(date = today.toString())
-        val stepsOnly = HealthConnectDayAggregate(date = today, steps = 10_000L, distanceMeters = 0.0)
-        val merged = HealthConnectSyncManager.mergeHealthConnectRecord(empty, stepsOnly, strideCm = 70.0)
-        assertEquals(10_000L, merged.steps)
-        assertEquals(7_000.0, merged.distanceMeters, 0.001)
+    @Test fun mergeHealthConnectRecordDoesNotInventDistanceOrActiveTimeWhenMissing() {
+        val polluted = RunRecord(
+            date = today.toString(),
+            steps = 138L,
+            distanceMeters = 96.6,
+            calories = 6.0,
+            activeMillis = 52_000L,
+        )
+        val stepsOnly = HealthConnectDayAggregate(date = today, steps = 87L, distanceMeters = 0.0, activeMillis = 0L)
+        val merged = HealthConnectSyncManager.mergeHealthConnectRecord(polluted, stepsOnly)
+        assertEquals(87L, merged.steps)
+        assertEquals(0.0, merged.distanceMeters, 0.001)
+        assertEquals(0.0, merged.calories, 0.001)
+        assertEquals(0L, merged.activeMillis)
+
+        val authoritative = HealthConnectSyncManager.applyAuthoritativeHealthConnectRecord(polluted, stepsOnly)
+        assertEquals(87L, authoritative.steps)
+        assertEquals(0.0, authoritative.distanceMeters, 0.001)
+        assertEquals(0.0, authoritative.calories, 0.001)
+        assertEquals(0L, authoritative.activeMillis)
     }
 
     @Test fun reconcileJourneyWithHistoryAppliesPastDistanceWithoutDoubleCountingOrRollback() {

@@ -220,6 +220,8 @@ fun HealthScreen(
             if (becamePermitted) {
                 statusNotice = null
                 RunStepSyncCoordinator.syncOnAppOpen(appContext)
+            } else if (HealthConnectSyncManager.isAuthoritativeSource(appContext)) {
+                RunStepSyncCoordinator.syncHealthConnect(appContext, forceFullHistory = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -236,7 +238,7 @@ fun HealthScreen(
             if (snapshot.date != today) {
                 RunStepSyncCoordinator.persistCurrentRecord(appContext)
                 RunStepSyncCoordinator.refreshFromStore(appContext, today)
-            } else if (hasPermission && stepSensor != null) {
+            } else if (hasPermission && stepSensor != null && !HealthConnectSyncManager.isAuthoritativeSource(appContext)) {
                 ticks++
                 RunStepSyncCoordinator.tickLiveDuration(
                     context = appContext,
@@ -250,7 +252,7 @@ fun HealthScreen(
     }
 
     DisposableEffect(hasPermission, resumed, stepSensor) {
-        val release = if (hasPermission && resumed && stepSensor != null) {
+        val release = if (hasPermission && resumed && stepSensor != null && !HealthConnectSyncManager.isAuthoritativeSource(appContext)) {
             RunStepSyncCoordinator.startLiveTracking(appContext)
         } else {
             {}

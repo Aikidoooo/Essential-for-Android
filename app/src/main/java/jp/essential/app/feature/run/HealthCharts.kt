@@ -418,12 +418,9 @@ internal fun HealthBarChart(
                                 color = secondaryInk,
                                 maxLines = 1,
                             )
-                            Row(
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
+                            if (data.metric == HealthMetric.ActiveTime) {
                                 Text(
-                                    text = data.metric.formatValue(activeEntry.value),
+                                    text = HealthMetric.formatDurationHourMinute(activeEntry.value),
                                     style = HealthPalette.tabularStyle,
                                     fontSize = 30.sp,
                                     lineHeight = 33.sp,
@@ -432,13 +429,29 @@ internal fun HealthBarChart(
                                     color = primaryInk,
                                     maxLines = 1,
                                 )
-                                Text(
-                                    text = data.metric.unit,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = secondaryInk,
-                                    modifier = Modifier.padding(bottom = 4.dp),
-                                )
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = data.metric.formatValue(activeEntry.value),
+                                        style = HealthPalette.tabularStyle,
+                                        fontSize = 30.sp,
+                                        lineHeight = 33.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.6).sp,
+                                        color = primaryInk,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = data.metric.unit,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = secondaryInk,
+                                        modifier = Modifier.padding(bottom = 4.dp),
+                                    )
+                                }
                             }
                             Text(
                                 text = activeEntry.detailDateLabel,

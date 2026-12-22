@@ -232,7 +232,7 @@ internal object RunStepSyncCoordinator {
                 return@launch
             }
             val hcState = HealthConnectSyncManager.state.value
-            if (hcState.hasPermissions && hcState.lastSyncedAtMillis > 0L) {
+            if (hcState.hasPermissions || HealthConnectSyncManager.isAuthoritativeSource(appContext)) {
                 return@launch
             }
             if (!permitted || manager == null || sensor == null) return@launch
@@ -296,9 +296,13 @@ internal object RunStepSyncCoordinator {
         }
     }
 
-    /** Run画面表示中のリアルタイム歩数監視を開始し、解放関数を返す。 */
+    /** Run画面表示中のリアルタイム歩数監視を開始し、解放関数を返す。Health Connect 連携中は二重加算防止のため起動しない。 */
     fun startLiveTracking(context: Context): () -> Unit {
         val appContext = context.applicationContext
+        if (HealthConnectSyncManager.isAuthoritativeSource(appContext)) {
+            refreshFromStore(appContext)
+            return {}
+        }
         val manager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val sensor = manager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
         val permitted = hasActivityPermission(appContext)
@@ -368,9 +372,10 @@ internal object RunStepSyncCoordinator {
         }
     }
 
-    /** 画面表示中の滞在経過時間を記録とスナップショットへ反映する。 */
+    /** 画面表示中の滞在経過時間を記録とスナップショットへ反映する（Health Connect 連携中は上書きしない）。 */
     fun tickLiveDuration(context: Context, date: String, deltaMillis: Long, persist: Boolean) {
         if (deltaMillis <= 0L) return
+        if (HealthConnectSyncManager.isAuthoritativeSource(context.applicationContext)) return
         val updated = synchronized(stateLock) {
             val prev = _snapshot.value
             val baseRecord = if (prev.date == date) prev.record else RunStore(context.applicationContext).read(date)
@@ -387,8 +392,9 @@ internal object RunStepSyncCoordinator {
         }
     }
 
-    /** 日付変更時などに現在の未保存記録を確定させる。 */
+    /** 日付変更時などに現在の未保存記録を確定させる（Health Connect 連携中はローカル値で上書きしない）。 */
     fun persistCurrentRecord(context: Context) {
+        if (HealthConnectSyncManager.isAuthoritativeSource(context.applicationContext)) return
         val current = _snapshot.value.record
         engine(context).saveActiveMillis(current)
     }
@@ -430,6 +436,7 @@ internal object RunStepSyncCoordinator {
         total: Long,
         addInactiveDuration: Boolean,
     ) {
+        if (HealthConnectSyncManager.isAuthoritativeSource(appContext)) return
         val today = LocalDate.now().toString()
         val prefectures = resolvePrefectures(appContext)
         val liveMillis = synchronized(stateLock) {

@@ -12503,4 +12503,43 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - [app/build.gradle.kts](app/build.gradle.kts): `versionCode = 44` / `versionName = "0.8.9"` へ更新。
   - [.github/release-notes/v0.8.9.md](.github/release-notes/v0.8.9.md): `v0.8.9` リリースノートを新規作成（Health 歩数ウィジェット 4×2 / 2×2・ライト / ダーク / 自動・矢印専用移動・タップ詳細修正・Health Connect v3 準拠）。
 - **公開範囲**:
-  - 追補12〜15 の Health / ウィジェット関連ファイルおよび `v0.8.9` リリース更新のみをステージングし、ローカル作業用未追跡フォルダは除外。
+  - 追補12〜15 の Health / ウィジェット関連ファイルおよび `v0.8.9` リリース更新のみをステージングし、ローカル作業用未追跡フォルダは除外。- **v0.8.9 公開完了確認**:
+  - コミット / タグ: `5c5a87b` / `v0.8.9`（`versionCode = 44`）
+  - GitHub Actions Android Release: **success**（Run ID `51047209677`、`19m27s`）
+  - Release URL: https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.9（`isDraft=false`, `publishedAt=2026-12-22T11:54:37Z`）
+  - 添付アセット（9件）: `FIRST-INSTALL-ANDROID` / `FIRST-INSTALL-XIAOMI` / `UPDATE-ANDROID-{arm64-v8a,armeabi-v7a,x86,x86_64}` / `UPDATE-XIAOMI-arm64-v8a` / `SHA256SUMS.txt` / `SIZE_REPORT.json`
+## 2026-12-22 JST (追補17) — Health Connect 独自計算・ライブセンサー二重加算の完全撤去（ローカル検証のみ・未push）
+- **原因（実機スクリーンショット照合で確認）**:
+  1. [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt): 距離が 0 の日に `歩数 × 歩幅` で推定距離を生成（`12/21` の `8 km` vs `10.8 km` ズレ要因）、歩行時間も `歩数 × 600ms` で換算していた。
+  2. [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt) / [RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt): Health Connect 連携中や起動直後（権限確認完了前）でも `startLiveTracking()` と `tickLiveDuration()` が動作し、端末歩数センサー増分・独自距離・独自カロリー・画面滞在時間を上乗せしていた（`12/22` の `87 → 138 歩` ズレ要因）。
+  3. 同期対象期間内で Health Connect に記録がない日のローカル残存センサー値がクリアされていなかった。
+- **修正内容**:
+  - [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt):
+    - `applyAuthoritativeHealthConnectRecord` / `mergeHealthConnectRecord` から `steps * strideCm`（距離推定）・`steps * 600L`（時間換算）・`maxOf` を全撤去し、Health Connect 公式重複排除集計値のみを正値としてそのまま反映。
+    - `ExerciseSessionRecord.EXERCISE_DURATION_TOTAL` は既存権限フローを壊さない任意参照（`READ_EXERCISE` 許可済み時のみ取得、未許可時は `0L` で捏造なし）。
+    - `isAuthoritativeSource(context)` を追加し、権限確認完了前の起動直後レースも `hc_last_synced_at > 0L` で安全側（センサー停止）に倒す。
+    - `hc_dedup_v4_done` を導入し、初回 1 回過去 365 日分を全件上書き修復＋Health Connect に記録がない日の残存汚染レコードもクリア＋日本横断マップ距離を再構築。
+  - [RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt) / [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): Health Connect 連携中は `startLiveTracking` / `handleSensorValue` / `tickLiveDuration` / `persistCurrentRecord` を完全バイパス。`ON_RESUME` 時に `syncHealthConnect` で最新化。
+  - [HealthAnalytics.kt](app/src/main/java/jp/essential/app/feature/run/HealthAnalytics.kt): `ActiveTime.aboutText` を公式記録準拠の説明へ更新。
+  - [HealthAnalyticsTest.kt](app/src/test/java/jp/essential/app/feature/run/HealthAnalyticsTest.kt): 独自推定禁止・Health Connect 正値反映の単体テストへ更新。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: `84AD4CD98F59753C994307E8AB4E8218404F09ADDDA5C4AE01A2FEA5F0E4C3CA`（`MATCH=True`）
+  - `RunNavigationTest`・`HealthBarChartNavigationTest`: **OK (4 tests, 9.275s)**
+  - GitHub への push・バージョン更新・Release 公開は指示待ちのため未実施。
+## 2026-12-22 JST (追補18) — 歩行時間の詳細吹き出しを `〇h〇〇m` 表記に変更（ローカル検証のみ・未push）
+- **変更内容**:
+  - [HealthAnalytics.kt](app/src/main/java/jp/essential/app/feature/run/HealthAnalytics.kt): `HealthMetric.formatDurationHourMinute(minutesValue)` を追加（`123.0` → `2h03m`, `60.0` → `1h00m`, `45.0` → `0h45m`, `0.0`・負値・`NaN` → `0h00m`）。
+  - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt): グラフをタップ（ピン刺し）して表示される吹き出しで `HealthMetric.ActiveTime` の場合は `〇h〇〇m` 形式で表示（`分` 単位の重複表示を解消）。
+  - [HealthAnalyticsTest.kt](app/src/test/java/jp/essential/app/feature/run/HealthAnalyticsTest.kt): `formatsDurationAsHourMinuteForCallout` 単体テストを追加。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件・Kotlin 警告 0 件）
+  - 端末反映 APK SHA-256 一致: `849E61B5286F064DD5BAD2ACC07CEB2285B6A6C1CEBDC026A16FA0F3155117AC`（`MATCH=True`）
+  - `HealthBarChartNavigationTest`・`RunNavigationTest`: **OK (4 tests, 9.222s)**
+  - GitHub への push・バージョン更新・Release 公開は未実施。
+## 2026-12-22 JST (追補19) — v0.9.0 リリース公開準備（GitHub Release）
+- **変更内容**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode = 45` / `versionName = "0.9.0"` へ更新。
+  - [.github/release-notes/v0.9.0.md](.github/release-notes/v0.9.0.md): `v0.9.0` リリースノートを新規作成（Health Connect 完全準拠化・独自計算/二重加算撤去・`hc_dedup_v4_done`・歩行時間詳細 `〇h〇〇m` 表記）。
+- **公開範囲**:
+  - 追補17〜18 の変更ファイルおよび `v0.9.0` リリース更新のみをステージングし、ローカル作業用未追跡フォルダは除外。
