@@ -67,17 +67,43 @@ class YtDlpDownloadEngine(private val context: Context) {
     }
 
     suspend fun analyzeImages(url: String): Result<List<ImageCandidate>> = withContext(Dispatchers.IO) {
+        var resolvedUrl = url
         runCatching {
-            val safeUrl = resolveTikTokShareUrl(validatePublicUrl(url))
-            val discovered = ImageDiscovery().discover(safeUrl)
+            val safeUrl = InstagramRequestPolicy.canonicalUrl(resolveTikTokShareUrl(validatePublicUrl(url)))
+            resolvedUrl = safeUrl
+            val discovered = runCatching { ImageDiscovery().discover(safeUrl) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
             if (discovered.isNotEmpty()) return@runCatching discovered
             initializeLibraries()
-            val request = YoutubeDLRequest(safeUrl).apply {
-                addOption("--dump-single-json")
-                addOption("--skip-download")
-                addOption("--no-playlist")
+            fun executeDump(extraTikTokExtractorArgs: String? = null) = YoutubeDL.getInstance().execute(
+                YoutubeDLRequest(safeUrl).apply {
+                    addOption("--dump-single-json")
+                    addOption("--skip-download")
+                    addOption("--no-playlist")
+                    if (isTikTokUrl(safeUrl)) {
+                        addOption("--referer", "https://www.tiktok.com/")
+                        addOption("--extractor-args", extraTikTokExtractorArgs ?: TikTokRequestPolicy.extractorArgs(context))
+                    }
+                },
+            )
+            val response = try {
+                executeDump()
+            } catch (firstError: Exception) {
+                if (firstError is CancellationException) throw firstError
+                val recoverable = (isTikTokUrl(safeUrl) && isTikTokExtractorFailure(firstError.message.orEmpty())) ||
+                    (InstagramRequestPolicy.isInstagramUrl(safeUrl) && InstagramRequestPolicy.isRecoverableExtractorFailure(firstError.message.orEmpty()))
+                if (!recoverable) throw firstError
+                YtDlpUpdateManager(context).updateIfStale()
+                var retryResponse = runCatching { executeDump() }.getOrNull()
+                if (retryResponse == null && isTikTokUrl(safeUrl)) {
+                    for (args in TikTokRequestPolicy.fallbackExtractorArgs(context)) {
+                        retryResponse = runCatching { executeDump(args) }.getOrNull()
+                        if (retryResponse != null) break
+                    }
+                }
+                retryResponse ?: throw firstError
             }
-            val response = YoutubeDL.getInstance().execute(request)
             val json = extractJsonObject(response.out)
             buildList {
                 collectThumbnails(json.optJSONArray("thumbnails"), "動画のサムネイル", this)
@@ -98,6 +124,16 @@ class YtDlpDownloadEngine(private val context: Context) {
                 .sortedWith(compareByDescending<ImageCandidate> { (it.width ?: 0) * (it.height ?: 0) })
                 .ifEmpty { error("このURLから選択可能な画像を取得できませんでした") }
         }.onFailure { if (it is CancellationException) throw it }
+            .recoverCatching { error ->
+                val rawMessage = buildString {
+                    append(error.message.orEmpty())
+                    error.cause?.message?.let { append('\n').append(it) }
+                }
+                val friendly = InstagramRequestPolicy.userFacingFailure(resolvedUrl, rawMessage)
+                    ?: TikTokRequestPolicy.userFacingFailure(resolvedUrl, rawMessage)
+                    ?: YouTubeRequestPolicy.userFacingFailure(resolvedUrl, rawMessage)
+                if (friendly != null) throw IllegalStateException(friendly, error) else throw error
+            }
     }
 
     suspend fun download(
@@ -122,6 +158,7 @@ class YtDlpDownloadEngine(private val context: Context) {
                 error.cause?.message?.let { append('\n').append(it) }
             }
             val message = InstagramRequestPolicy.userFacingFailure(resolvedTargetUrl, rawMessage)
+                ?: TikTokRequestPolicy.userFacingFailure(resolvedTargetUrl, rawMessage)
                 ?: YouTubeRequestPolicy.userFacingFailure(resolvedTargetUrl, rawMessage)
                 ?: error.message
                 ?: "ダウンロードに失敗しました"
@@ -175,7 +212,7 @@ class YtDlpDownloadEngine(private val context: Context) {
                 initializeLibraries()
                 onState(DownloadState.Preparing("yt-dlpとFFmpegを準備しています"))
                 val processId = "essential-${UUID.randomUUID()}"
-                fun buildRequest(extraYouTubeExtractorArgs: String? = null): YoutubeDLRequest =
+                fun buildRequest(extraExtractorArgs: String? = null): YoutubeDLRequest =
                     YoutubeDLRequest(selection.url).apply {
                         addOption("--no-playlist")
                         addOption("--no-part")
@@ -187,15 +224,15 @@ class YtDlpDownloadEngine(private val context: Context) {
                             // 既存の一時ファイルを全長まで取得済みと誤認して416になる再開を防ぐ。
                             addOption("--force-overwrites")
                             // TikTokのWebページ抽出は仕様変更で不安定なため、モバイルAPIを使う。
-                            addOption("--extractor-args", TikTokRequestPolicy.extractorArgs(context))
+                            addOption("--extractor-args", extraExtractorArgs ?: TikTokRequestPolicy.extractorArgs(context))
                         }
                         if (InstagramRequestPolicy.isInstagramUrl(selection.url)) {
                             // 投稿ページとCDNのヘッダーはInstagram extractor側で設定する。
                             addOption("--force-overwrites")
                         }
-                        if (extraYouTubeExtractorArgs != null) {
+                        if (extraExtractorArgs != null && !isTikTokUrl(selection.url)) {
                             addOption("--force-overwrites")
-                            addOption("--extractor-args", extraYouTubeExtractorArgs)
+                            addOption("--extractor-args", extraExtractorArgs)
                         }
                         val template = if (selection.mediaType == DownloadMediaType.Video && usesMaintainedFfmpegKit()) {
                             "%(title).140B-%(id)s-%(format_id)s.%(ext)s"
@@ -281,8 +318,24 @@ class YtDlpDownloadEngine(private val context: Context) {
         ) ?: return null
         val source = File(stagingDirectory, "${cleanVideo.id}.mp4")
         onState(DownloadState.Running(0f, "取得・変換中"))
-        TikTokDirectVideoExtractor.downloadCleanVideoToFile(cleanVideo, source) { pct ->
-            onState(DownloadState.Running(pct, "取得・変換中"))
+        var activeVideo = cleanVideo
+        try {
+            TikTokDirectVideoExtractor.downloadCleanVideoToFile(activeVideo, source) { pct ->
+                onState(DownloadState.Running(pct, "取得・変換中"))
+            }
+        } catch (primaryError: Throwable) {
+            if (primaryError is CancellationException) throw primaryError
+            source.delete()
+            // 公式CDNストリームの取得に失敗した場合は、別ルートのウォーターマークなしストリームで1回再試行する。
+            val fallbackVideo = TikTokDirectVideoExtractor.resolveFallbackVideo(
+                rawUrl = selection.url,
+                maxHeight = selection.videoResolution.maxHeight,
+            ) ?: throw primaryError
+            if (fallbackVideo.streamUrls == activeVideo.streamUrls) throw primaryError
+            activeVideo = fallbackVideo
+            TikTokDirectVideoExtractor.downloadCleanVideoToFile(activeVideo, source) { pct ->
+                onState(DownloadState.Running(pct, "取得・変換中"))
+            }
         }
         val processed = when (selection.mediaType) {
             DownloadMediaType.Video -> listOf(
@@ -293,7 +346,7 @@ class YtDlpDownloadEngine(private val context: Context) {
             DownloadMediaType.Audio -> listOf(transcodeDownloadedAudio(stagingDirectory, selection))
             DownloadMediaType.Image -> emptyList()
         }
-        return cleanVideo.title to filterCompletedOutputFiles(processed, selection)
+        return activeVideo.title to filterCompletedOutputFiles(processed, selection)
     }
 
     private fun filterCompletedOutputFiles(stagedFiles: List<File>, selection: DownloaderSelection): List<File> =
@@ -365,7 +418,7 @@ class YtDlpDownloadEngine(private val context: Context) {
             }
             clearStaging()
             onState(DownloadState.Preparing("${target}用yt-dlpを更新しています"))
-            val updateResult = YtDlpUpdateManager(context).updateStable()
+            val updateResult = YtDlpUpdateManager(context).updateIfStale()
             if (target == "YouTube") {
                 if (updateResult.isSuccess) {
                     try {
@@ -395,6 +448,34 @@ class YtDlpDownloadEngine(private val context: Context) {
                     }
                 }
             }
+            if (target == "TikTok") {
+                var lastError: Throwable = error
+                if (updateResult.isSuccess && updateResult.getOrNull()?.updated == true) {
+                    try {
+                        executeRequest()
+                        return
+                    } catch (retryError: Exception) {
+                        if (retryError is CancellationException) throw retryError
+                        retryError.addSuppressed(lastError)
+                        lastError = retryError
+                        clearStaging()
+                    }
+                }
+                // 代替モバイルAPIプロファイル（trill / musical_ly・地域別ホスト）を順に試行する。
+                for (fallbackArgs in TikTokRequestPolicy.fallbackExtractorArgs(context)) {
+                    onState(DownloadState.Preparing("別ルートでTikTokを再取得しています"))
+                    try {
+                        executeRequest(fallbackArgs)
+                        return
+                    } catch (fallbackError: Exception) {
+                        if (fallbackError is CancellationException) throw fallbackError
+                        fallbackError.addSuppressed(lastError)
+                        lastError = fallbackError
+                        clearStaging()
+                    }
+                }
+                throw lastError
+            }
             updateResult.getOrElse { updateError ->
                 throw IllegalStateException("${target}用yt-dlpを更新できないため、動画を取得できませんでした", updateError)
             }
@@ -407,16 +488,9 @@ class YtDlpDownloadEngine(private val context: Context) {
         }
     }
 
-    /** TikTokのWeb抽出へフォールバックしたことを示すyt-dlpエラーだけを再試行対象にする。 */
-    private fun isTikTokExtractorFailure(rawMessage: String): Boolean {
-        val message = rawMessage.lowercase()
-        return listOf(
-            "unable to extract webpage video data",
-            "failed to parse json",
-            "no working app info",
-            "unable to extract sigi state",
-        ).any(message::contains)
-    }
+    /** TikTokの仕様変更・コンテンツ制限・APIエラー等、復旧試行できるyt-dlp失敗かどうかを判定する。 */
+    private fun isTikTokExtractorFailure(rawMessage: String): Boolean =
+        TikTokRequestPolicy.isRecoverableExtractorFailure(rawMessage)
 
     private fun YoutubeDLRequest.addVideoOptions(selection: DownloaderSelection) {
         addOption("-f", VideoDownloadPolicy.format(selection, usesMaintainedFfmpegKit()))
@@ -728,7 +802,7 @@ class YtDlpDownloadEngine(private val context: Context) {
         ) { currentUrl ->
             setRequestProperty("User-Agent", "Mozilla/5.0 (Android) Essential/1.0")
             val host = URI(currentUrl).host.orEmpty().lowercase()
-            if (host == "tiktokcdn.com" || host.endsWith(".tiktokcdn.com")) {
+            if (TikTokRequestPolicy.isTikTokCdnHost(host)) {
                 setRequestProperty("Referer", "https://www.tiktok.com/")
             }
             if (host == "cdninstagram.com" || host.endsWith(".cdninstagram.com")) {
@@ -737,6 +811,9 @@ class YtDlpDownloadEngine(private val context: Context) {
         }
         try {
             check(connection.responseCode == 200) { "画像を取得できません（HTTP ${connection.responseCode}）" }
+            check(!connection.contentType.orEmpty().contains("text/html", ignoreCase = true)) {
+                "取得した応答が画像ではありません"
+            }
             connection.inputStream.use { input ->
                 FileOutputStream(output).use { stream ->
                     val buffer = ByteArray(8192)
@@ -926,10 +1003,7 @@ class YtDlpDownloadEngine(private val context: Context) {
         }.getOrDefault(rawUrl)
     }
 
-    private fun isTikTokUrl(rawUrl: String): Boolean {
-        val host = runCatching { URI(rawUrl).host?.lowercase() }.getOrNull() ?: return false
-        return host == "tiktok.com" || host.endsWith(".tiktok.com")
-    }
+    private fun isTikTokUrl(rawUrl: String): Boolean = TikTokRequestPolicy.isTikTokUrl(rawUrl)
 
     private fun extractJsonObject(output: String): JSONObject {
         val jsonLine = output.lineSequence()

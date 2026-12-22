@@ -57,13 +57,18 @@ class MainActivity : ComponentActivity() {
 
     private fun applyDarkAppearance(dark: Boolean) {
         getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("dark_theme", dark).apply()
-        syncWindowAndIconAppearance(dark)
+        syncWindowAppearance(dark)
     }
 
-    /** 保存設定を書き換えずに、ウィンドウ配色・ステータスバー・ランチャーアイコンを同期する。 */
-    private fun syncWindowAndIconAppearance(dark: Boolean) {
-        AppIconManager.syncLauncherAppearance(this, dark)
-        AppIconManager.applyTaskDescription(this, dark)
+    /** アプリアイコンのみを切り替え、ライト／ダークテーマ設定には一切触れない。 */
+    private fun applyLauncherIcon(icon: AppLauncherIcon) {
+        AppIconManager.saveLauncherIcon(this, icon)
+        AppIconManager.syncLauncherAppearance(this, icon)
+        AppIconManager.applyTaskDescription(this, icon)
+    }
+
+    /** 保存設定を書き換えずに、ウィンドウ配色・ステータスバーのみを同期する（アイコンは変更しない）。 */
+    private fun syncWindowAppearance(dark: Boolean) {
         val savedOption = AppIconManager.load(this)
         appIconOption = savedOption
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -114,15 +119,16 @@ class MainActivity : ComponentActivity() {
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         homeShortcut.value = preferences.getString("home_shortcut_feature", FEATURE_DOWNLOADER) ?: FEATURE_DOWNLOADER
         val initialDark = isDarkAppearance()
+        val initialLauncherIcon = AppIconManager.loadLauncherIcon(this)
         // 初回Compose描画とクロスフェードの下地を、現在の表示モードに合わせる。
         appIconOption = AppIconManager.load(this)
-        AppIconManager.applyTaskDescription(this, initialDark)
+        AppIconManager.applyTaskDescription(this, initialLauncherIcon)
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !initialDark
             isAppearanceLightNavigationBars = !initialDark
         }
         lifecycleScope.launch(Dispatchers.IO) {
-            AppIconManager.syncLauncherAppearance(applicationContext, initialDark)
+            AppIconManager.syncLauncherAppearance(applicationContext, initialLauncherIcon)
         }
         applyWindowBackground(appIconOption)
         preferences.edit().remove("motion_fps").apply()
@@ -148,6 +154,10 @@ class MainActivity : ComponentActivity() {
                 onDarkThemeApplied = ::applyDarkAppearance,
                 initialAppIconId = appIconOption.id,
                 onAppIconChange = ::applyAppIcon,
+                initialLauncherIconId = initialLauncherIcon.id,
+                onLauncherIconChange = { id ->
+                    AppLauncherIcon.fromId(id)?.let(::applyLauncherIcon)
+                },
                 motionFps = motionFps.value,
                 initialHomeShortcut = homeShortcut.value,
                 initialSetupRequired = firstSetup,
@@ -170,10 +180,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // HyperOSの省電力・画面復帰後も、実際の対応モードから描画設定を再適用する。
         applyAutomaticMotionRate()
-        val dark = isDarkAppearance()
-        AppIconManager.applyTaskDescription(this, dark)
+        val launcherIcon = AppIconManager.loadLauncherIcon(this)
+        AppIconManager.applyTaskDescription(this, launcherIcon)
         lifecycleScope.launch(Dispatchers.IO) {
-            AppIconManager.syncLauncherAppearance(applicationContext, dark)
+            AppIconManager.syncLauncherAppearance(applicationContext, launcherIcon)
         }
         // アプリを開くたびに端末標準の歩数計から最新歩数を自動取得してRun記録へ反映する。
         RunStepSyncCoordinator.syncOnAppOpen(applicationContext)
@@ -182,7 +192,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            AppIconManager.applyTaskDescription(this, isDarkAppearance())
+            AppIconManager.applyTaskDescription(this, AppIconManager.loadLauncherIcon(this))
         }
     }
 

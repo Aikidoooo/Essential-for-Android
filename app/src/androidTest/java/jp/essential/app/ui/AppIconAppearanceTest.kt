@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import jp.essential.app.AppIconManager
+import jp.essential.app.AppLauncherIcon
 import jp.essential.app.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,15 +27,23 @@ class AppIconAppearanceTest {
         val level60Xp = (1 until 60).sumOf { jp.essential.app.profile.requiredAppXp(it) }
         progress.edit().putInt("total_xp", maxOf(originalXp, level60Xp)).commit()
         val originalIcon = AppIconManager.load(context)
+        val originalLauncherIcon = AppIconManager.loadLauncherIcon(context)
         val originalDark = preferences.getBoolean("dark_theme", false)
         val scenario = ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
         try {
             compose.onNodeWithContentDescription("プロフィール").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("設定").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("設定").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("ダークテーマ").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("アプリ背景"))
             compose.onNodeWithText("アプリ背景").performClick()
             for (dark in listOf(false, true)) {
-                val toggle = compose.onNodeWithTag("settings-theme-toggle")
-                toggle.performScrollTo()
+                compose.onNode(hasScrollAction()).performScrollToIndex(0)
+                compose.waitForIdle()
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithTag("settings-theme-toggle", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                val toggle = compose.onNodeWithTag("settings-theme-toggle", useUnmergedTree = true)
                 if (preferences.getBoolean("dark_theme", false) != dark) toggle.performClick()
                 compose.waitForIdle()
                 for (option in AppIconManager.options) {
@@ -45,17 +54,21 @@ class AppIconAppearanceTest {
                         assertTrue("${option.id}のダーク背景で本文のコントラストを確保", androidx.core.graphics.ColorUtils.calculateContrast(android.graphics.Color.WHITE, night[index]) >= 4.5)
                     }
                     // 下部タブとの重なりに左右されず、各選択項目の操作と状態の連動を検証する。
-                    compose.onNodeWithTag("app-background-${option.id}").performScrollTo()
+                    compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("app-background-${option.id}"))
+                    compose.onNodeWithTag("app-background-${option.id}")
                         .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
                     compose.waitForIdle()
                     assertEquals(option.id, AppIconManager.load(context).id)
                     assertEquals(dark, preferences.getBoolean("dark_theme", false))
-                    assertLauncherAppearance(context, dark)
+                    assertLauncherAppearance(context, originalLauncherIcon)
                 }
-                toggle.performScrollTo().performClick()
+                compose.onNode(hasScrollAction()).performScrollToIndex(0)
+                compose.waitForIdle()
+                compose.onNodeWithTag("settings-theme-toggle", useUnmergedTree = true).performClick()
                 compose.waitForIdle()
                 assertEquals("reference", AppIconManager.load(context).id)
                 assertEquals(!dark, preferences.getBoolean("dark_theme", false))
+                assertLauncherAppearance(context, originalLauncherIcon)
             }
             scenario.recreate()
             compose.waitForIdle()
@@ -66,19 +79,17 @@ class AppIconAppearanceTest {
             AppIconManager.apply(context, originalIcon)
             progress.edit().putInt("total_xp", originalXp).commit()
             preferences.edit().putBoolean("dark_theme", originalDark).commit()
-            AppIconManager.syncLauncherAppearance(context, originalDark)
+            AppIconManager.syncLauncherAppearance(context, originalLauncherIcon)
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun assertLauncherAppearance(context: Context, dark: Boolean) {
+    private fun assertLauncherAppearance(context: Context, expectedIcon: AppLauncherIcon) {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
         val activities = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
         assertEquals(1, activities.size)
-        val alias = if (dark) ".DarkLauncher" else ".LightLauncher"
-        assertEquals(AppIconManager.launcherClassName(alias), activities.single().activityInfo.name)
-        val icon = if (dark) jp.essential.app.R.mipmap.ic_essential_app_dark else jp.essential.app.R.mipmap.ic_essential_app
-        assertEquals(icon, activities.single().iconResource)
+        assertEquals(AppIconManager.launcherClassName(expectedIcon.aliasName), activities.single().activityInfo.name)
+        assertEquals(expectedIcon.mipmapRes, activities.single().iconResource)
         val activityManager = context.getSystemService(android.app.ActivityManager::class.java)
         val currentTask = activityManager?.appTasks?.firstOrNull()?.taskInfo?.taskDescription
         if (currentTask != null) {

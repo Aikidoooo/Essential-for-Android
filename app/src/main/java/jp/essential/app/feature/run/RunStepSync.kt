@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalTime
 
 /** Run歩数同期エンジンが参照・更新する永続化インターフェース。 */
 internal interface RunSyncStorage {
@@ -63,6 +64,7 @@ internal class RunStepSyncEngine(
         addInactiveDuration: Boolean,
         prefectures: List<RunPrefecture>,
         minimumActiveMillis: Long = 0L,
+        hour: Int = LocalTime.now().hour,
     ): Pair<RunRecord, RunJourney>? = synchronized(lock) {
         if (total < 0L || date.isBlank()) return null
         val storedAnchor = store.readSensorAnchor()
@@ -75,7 +77,7 @@ internal class RunStepSyncEngine(
             storedRecord
         }
         val result = if (delta > 0L) {
-            var updated = current.addSteps(delta, store.strideCm, store.weightKg)
+            var updated = current.addSteps(delta, store.strideCm, store.weightKg, hour = hour)
             if (addInactiveDuration) {
                 // アプリを閉じていた間の端末累積歩数増分は標準的な歩行ペース（600ms/歩）で歩行時間へ反映する。
                 updated = updated.copy(
@@ -219,6 +221,11 @@ internal object RunStepSyncCoordinator {
                     hasPermission = permitted,
                     syncRevision = prev.syncRevision + 1L,
                 )
+            }
+            // Essential を開くたびに Health Connect の過去データ（許可済み時）を自動同期する。
+            val hcUpdated = HealthConnectSyncManager.syncIfPermitted(appContext, store, prefectures)
+            if (hcUpdated) {
+                refreshFromStore(appContext, today, prefectures)
             }
             if (!permitted || manager == null || sensor == null) return@launch
 
@@ -376,6 +383,25 @@ internal object RunStepSyncCoordinator {
     fun persistCurrentRecord(context: Context) {
         val current = _snapshot.value.record
         engine(context).saveActiveMillis(current)
+    }
+
+    /** Health Connect からの手動・初回同期を実行し、UI スナップショットを更新する。 */
+    fun syncHealthConnect(context: Context, forceFullHistory: Boolean = false) {
+        val appContext = context.applicationContext
+        val today = LocalDate.now().toString()
+        scope.launch {
+            val prefectures = resolvePrefectures(appContext)
+            val store = RunStore(appContext)
+            val updated = HealthConnectSyncManager.syncIfPermitted(
+                context = appContext,
+                store = store,
+                prefectures = prefectures,
+                forceFullHistory = forceFullHistory,
+            )
+            if (updated) {
+                refreshFromStore(appContext, today, prefectures)
+            }
+        }
     }
 
     /** 日本地図上の都道府県移動を確定保存する。 */

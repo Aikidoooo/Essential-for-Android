@@ -23,7 +23,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,12 +69,15 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -87,6 +92,9 @@ import jp.essential.app.ui.GlassButton
 import jp.essential.app.ui.GlassFeatureTitle
 import jp.essential.app.ui.GlassInput
 import jp.essential.app.ui.GlassOutlinedButton
+import jp.essential.app.ui.GlisseControlSize
+import jp.essential.app.ui.GlisseSegmentedControl
+import jp.essential.app.ui.theme.LocalEssentialDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,7 +119,9 @@ internal fun PdfScanProWorkspace(
 
     var cameraMode by remember { mutableStateOf(false) }
     var showAiSettingsDialog by remember { mutableStateOf(false) }
-    var preferOnDeviceAi by remember { mutableStateOf(aiSettings.preferOnDeviceAi) }
+    var engineMode by remember { mutableStateOf(aiSettings.engineMode) }
+    var geminiModel by remember { mutableStateOf(aiSettings.geminiModel) }
+    var hasGeminiApiKey by remember { mutableStateOf(aiSettings.hasGeminiApiKey) }
     var onDeviceAiStatus by remember { mutableStateOf<OnDeviceAiStatus>(OnDeviceAiStatus.Checking) }
     var downloadingAiModel by remember { mutableStateOf(false) }
     var aiModelError by remember { mutableStateOf<String?>(null) }
@@ -119,7 +129,14 @@ internal fun PdfScanProWorkspace(
     LaunchedEffect(Unit) {
         onDeviceAiStatus = ScanProAiClient.checkOnDeviceStatus()
     }
-    val onDeviceAiActive = preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Available
+    val onDeviceAiAvailable = onDeviceAiStatus is OnDeviceAiStatus.Available
+    val geminiCloudReady = hasGeminiApiKey
+    val aiActive = when (engineMode) {
+        ScanProAiEngineMode.GeminiCloud -> geminiCloudReady
+        ScanProAiEngineMode.OnDevice -> onDeviceAiAvailable
+        ScanProAiEngineMode.Auto -> geminiCloudReady || onDeviceAiAvailable
+        ScanProAiEngineMode.Local -> false
+    }
     var permissionGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
@@ -278,12 +295,24 @@ internal fun PdfScanProWorkspace(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val engineLabel = when {
-                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Available -> "エンジン: 端末内AI"
-                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Downloadable -> "エンジン: 端末内AI（未取得）"
-                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Downloading -> "エンジン: 端末内AI（取得中）"
-                        preferOnDeviceAi && onDeviceAiStatus is OnDeviceAiStatus.Checking -> "エンジン: 確認中"
-                        else -> "エンジン: ローカル解析"
+                    val engineLabel = when (engineMode) {
+                        ScanProAiEngineMode.GeminiCloud -> {
+                            if (geminiCloudReady) "エンジン: ${geminiModel.displayLabel}" else "エンジン: Gemini（キー未設定）"
+                        }
+                        ScanProAiEngineMode.OnDevice -> when (onDeviceAiStatus) {
+                            OnDeviceAiStatus.Available -> "エンジン: 端末内AI"
+                            OnDeviceAiStatus.Downloadable -> "エンジン: 端末内AI（未取得）"
+                            is OnDeviceAiStatus.Downloading -> "エンジン: 端末内AI（取得中）"
+                            OnDeviceAiStatus.Checking -> "エンジン: 端末内AI（確認中）"
+                            OnDeviceAiStatus.Unavailable -> "エンジン: 端末内AI（非対応）"
+                        }
+                        ScanProAiEngineMode.Auto -> when {
+                            geminiCloudReady -> "エンジン: 自動（${geminiModel.shortLabel}）"
+                            onDeviceAiAvailable -> "エンジン: 自動（端末内AI）"
+                            onDeviceAiStatus is OnDeviceAiStatus.Checking -> "エンジン: 自動（確認中）"
+                            else -> "エンジン: ローカル解析"
+                        }
+                        ScanProAiEngineMode.Local -> "エンジン: ローカル解析"
                     }
                     Text(
                         text = engineLabel,
@@ -295,11 +324,12 @@ internal fun PdfScanProWorkspace(
                     )
                     LovePdfSelectableTile(
                         label = "AI設定",
-                        selected = onDeviceAiActive,
+                        selected = aiActive,
                         onClick = {
                             aiModelError = null
                             showAiSettingsDialog = true
                         },
+                        modifier = Modifier.testTag("lovepdf-scanpro-ai-settings"),
                     )
                 }
             }
@@ -308,60 +338,71 @@ internal fun PdfScanProWorkspace(
         pendingSourceBitmap?.takeIf { !it.isRecycled }?.let { srcBmp ->
             item(key = "scan-crop-editor") {
                 LovePdfGlassSection {
+                    Text(
+                        text = "範囲・傾き調整",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("範囲・傾き調整", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LovePdfSelectableTile(
-                                label = "自動枠",
-                                selected = false,
-                                onClick = {
-                                    if (!busy) {
-                                        scope.launch {
-                                            cropQuad = withContext(Dispatchers.Default) {
-                                                PdfScanProEngine.detectDocumentQuad(srcBmp)
-                                            }
+                        LovePdfSelectableTile(
+                            label = "自動枠",
+                            selected = false,
+                            onClick = {
+                                if (!busy) {
+                                    scope.launch {
+                                        cropQuad = withContext(Dispatchers.Default) {
+                                            PdfScanProEngine.detectDocumentQuad(srcBmp)
                                         }
                                     }
-                                },
-                            )
-                            LovePdfSelectableTile(
-                                label = "全体",
-                                selected = false,
-                                onClick = {
-                                    cropQuad = NormalizedQuad(0.02f, 0.02f, 0.98f, 0.02f, 0.98f, 0.98f, 0.02f, 0.98f)
-                                },
-                            )
-                            LovePdfSelectableTile(
-                                label = "90°回転",
-                                selected = false,
-                                onClick = {
-                                    if (!busy) {
-                                        val m = Matrix().apply { postRotate(90f) }
-                                        val rotated = Bitmap.createBitmap(srcBmp, 0, 0, srcBmp.width, srcBmp.height, m, true)
-                                        val oldQuad = cropQuad
-                                        // 時計回り 90° 回転: (x, y) -> (1 - y, x)
-                                        cropQuad = NormalizedQuad(
-                                            topLeftX = 1f - oldQuad.bottomLeftY,
-                                            topLeftY = oldQuad.bottomLeftX,
-                                            topRightX = 1f - oldQuad.topLeftY,
-                                            topRightY = oldQuad.topLeftX,
-                                            bottomRightX = 1f - oldQuad.topRightY,
-                                            bottomRightY = oldQuad.topRightX,
-                                            bottomLeftX = 1f - oldQuad.bottomRightY,
-                                            bottomLeftY = oldQuad.bottomRightX,
-                                        )
-                                        if (rotated !== srcBmp) {
-                                            pendingSourceBitmap = rotated
-                                            srcBmp.recycle()
-                                        }
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("lovepdf-scanpro-auto-quad"),
+                        )
+                        LovePdfSelectableTile(
+                            label = "全体",
+                            selected = false,
+                            onClick = {
+                                cropQuad = NormalizedQuad(0.02f, 0.02f, 0.98f, 0.02f, 0.98f, 0.98f, 0.02f, 0.98f)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("lovepdf-scanpro-full-quad"),
+                        )
+                        LovePdfSelectableTile(
+                            label = "90°回転",
+                            selected = false,
+                            onClick = {
+                                if (!busy) {
+                                    val m = Matrix().apply { postRotate(90f) }
+                                    val rotated = Bitmap.createBitmap(srcBmp, 0, 0, srcBmp.width, srcBmp.height, m, true)
+                                    val oldQuad = cropQuad
+                                    // 時計回り 90° 回転: (x, y) -> (1 - y, x)
+                                    cropQuad = NormalizedQuad(
+                                        topLeftX = 1f - oldQuad.bottomLeftY,
+                                        topLeftY = oldQuad.bottomLeftX,
+                                        topRightX = 1f - oldQuad.topLeftY,
+                                        topRightY = oldQuad.topLeftX,
+                                        bottomRightX = 1f - oldQuad.topRightY,
+                                        bottomRightY = oldQuad.topRightX,
+                                        bottomLeftX = 1f - oldQuad.bottomRightY,
+                                        bottomLeftY = oldQuad.bottomRightX,
+                                    )
+                                    if (rotated !== srcBmp) {
+                                        pendingSourceBitmap = rotated
+                                        srcBmp.recycle()
                                     }
-                                },
-                            )
-                        }
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("lovepdf-scanpro-rotate-90"),
+                        )
                     }
                     QuadCropEditor(
                         bitmap = srcBmp,
@@ -387,10 +428,12 @@ internal fun PdfScanProWorkspace(
                             onClick = {
                                 scope.launch {
                                     busy = true
-                                    busyLabel = if (onDeviceAiActive) {
-                                        "端末内AIでレイアウト・表・図形を再構築中..."
-                                    } else {
-                                        "照明・傾き補正とレイアウトをデータ化中..."
+                                    val useCloud = (engineMode == ScanProAiEngineMode.GeminiCloud || engineMode == ScanProAiEngineMode.Auto) && hasGeminiApiKey
+                                    val useOnDevice = (engineMode == ScanProAiEngineMode.OnDevice || engineMode == ScanProAiEngineMode.Auto) && onDeviceAiAvailable
+                                    busyLabel = when {
+                                        useCloud -> "${geminiModel.displayLabel}でレイアウトを忠実にデータ化中..."
+                                        useOnDevice -> "端末内AIでレイアウト・表・図形を再構築中..."
+                                        else -> "照明・傾き補正とレイアウトをデータ化中..."
                                     }
                                     errorMessage = null
                                     savedMessage = null
@@ -398,17 +441,15 @@ internal fun PdfScanProWorkspace(
                                         val warped = withContext(Dispatchers.Default) {
                                             PdfScanProEngine.warpDocumentPerspective(srcBmp, cropQuad)
                                         }
-                                        val reconstructed = if (onDeviceAiActive) {
-                                            val aiResult = runCatching {
-                                                ScanProAiClient.analyzeAndReconstruct(correctedBitmap = warped)
-                                            }
-                                            aiResult.getOrElse { aiError ->
-                                                errorMessage = "端末内AIで処理できなかったためローカル解析へ切替ました: ${aiError.message.orEmpty()}"
-                                                PdfScanProEngine.analyzeAndReconstruct(warped)
-                                            }
-                                        } else {
-                                            PdfScanProEngine.analyzeAndReconstruct(warped)
-                                        }
+                                        val apiKey = if (useCloud) aiSettings.loadGeminiApiKey() else ""
+                                        val reconstructed = reconstructPageWithFallback(
+                                            warped = warped,
+                                            engineMode = engineMode,
+                                            geminiApiKey = apiKey,
+                                            geminiModel = geminiModel,
+                                            onDeviceAiAvailable = onDeviceAiAvailable,
+                                            onWarning = { errorMessage = it },
+                                        )
                                         if (warped !== reconstructed.correctedPreview && !warped.isRecycled) {
                                             warped.recycle()
                                         }
@@ -532,7 +573,9 @@ internal fun PdfScanProWorkspace(
                     }
 
                     val totalLines = activePage.blocks.sumOf { it.lines.size }
-                    val engineBadge = if (activePage.reconstructedByAi) "AI再構築" else "ローカル"
+                    val engineBadge = activePage.engineLabel.ifBlank {
+                        if (activePage.reconstructedByAi) "AI再構築" else "ローカル"
+                    }
                     Text(
                         text = "$engineBadge · テキスト $totalLines 行 · 表 ${activePage.tables.size} · 図形 ${activePage.shapes.size} · 罫線 ${activePage.lines.size} · 切抜図版 ${activePage.graphics.size}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
@@ -668,11 +711,12 @@ internal fun PdfScanProWorkspace(
     }
 
     if (showAiSettingsDialog) {
-        val statusCanUseAi = onDeviceAiStatus !is OnDeviceAiStatus.Unavailable && onDeviceAiStatus !is OnDeviceAiStatus.Checking
-        var enabledDraft by remember(preferOnDeviceAi, onDeviceAiStatus) {
-            mutableStateOf(preferOnDeviceAi && statusCanUseAi)
-        }
-        val statusText = when (val s = onDeviceAiStatus) {
+        var modeDraft by remember(engineMode) { mutableStateOf(engineMode) }
+        var modelDraft by remember(geminiModel) { mutableStateOf(geminiModel) }
+        var apiKeyDraft by remember(showAiSettingsDialog) { mutableStateOf(aiSettings.loadGeminiApiKey()) }
+        var apiKeyVisible by remember { mutableStateOf(false) }
+
+        val onDeviceStatusText = when (val s = onDeviceAiStatus) {
             OnDeviceAiStatus.Checking -> "確認中"
             OnDeviceAiStatus.Available -> "利用可能"
             OnDeviceAiStatus.Downloadable -> "未取得"
@@ -681,68 +725,145 @@ internal fun PdfScanProWorkspace(
             }
             OnDeviceAiStatus.Unavailable -> "この端末は非対応"
         }
-        val statusColor = when (onDeviceAiStatus) {
+        val onDeviceStatusColor = when (onDeviceAiStatus) {
             OnDeviceAiStatus.Available -> MaterialTheme.colorScheme.primary
             OnDeviceAiStatus.Unavailable -> MaterialTheme.colorScheme.onSurfaceVariant
             else -> MaterialTheme.colorScheme.onSurface
         }
-        Dialog(onDismissRequest = { if (!downloadingAiModel) showAiSettingsDialog = false }) {
-            Surface(color = Color.Transparent) {
+        val showGeminiSection = modeDraft == ScanProAiEngineMode.Auto || modeDraft == ScanProAiEngineMode.GeminiCloud
+        val showOnDeviceSection = modeDraft == ScanProAiEngineMode.Auto || modeDraft == ScanProAiEngineMode.OnDevice
+
+        val darkTheme = LocalEssentialDark.current
+        Dialog(
+            onDismissRequest = { if (!downloadingAiModel) showAiSettingsDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .testTag("lovepdf-scanpro-ai-dialog"),
+            ) {
                 LovePdfGlassSection {
                     Text(
-                        text = "端末内AI設定",
+                        text = "AI設定",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )
-                    Row(
+                    GlisseSegmentedControl(
+                        items = ScanProAiEngineMode.entries,
+                        selected = modeDraft,
+                        labelOf = { it.label },
+                        onSelect = { modeDraft = it },
+                        dark = darkTheme,
+                        controlSize = GlisseControlSize.Md,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Gemini Nano",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            color = statusColor,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                    if (onDeviceAiStatus is OnDeviceAiStatus.Downloadable || onDeviceAiStatus is OnDeviceAiStatus.Downloading) {
-                        GlassOutlinedButton(
-                            onClick = {
-                                if (downloadingAiModel) return@GlassOutlinedButton
-                                downloadingAiModel = true
-                                aiModelError = null
-                                onDeviceAiStatus = OnDeviceAiStatus.Downloading(0L)
-                                scope.launch {
-                                    ScanProAiClient.downloadOnDeviceModel { progress ->
-                                        onDeviceAiStatus = progress
-                                    }.onSuccess {
-                                        onDeviceAiStatus = OnDeviceAiStatus.Available
-                                        enabledDraft = true
-                                    }.onFailure { err ->
-                                        aiModelError = err.message ?: "モデルを取得できませんでした"
-                                        onDeviceAiStatus = ScanProAiClient.checkOnDeviceStatus()
-                                    }
-                                    downloadingAiModel = false
-                                }
-                            },
-                            enabled = !downloadingAiModel,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Text(
-                                text = if (downloadingAiModel) "取得中..." else "モデルを取得",
-                                maxLines = 1,
+                        containerTestTag = "lovepdf-ai-mode-control",
+                        itemTestTag = { "lovepdf-ai-mode-${it.ordinal}" },
+                    )
+
+                    if (showGeminiSection) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Gemini API", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (apiKeyDraft.isNotBlank()) "設定済み" else "未設定",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (apiKeyDraft.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            GlisseSegmentedControl(
+                                items = ScanProGeminiModel.entries,
+                                selected = modelDraft,
+                                labelOf = { it.shortLabel },
+                                onSelect = { modelDraft = it },
+                                dark = darkTheme,
+                                controlSize = GlisseControlSize.Sm,
+                                modifier = Modifier.fillMaxWidth(),
+                                containerTestTag = "lovepdf-gemini-model-control",
+                                itemTestTag = { "lovepdf-gemini-model-${it.ordinal}" },
                             )
+                            GlassInput(
+                                value = apiKeyDraft,
+                                onValueChange = { apiKeyDraft = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("lovepdf-gemini-apikey-input"),
+                                label = { Text("APIキー") },
+                                singleLine = true,
+                                visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                LovePdfSelectableTile(
+                                    label = if (apiKeyVisible) "隠す" else "表示",
+                                    selected = apiKeyVisible,
+                                    onClick = { apiKeyVisible = !apiKeyVisible },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                LovePdfSelectableTile(
+                                    label = "キー削除",
+                                    selected = false,
+                                    onClick = { apiKeyDraft = "" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
+
+                    if (showOnDeviceSection) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Gemini Nano（端末内）", style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                                Text(
+                                    text = onDeviceStatusText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = onDeviceStatusColor,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (onDeviceAiStatus is OnDeviceAiStatus.Downloadable || onDeviceAiStatus is OnDeviceAiStatus.Downloading) {
+                                GlassOutlinedButton(
+                                    onClick = {
+                                        if (downloadingAiModel) return@GlassOutlinedButton
+                                        downloadingAiModel = true
+                                        aiModelError = null
+                                        onDeviceAiStatus = OnDeviceAiStatus.Downloading(0L)
+                                        scope.launch {
+                                            ScanProAiClient.downloadOnDeviceModel { progress ->
+                                                onDeviceAiStatus = progress
+                                            }.onSuccess {
+                                                onDeviceAiStatus = OnDeviceAiStatus.Available
+                                            }.onFailure { err ->
+                                                aiModelError = err.message ?: "モデルを取得できませんでした"
+                                                onDeviceAiStatus = ScanProAiClient.checkOnDeviceStatus()
+                                            }
+                                            downloadingAiModel = false
+                                        }
+                                    },
+                                    enabled = !downloadingAiModel,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                ) {
+                                    Text(if (downloadingAiModel) "取得中..." else "モデルを取得", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
                     aiModelError?.let { msg ->
                         Text(
                             text = msg,
@@ -750,27 +871,7 @@ internal fun PdfScanProWorkspace(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "端末内AIを使う",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (statusCanUseAi) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                        )
-                        jp.essential.app.ui.GlassSwitch(
-                            checked = statusCanUseAi && enabledDraft,
-                            enabled = statusCanUseAi && !downloadingAiModel,
-                            onCheckedChange = { enabledDraft = it },
-                        )
-                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -783,11 +884,18 @@ internal fun PdfScanProWorkspace(
                         ) { Text("閉じる", maxLines = 1) }
                         GlassButton(
                             onClick = {
-                                if (statusCanUseAi) {
-                                    aiSettings.preferOnDeviceAi = enabledDraft
-                                    preferOnDeviceAi = enabledDraft
+                                runCatching {
+                                    aiSettings.engineMode = modeDraft
+                                    aiSettings.geminiModel = modelDraft
+                                    aiSettings.saveGeminiApiKey(apiKeyDraft)
+                                }.onSuccess {
+                                    engineMode = modeDraft
+                                    geminiModel = modelDraft
+                                    hasGeminiApiKey = aiSettings.hasGeminiApiKey
+                                    showAiSettingsDialog = false
+                                }.onFailure { err ->
+                                    aiModelError = err.message ?: "設定の保存に失敗しました"
                                 }
-                                showAiSettingsDialog = false
                             },
                             enabled = !downloadingAiModel,
                             modifier = Modifier.weight(1f),
@@ -800,24 +908,73 @@ internal fun PdfScanProWorkspace(
     }
 }
 
+/** 選択モードに応じて Gemini API → 端末内AI → ローカル解析の順で再構築を実行する。 */
+private suspend fun reconstructPageWithFallback(
+    warped: Bitmap,
+    engineMode: ScanProAiEngineMode,
+    geminiApiKey: String,
+    geminiModel: ScanProGeminiModel,
+    onDeviceAiAvailable: Boolean,
+    onWarning: (String) -> Unit,
+): ScannedDocumentPage {
+    val warnings = mutableListOf<String>()
+    if ((engineMode == ScanProAiEngineMode.GeminiCloud || engineMode == ScanProAiEngineMode.Auto) && geminiApiKey.isNotBlank()) {
+        val cloudRes = runCatching {
+            ScanProAiClient.analyzeWithGeminiCloud(
+                correctedBitmap = warped,
+                apiKey = geminiApiKey,
+                model = geminiModel,
+            )
+        }
+        cloudRes.onSuccess { return it }
+        warnings.add("${geminiModel.shortLabel}で失敗: ${cloudRes.exceptionOrNull()?.message.orEmpty()}")
+    } else if (engineMode == ScanProAiEngineMode.GeminiCloud) {
+        warnings.add("Gemini APIキーが未設定のためローカル解析へ切替")
+    }
+
+    if ((engineMode == ScanProAiEngineMode.OnDevice || engineMode == ScanProAiEngineMode.Auto) && onDeviceAiAvailable) {
+        val onDeviceRes = runCatching {
+            ScanProAiClient.analyzeAndReconstruct(correctedBitmap = warped)
+        }
+        onDeviceRes.onSuccess {
+            if (warnings.isNotEmpty()) onWarning(warnings.joinToString(" / "))
+            return it
+        }
+        warnings.add("端末内AIで失敗: ${onDeviceRes.exceptionOrNull()?.message.orEmpty()}")
+    }
+
+    if (warnings.isNotEmpty()) {
+        onWarning("${warnings.joinToString(" / ")}（ローカル解析へ切替）")
+    }
+    return PdfScanProEngine.analyzeAndReconstruct(warped)
+}
+
 /** 4隅と4辺中点をドラッグして文書領域をリアルタイム調整できるビュー（ドラッグ中は拡大ルーペ表示）。 */
 @Composable
-private fun QuadCropEditor(
+internal fun QuadCropEditor(
     bitmap: Bitmap,
     quad: NormalizedQuad,
     onQuadChange: (NormalizedQuad) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val hitRadiusPx = with(density) { 28.dp.toPx() }
+    val hitRadiusPx = with(density) { 38.dp.toPx() }
+    val currentQuad by rememberUpdatedState(quad)
+    val currentOnQuadChange by rememberUpdatedState(onQuadChange)
     var activeHandle by remember { mutableIntStateOf(-1) } // 0..3: TL/TR/BR/BL, 4..7: 上/右/下/左辺
+    // ドラッグ中の再描画ごとのアロケーションを抑えるため Path を再利用する。
+    val quadPath = remember { Path() }
+    val outerShade = remember { Path().apply { fillType = PathFillType.EvenOdd } }
+    val loupeClip = remember { Path() }
     val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 1.8f)
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(aspect)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.Black),
+            .background(Color.Black)
+            .testTag("lovepdf-scanpro-crop-editor"),
     ) {
         val img = remember(bitmap) { bitmap.asImageBitmap() }
         Image(
@@ -829,73 +986,88 @@ private fun QuadCropEditor(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(quad) {
-                    detectDragGestures(
-                        onDragStart = { pos ->
-                            val tl = Offset(quad.topLeftX * size.width, quad.topLeftY * size.height)
-                            val tr = Offset(quad.topRightX * size.width, quad.topRightY * size.height)
-                            val br = Offset(quad.bottomRightX * size.width, quad.bottomRightY * size.height)
-                            val bl = Offset(quad.bottomLeftX * size.width, quad.bottomLeftY * size.height)
-                            val handles = listOf(
-                                tl,
-                                tr,
-                                br,
-                                bl,
-                                Offset((tl.x + tr.x) * 0.5f, (tl.y + tr.y) * 0.5f),
-                                Offset((tr.x + br.x) * 0.5f, (tr.y + br.y) * 0.5f),
-                                Offset((br.x + bl.x) * 0.5f, (br.y + bl.y) * 0.5f),
-                                Offset((bl.x + tl.x) * 0.5f, (bl.y + tl.y) * 0.5f),
-                            )
-                            activeHandle = handles.indices
-                                .minByOrNull { hypot(handles[it].x - pos.x, handles[it].y - pos.y) }
-                                ?.takeIf { hypot(handles[it].x - pos.x, handles[it].y - pos.y) <= hitRadiusPx * 1.65f }
-                                ?: -1
-                        },
-                        onDragEnd = { activeHandle = -1 },
-                        onDragCancel = { activeHandle = -1 },
-                        onDrag = { change, dragAmount ->
-                            if (activeHandle < 0) return@detectDragGestures
-                            change.consume()
-                            val dx = dragAmount.x / size.width.coerceAtLeast(1)
-                            val dy = dragAmount.y / size.height.coerceAtLeast(1)
-                            val minGap = 0.08f
-                            val updated = when (activeHandle) {
-                                0 -> quad.copy(
-                                    topLeftX = (quad.topLeftX + dx).coerceIn(0f, quad.topRightX - minGap),
-                                    topLeftY = (quad.topLeftY + dy).coerceIn(0f, quad.bottomLeftY - minGap),
-                                )
-                                1 -> quad.copy(
-                                    topRightX = (quad.topRightX + dx).coerceIn(quad.topLeftX + minGap, 1f),
-                                    topRightY = (quad.topRightY + dy).coerceIn(0f, quad.bottomRightY - minGap),
-                                )
-                                2 -> quad.copy(
-                                    bottomRightX = (quad.bottomRightX + dx).coerceIn(quad.bottomLeftX + minGap, 1f),
-                                    bottomRightY = (quad.bottomRightY + dy).coerceIn(quad.topRightY + minGap, 1f),
-                                )
-                                3 -> quad.copy(
-                                    bottomLeftX = (quad.bottomLeftX + dx).coerceIn(0f, quad.bottomRightX - minGap),
-                                    bottomLeftY = (quad.bottomLeftY + dy).coerceIn(quad.topLeftY + minGap, 1f),
-                                )
-                                4 -> quad.copy(
-                                    topLeftY = (quad.topLeftY + dy).coerceIn(0f, quad.bottomLeftY - minGap),
-                                    topRightY = (quad.topRightY + dy).coerceIn(0f, quad.bottomRightY - minGap),
-                                )
-                                5 -> quad.copy(
-                                    topRightX = (quad.topRightX + dx).coerceIn(quad.topLeftX + minGap, 1f),
-                                    bottomRightX = (quad.bottomRightX + dx).coerceIn(quad.bottomLeftX + minGap, 1f),
-                                )
-                                6 -> quad.copy(
-                                    bottomLeftY = (quad.bottomLeftY + dy).coerceIn(quad.topLeftY + minGap, 1f),
-                                    bottomRightY = (quad.bottomRightY + dy).coerceIn(quad.topRightY + minGap, 1f),
-                                )
-                                else -> quad.copy(
-                                    topLeftX = (quad.topLeftX + dx).coerceIn(0f, quad.topRightX - minGap),
-                                    bottomLeftX = (quad.bottomLeftX + dx).coerceIn(0f, quad.bottomRightX - minGap),
-                                )
+                // Initial パスでハンドル操作を先取りし、親 LazyColumn への奪取と途中キャンセルを根絶する。
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val startQuad = currentQuad
+                        val startPos = down.position
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val tl = Offset(startQuad.topLeftX * w, startQuad.topLeftY * h)
+                        val tr = Offset(startQuad.topRightX * w, startQuad.topRightY * h)
+                        val br = Offset(startQuad.bottomRightX * w, startQuad.bottomRightY * h)
+                        val bl = Offset(startQuad.bottomLeftX * w, startQuad.bottomLeftY * h)
+                        val handles = listOf(
+                            tl,
+                            tr,
+                            br,
+                            bl,
+                            Offset((tl.x + tr.x) * 0.5f, (tl.y + tr.y) * 0.5f),
+                            Offset((tr.x + br.x) * 0.5f, (tr.y + br.y) * 0.5f),
+                            Offset((br.x + bl.x) * 0.5f, (br.y + bl.y) * 0.5f),
+                            Offset((bl.x + tl.x) * 0.5f, (bl.y + tl.y) * 0.5f),
+                        )
+                        val hitIdx = handles.indices
+                            .minByOrNull { hypot(handles[it].x - startPos.x, handles[it].y - startPos.y) }
+                            ?.takeIf { hypot(handles[it].x - startPos.x, handles[it].y - startPos.y) <= hitRadiusPx }
+                            ?: -1
+                        if (hitIdx < 0) return@awaitEachGesture
+
+                        down.consume()
+                        activeHandle = hitIdx
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                                change.consume()
+                                if (!change.pressed) break
+                                // 開始点からの総変位で更新するため、誤差蓄積ゼロで指に完全追従する。
+                                val dx = (change.position.x - startPos.x) / w
+                                val dy = (change.position.y - startPos.y) / h
+                                val minGap = 0.08f
+                                val updated = when (hitIdx) {
+                                    0 -> startQuad.copy(
+                                        topLeftX = (startQuad.topLeftX + dx).coerceIn(0f, startQuad.topRightX - minGap),
+                                        topLeftY = (startQuad.topLeftY + dy).coerceIn(0f, startQuad.bottomLeftY - minGap),
+                                    )
+                                    1 -> startQuad.copy(
+                                        topRightX = (startQuad.topRightX + dx).coerceIn(startQuad.topLeftX + minGap, 1f),
+                                        topRightY = (startQuad.topRightY + dy).coerceIn(0f, startQuad.bottomRightY - minGap),
+                                    )
+                                    2 -> startQuad.copy(
+                                        bottomRightX = (startQuad.bottomRightX + dx).coerceIn(startQuad.bottomLeftX + minGap, 1f),
+                                        bottomRightY = (startQuad.bottomRightY + dy).coerceIn(startQuad.topRightY + minGap, 1f),
+                                    )
+                                    3 -> startQuad.copy(
+                                        bottomLeftX = (startQuad.bottomLeftX + dx).coerceIn(0f, startQuad.bottomRightX - minGap),
+                                        bottomLeftY = (startQuad.bottomLeftY + dy).coerceIn(startQuad.topLeftY + minGap, 1f),
+                                    )
+                                    4 -> startQuad.copy(
+                                        topLeftY = (startQuad.topLeftY + dy).coerceIn(0f, startQuad.bottomLeftY - minGap),
+                                        topRightY = (startQuad.topRightY + dy).coerceIn(0f, startQuad.bottomRightY - minGap),
+                                    )
+                                    5 -> startQuad.copy(
+                                        topRightX = (startQuad.topRightX + dx).coerceIn(startQuad.topLeftX + minGap, 1f),
+                                        bottomRightX = (startQuad.bottomRightX + dx).coerceIn(startQuad.bottomLeftX + minGap, 1f),
+                                    )
+                                    6 -> startQuad.copy(
+                                        bottomLeftY = (startQuad.bottomLeftY + dy).coerceIn(startQuad.topLeftY + minGap, 1f),
+                                        bottomRightY = (startQuad.bottomRightY + dy).coerceIn(startQuad.topRightY + minGap, 1f),
+                                    )
+                                    else -> startQuad.copy(
+                                        topLeftX = (startQuad.topLeftX + dx).coerceIn(0f, startQuad.topRightX - minGap),
+                                        bottomLeftX = (startQuad.bottomLeftX + dx).coerceIn(0f, startQuad.bottomRightX - minGap),
+                                    )
+                                }
+                                currentOnQuadChange(updated)
                             }
-                            onQuadChange(updated)
-                        },
-                    )
+                        } finally {
+                            activeHandle = -1
+                        }
+                    }
                 },
         ) {
             val tl = Offset(quad.topLeftX * size.width, quad.topLeftY * size.height)
@@ -903,18 +1075,16 @@ private fun QuadCropEditor(
             val br = Offset(quad.bottomRightX * size.width, quad.bottomRightY * size.height)
             val bl = Offset(quad.bottomLeftX * size.width, quad.bottomLeftY * size.height)
 
-            val quadPath = Path().apply {
-                moveTo(tl.x, tl.y)
-                lineTo(tr.x, tr.y)
-                lineTo(br.x, br.y)
-                lineTo(bl.x, bl.y)
-                close()
-            }
-            val outerShade = Path().apply {
-                fillType = PathFillType.EvenOdd
-                addRect(Rect(0f, 0f, size.width, size.height))
-                addPath(quadPath)
-            }
+            quadPath.reset()
+            quadPath.moveTo(tl.x, tl.y)
+            quadPath.lineTo(tr.x, tr.y)
+            quadPath.lineTo(br.x, br.y)
+            quadPath.lineTo(bl.x, bl.y)
+            quadPath.close()
+
+            outerShade.reset()
+            outerShade.addRect(Rect(0f, 0f, size.width, size.height))
+            outerShade.addPath(quadPath)
             drawPath(outerShade, Color.Black.copy(alpha = 0.42f))
             drawPath(quadPath, LovePdfAccent.copy(alpha = 0.08f))
             drawPath(
@@ -964,9 +1134,8 @@ private fun QuadCropEditor(
                 val loupeLeft = if (focusNorm.first < 0.5f) size.width - loupeSizePx - loupePadPx else loupePadPx
                 val loupeTop = loupePadPx
                 val loupeRect = Rect(loupeLeft, loupeTop, loupeLeft + loupeSizePx, loupeTop + loupeSizePx)
-                val loupeClip = Path().apply {
-                    addRoundRect(androidx.compose.ui.geometry.RoundRect(loupeRect, 18.dp.toPx(), 18.dp.toPx()))
-                }
+                loupeClip.reset()
+                loupeClip.addRoundRect(androidx.compose.ui.geometry.RoundRect(loupeRect, 18.dp.toPx(), 18.dp.toPx()))
                 val sampleRadiusX = (bitmap.width * 0.11f).roundToInt().coerceAtLeast(16)
                 val sampleRadiusY = (bitmap.height * 0.11f).roundToInt().coerceAtLeast(16)
                 val cx = (focusNorm.first * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
@@ -1042,8 +1211,7 @@ private fun ScanProCameraCaptureView(
                                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                 .build()
                             var lastAnalyzedNs = 0L
-                            var missingStreak = 0
-                            var lastStableDetection: PdfScanProEngine.LiveDocumentDetection? = null
+                            val stabilizer = PdfScanProEngine.DocumentQuadStabilizer()
                             val imageAnalysis = ImageAnalysis.Builder()
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
@@ -1051,10 +1219,10 @@ private fun ScanProCameraCaptureView(
                                     analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                                         try {
                                             val nowNs = System.nanoTime()
-                                            if (nowNs - lastAnalyzedNs < 85_000_000L) return@setAnalyzer
+                                            if (nowNs - lastAnalyzedNs < 110_000_000L) return@setAnalyzer
                                             lastAnalyzedNs = nowNs
                                             val yPlane = imageProxy.planes.firstOrNull() ?: return@setAnalyzer
-                                            val detected = PdfScanProEngine.detectLiveDocumentQuadFromYPlane(
+                                            val rawDetected = PdfScanProEngine.detectLiveDocumentQuadFromYPlane(
                                                 yBuffer = yPlane.buffer,
                                                 rowStride = yPlane.rowStride,
                                                 pixelStride = yPlane.pixelStride,
@@ -1062,27 +1230,8 @@ private fun ScanProCameraCaptureView(
                                                 height = imageProxy.height,
                                                 rotationDegrees = imageProxy.imageInfo.rotationDegrees,
                                             )
-                                            if (detected.quad != null) {
-                                                missingStreak = 0
-                                                lastStableDetection = detected
-                                                previewView.post { liveDetection = detected }
-                                            } else {
-                                                missingStreak++
-                                                if (missingStreak >= 3) {
-                                                    lastStableDetection = null
-                                                    previewView.post {
-                                                        liveDetection = PdfScanProEngine.LiveDocumentDetection(
-                                                            quad = null,
-                                                            rotatedWidth = detected.rotatedWidth,
-                                                            rotatedHeight = detected.rotatedHeight,
-                                                        )
-                                                    }
-                                                } else {
-                                                    lastStableDetection?.let { stable ->
-                                                        previewView.post { liveDetection = stable }
-                                                    }
-                                                }
-                                            }
+                                            val stabilized = stabilizer.update(rawDetected)
+                                            previewView.post { liveDetection = stabilized }
                                         } finally {
                                             imageProxy.close()
                                         }
@@ -1178,7 +1327,7 @@ internal fun ScanProLiveDocumentOverlay(
 ) {
     val activeQuad = detection?.quad
     val targetQuad = activeQuad ?: NormalizedQuad(0.12f, 0.16f, 0.88f, 0.16f, 0.88f, 0.80f, 0.12f, 0.80f)
-    val quadSpring = remember { spring<Float>(dampingRatio = 0.85f, stiffness = 420f) }
+    val quadSpring = remember { spring<Float>(dampingRatio = 0.94f, stiffness = 240f) }
 
     val frameAlpha by animateFloatAsState(
         targetValue = if (activeQuad != null) 1f else 0f,

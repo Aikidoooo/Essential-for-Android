@@ -1170,22 +1170,39 @@ internal object OoxmlDocumentEngine {
     }
 
     private fun readAllZipEntries(input: InputStream): Map<String, ByteArray> {
+        val maxEntries = 1_000
+        val maxEntryBytes = 32L * 1024L * 1024L
+        val maxTotalBytes = 96L * 1024L * 1024L
         val out = LinkedHashMap<String, ByteArray>()
+        var grandTotal = 0L
+        var entryCount = 0
         ZipInputStream(input).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                if (!entry.isDirectory) {
-                    val buf = ByteArrayOutputStream()
+                val rawName = entry.name.orEmpty()
+                // Zip Slip / パストラバーサルを含む不審なエントリをスキップする。
+                val normalizedName = rawName.replace('\\', '/')
+                val unsafePath = normalizedName.startsWith("/") ||
+                    normalizedName.split('/').any { it == ".." }
+                if (!entry.isDirectory && !unsafePath && normalizedName.isNotEmpty()) {
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        throw IllegalArgumentException("ZIP 内のファイル数が上限を超えています")
+                    }
+                    val buf = ByteArrayOutputStream(4_096)
                     val tmp = ByteArray(16_384)
                     var total = 0L
                     while (true) {
                         val n = zip.read(tmp)
                         if (n <= 0) break
                         total += n
-                        if (total > 64L * 1024L * 1024L) break
+                        grandTotal += n
+                        if (total > maxEntryBytes || grandTotal > maxTotalBytes) {
+                            throw IllegalArgumentException("ZIP 展開サイズが安全上限を超えています")
+                        }
                         buf.write(tmp, 0, n)
                     }
-                    out[entry.name] = buf.toByteArray()
+                    out[normalizedName] = buf.toByteArray()
                 }
                 zip.closeEntry()
             }

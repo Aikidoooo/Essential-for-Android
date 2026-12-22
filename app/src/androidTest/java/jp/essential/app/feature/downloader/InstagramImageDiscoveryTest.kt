@@ -92,6 +92,26 @@ class InstagramImageDiscoveryTest {
         assertEquals("動画のサムネイル 1", images.single().label)
     }
 
+    @Test fun supportsPolarisCodeAndCarouselMediaImageVersions2() {
+        val post = """{
+            "code":"pol1",
+            "carousel_media":[
+                {"id":"p1","media_type":1,"image_versions2":{"candidates":[
+                    {"width":640,"height":800,"url":"https://scontent.cdninstagram.com/p1-640.jpg"},
+                    {"width":1080,"height":1350,"url":"https://scontent.cdninstagram.com/p1-1080.jpg"}
+                ]}},
+                {"id":"v2","media_type":2,"image_versions2":{"candidates":[
+                    {"width":720,"height":1280,"url":"https://scontent.cdninstagram.com/v2-720.jpg"}
+                ]}}
+            ]
+        }"""
+        val images = InstagramImageParser.parse(page(post), "pol1")
+        assertEquals(2, images.size)
+        assertEquals("https://scontent.cdninstagram.com/p1-1080.jpg", images[0].url)
+        assertEquals(1080, images[0].width)
+        assertEquals("動画のサムネイル 2", images[1].label)
+    }
+
     @Test fun providedPublicPostLoadsAllTenPreviews() = runBlocking {
         // 実通信は明示指定時だけ実行し、ログイン情報は使用しない。
         assumeTrue(InstrumentationRegistry.getArguments().getString("instagramLive") == "true")

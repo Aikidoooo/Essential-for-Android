@@ -138,6 +138,7 @@ data class ScannedDocumentPage(
     val graphics: List<ScannedGraphicRegion>,
     val shapes: List<ScannedVectorShape> = emptyList(),
     val reconstructedByAi: Boolean = false,
+    val engineLabel: String = "",
 )
 
 /** 打ち直し対象のテキストブロック（段落と行のまとまり）。 */

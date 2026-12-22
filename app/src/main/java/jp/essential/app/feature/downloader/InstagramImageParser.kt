@@ -22,8 +22,11 @@ internal object InstagramImageParser {
                     if (value.optBoolean("isSidecar")) {
                         isSidecarDeclared = true
                     }
-                    if (value.optString("shortcode") == code &&
-                        (value.has("display_url") || value.has("edge_sidecar_to_children"))) {
+                    if ((value.optString("shortcode") == code || value.optString("code") == code) &&
+                        (value.has("display_url") ||
+                            value.has("edge_sidecar_to_children") ||
+                            value.has("carousel_media") ||
+                            value.has("image_versions2"))) {
                         val photos = photos(value)
                         if (photos.size > result.size) result = photos
                     }
@@ -119,28 +122,53 @@ internal object InstagramImageParser {
 
     private fun photos(post: JSONObject): List<ImageCandidate> {
         val edges = post.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
-        val nodes = if (edges != null) (0 until edges.length()).mapNotNull {
-            edges.optJSONObject(it)?.optJSONObject("node")
-        } else {
-            // 複数写真の本体が欠けた場合、表紙だけを全件取得済みとして返さない。
-            if (post.optString("__typename") == "GraphSidecar") return emptyList()
-            listOf(post)
+        val carousel = post.optJSONArray("carousel_media")
+        val nodes = when {
+            edges != null -> (0 until edges.length()).mapNotNull {
+                edges.optJSONObject(it)?.optJSONObject("node")
+            }
+            carousel != null && carousel.length() > 0 -> (0 until carousel.length()).mapNotNull {
+                carousel.optJSONObject(it)
+            }
+            else -> {
+                // 複数写真の本体が欠けた場合、表紙だけを全件取得済みとして返さない。
+                if (post.optString("__typename") == "GraphSidecar") return emptyList()
+                listOf(post)
+            }
         }
         return nodes.mapIndexedNotNull { index, node ->
-            val video = node.optBoolean("is_video") || node.optString("__typename") == "GraphVideo"
+            val video = node.optBoolean("is_video") ||
+                node.optString("__typename") == "GraphVideo" ||
+                node.optInt("media_type") == 2
             val resources = node.optJSONArray("display_resources") ?: JSONArray()
             val variants = (0 until resources.length()).mapNotNull { resources.optJSONObject(it) }
                 .sortedByDescending { it.optLong("config_width") * it.optLong("config_height") }
-            val urls = (variants.map { it.optString("src") } + node.optString("display_url"))
+            val imageVersions = node.optJSONObject("image_versions2")?.optJSONArray("candidates") ?: JSONArray()
+            val versionVariants = (0 until imageVersions.length()).mapNotNull { imageVersions.optJSONObject(it) }
+                .sortedByDescending { it.optLong("width") * it.optLong("height") }
+            val urls = (
+                variants.map { it.optString("src") } +
+                    versionVariants.map { it.optString("url") } +
+                    node.optString("display_url")
+                )
                 .filter(::isSafeHttpsUrl)
                 .distinct()
             if (urls.isEmpty()) error("Instagramの写真情報が不足しています。画像一覧を再読み込みしてください")
             val dimensions = node.optJSONObject("dimensions")
+            val bestVersion = versionVariants.firstOrNull()
+            val width = dimensions?.optInt("width")?.takeIf { it > 0 }
+                ?: bestVersion?.optInt("width")?.takeIf { it > 0 }
+                ?: node.optInt("original_width").takeIf { it > 0 }
+            val height = dimensions?.optInt("height")?.takeIf { it > 0 }
+                ?: bestVersion?.optInt("height")?.takeIf { it > 0 }
+                ?: node.optInt("original_height").takeIf { it > 0 }
             ImageCandidate(
-                "instagram-${node.optString("id", index.toString())}", urls.first(),
-                dimensions?.optInt("width")?.takeIf { it > 0 },
-                dimensions?.optInt("height")?.takeIf { it > 0 },
-                if (video) "動画のサムネイル ${index + 1}" else "画像 ${index + 1}", urls.drop(1),
+                "instagram-${node.optString("id", index.toString())}",
+                urls.first(),
+                width,
+                height,
+                if (video) "動画のサムネイル ${index + 1}" else "画像 ${index + 1}",
+                urls.drop(1),
             )
         }.distinctBy { it.id }
     }

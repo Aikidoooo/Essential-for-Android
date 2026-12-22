@@ -25,7 +25,8 @@ internal data class AppIconOption(
     /** 各背景の色相を保ち、表示モードに合わせた背景の明るさを返す。 */
     fun backgroundColors(dark: Boolean): IntArray {
         if (id == "default" && !dark) return intArrayOf(0xFFF5F7FC.toInt(), 0xFFE8EEF7.toInt())
-        val base = if (dark) 0xFF0D1018.toInt() else 0xFFF4F7FC.toInt()
+        if (id == "default" && dark) return intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt())
+        val base = if (dark) 0xFF000000.toInt() else 0xFFF4F7FC.toInt()
         val intensity = if (dark) 0.32f else 0.22f
         val fullGradient = id in setOf("mint", "sunset", "violet", "forest", "ocean", "ruby", "sky", "rose")
         // 八つの人物テーマは全画面で濃淡が分かるよう、始点と終点の強度を分ける。
@@ -48,9 +49,39 @@ internal data class AppIconOption(
     }
 }
 
+/** ユーザーが設定画面で明示的に選択できるアプリアイコン種別。表示テーマ（ライト／ダーク）とは独立して保持する。 */
+internal enum class AppLauncherIcon(
+    val id: String,
+    val label: String,
+    val aliasName: String,
+    @DrawableRes val previewDrawableRes: Int,
+    @AnyRes val mipmapRes: Int,
+) {
+    Light(
+        id = "light",
+        label = "ライト",
+        aliasName = ".LightLauncher",
+        previewDrawableRes = R.drawable.essential_icon,
+        mipmapRes = R.mipmap.ic_essential_app,
+    ),
+    Dark(
+        id = "dark",
+        label = "ダーク",
+        aliasName = ".DarkLauncher",
+        previewDrawableRes = R.drawable.essential_icon_dark,
+        mipmapRes = R.mipmap.ic_essential_app_dark,
+    ),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AppLauncherIcon? = entries.firstOrNull { it.id == id }
+    }
+}
+
 internal object AppIconManager {
     private const val PREFERENCES = "appearance"
     private const val SELECTED_ICON_KEY = "app_icon_style"
+    private const val SELECTED_LAUNCHER_ICON_KEY = "launcher_icon_style"
     private const val LAUNCHER_COMPONENT_NAMESPACE = "jp.essential.app"
     private val retiredLauncherLevels = listOf(16, 20, 25, 30, 35, 40, 50, 55, 60)
 
@@ -112,24 +143,48 @@ internal object AppIconManager {
 
     private val taskIconCache = ConcurrentHashMap<Pair<Int, Int>, Bitmap>()
 
-    /** 表示モードに応じたタスクスイッチャー用アイコンのリソースIDを返す。 */
+    /** 保存されたアプリアイコン設定を読み込む。未保存時は初回のみ現在のテーマ設定から引き継ぐ。 */
+    fun loadLauncherIcon(context: Context): AppLauncherIcon {
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        AppLauncherIcon.fromId(preferences.getString(SELECTED_LAUNCHER_ICON_KEY, null))?.let { return it }
+        val fallback = if (preferences.getBoolean("dark_theme", false)) AppLauncherIcon.Dark else AppLauncherIcon.Light
+        return fallback
+    }
+
+    /** アプリアイコン設定を永続化する。表示テーマ（ライト／ダーク）は変更しない。 */
+    fun saveLauncherIcon(context: Context, icon: AppLauncherIcon) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putString(SELECTED_LAUNCHER_ICON_KEY, icon.id)
+            .apply()
+    }
+
+    /** 選択済みアプリアイコンに応じたタスクスイッチャー用アイコンのリソースIDを返す。 */
+    @DrawableRes
+    fun taskDescriptionIconRes(icon: AppLauncherIcon): Int = icon.previewDrawableRes
+
+    /** 表示モードに応じたタスクスイッチャー用アイコンのリソースIDを返す（互換用）。 */
     @DrawableRes
     fun taskDescriptionIconRes(dark: Boolean): Int =
         if (dark) R.drawable.essential_icon_dark else R.drawable.essential_icon
 
-    /** 表示モードに応じたランチャー用AdaptiveアイコンのリソースIDを返す。 */
+    /** 選択済みアプリアイコンに応じたランチャー用AdaptiveアイコンのリソースIDを返す。 */
+    @AnyRes
+    fun launcherIconRes(icon: AppLauncherIcon): Int = icon.mipmapRes
+
+    /** 表示モードに応じたランチャー用AdaptiveアイコンのリソースIDを返す（互換用）。 */
     @AnyRes
     fun launcherIconRes(dark: Boolean): Int =
         if (dark) R.mipmap.ic_essential_app_dark else R.mipmap.ic_essential_app
 
     /**
-     * 最近のアプリ一覧に表示するタスクのラベルとアイコンを現在のテーマへ同期する。
+     * 最近のアプリ一覧に表示するタスクのラベルとアイコンを選択済みアプリアイコンへ同期する。
      * OSやHyperOSのランチャー側キャッシュに残る旧アイコンを回避するため、
      * 現行アプリアイコンから生成したBitmapを直接タスクへ設定する。
      */
-    fun applyTaskDescription(activity: Activity, dark: Boolean) {
+    fun applyTaskDescription(activity: Activity, icon: AppLauncherIcon) {
         val label = activity.getString(R.string.app_name)
-        val iconRes = taskDescriptionIconRes(dark)
+        val iconRes = taskDescriptionIconRes(icon)
         val targetSize = activity.getSystemService(ActivityManager::class.java)
             ?.launcherLargeIconSize?.coerceIn(96, 256) ?: 192
         val bitmap = taskDescriptionBitmap(activity, iconRes, targetSize)
@@ -181,10 +236,10 @@ internal object AppIconManager {
         return scaled
     }
 
-    /** 表示モードをランチャーに反映し、更新前に選ばれた報酬用ランチャーを無効化する。 */
-    fun syncLauncherAppearance(context: Context, dark: Boolean) {
+    /** 選択されたアプリアイコンをランチャーへ反映し、旧報酬用ランチャーを無効化する。表示テーマには依存しない。 */
+    fun syncLauncherAppearance(context: Context, icon: AppLauncherIcon) {
         val manager = context.packageManager
-        val targetAlias = if (dark) ".DarkLauncher" else ".LightLauncher"
+        val targetAlias = icon.aliasName
         val target = ComponentName(context, launcherClassName(targetAlias))
         val aliases = listOf(".LightLauncher", ".DarkLauncher") +
             retiredLauncherLevels.map { ".RewardLv${it}Launcher" }

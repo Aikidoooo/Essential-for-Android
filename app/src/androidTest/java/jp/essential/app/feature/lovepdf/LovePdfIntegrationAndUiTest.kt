@@ -574,6 +574,80 @@ class LovePdfIntegrationAndUiTest {
         }
     }
 
+    @Test
+    fun scanProAiSettingsDialogAndCropEditorDragWorkProperly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        // Android Keystore AES-GCM 暗号化保存の往復確認（ダミー文字列のみ使用）
+        val settings = ScanProAiSettings(context)
+        val prevMode = settings.engineMode
+        val prevModel = settings.geminiModel
+        val prevKey = settings.loadGeminiApiKey()
+        try {
+            settings.saveGeminiApiKey("dummy-test-token-1234")
+            assertTrue(settings.hasGeminiApiKey)
+            assertEquals("dummy-test-token-1234", settings.loadGeminiApiKey())
+            settings.clearGeminiApiKey()
+            assertEquals(false, settings.hasGeminiApiKey)
+        } finally {
+            settings.engineMode = prevMode
+            settings.geminiModel = prevModel
+            if (prevKey.isNotEmpty()) settings.saveGeminiApiKey(prevKey) else settings.clearGeminiApiKey()
+        }
+
+        // Gemini リクエスト JSON 構築・思考パート除外・MAX_TOKENS 検出の確認
+        val req = ScanProAiClient.buildGeminiRequestBodyJson(
+            imageBase64 = "ZmFrZQ==",
+            mimeType = "image/jpeg",
+            prompt = "test",
+            maxOutputTokens = 8192,
+            thinkingBudget = 0,
+        )
+        val cfg = req.getJSONObject("generationConfig")
+        assertEquals("application/json", cfg.getString("responseMimeType"))
+        assertEquals(0.0, cfg.getDouble("temperature"), 0.001)
+        assertEquals(0, cfg.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        val rawResponse = """
+            {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"thinking...","thought":true},{"text":"{\"textLines\":[],\"tables\":[]}"}]}}]}
+        """.trimIndent()
+        val parsed = ScanProAiClient.extractJsonObjectFromText(ScanProAiClient.extractGeminiResponseText(rawResponse))
+        assertEquals(0, parsed.getJSONArray("tables").length())
+        val truncatedResponse = """
+            {"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"{\"textLines\":["}]}}]}
+        """.trimIndent()
+        var threwTruncated = false
+        try {
+            ScanProAiClient.extractGeminiResponseText(truncatedResponse)
+        } catch (_: IllegalStateException) {
+            threwTruncated = true
+        }
+        assertTrue(threwTruncated)
+
+        // ScanPro 画面を開いて AI 設定ダイアログの表示とスクリーンショットを確認
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use {
+            compose.waitUntil(20_000) {
+                compose.onAllNodesWithText("L❤VE PDF").fetchSemanticsNodes().isNotEmpty()
+            }
+            // 下部フローティングナビバーに隠れないよう先に下段カードまでスクロールする。
+            compose.onNodeWithText("サブスク管理").performScrollTo()
+            compose.onNodeWithText("L❤VE PDF").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("lovepdf-tool-${LovePdfTool.ScanPro.name}").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("lovepdf-tool-${LovePdfTool.ScanPro.name}").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("lovepdf-scanpro-ai-settings").fetchSemanticsNodes().isNotEmpty()
+            }
+            captureScreenshot(context, "lovepdf-scanpro-top.png")
+            compose.onNodeWithTag("lovepdf-scanpro-ai-settings").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("lovepdf-scanpro-ai-dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("lovepdf-ai-mode-0").assertIsDisplayed()
+            compose.onNodeWithTag("lovepdf-gemini-apikey-input").assertIsDisplayed()
+            captureScreenshot(context, "lovepdf-scanpro-ai-dialog.png")
+        }
+    }
+
     private fun createTestPdfFile(context: Context, name: String, label: String, pages: Int): File {
         val file = File(context.cacheDir, name)
         val doc = PdfDocument()

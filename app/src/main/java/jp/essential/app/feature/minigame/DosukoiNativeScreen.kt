@@ -424,12 +424,9 @@ internal fun DosukoiNativeScreen(
         if (stage == DosukoiScreenStage.Menu) onBack() else leaveRoomToMenu()
     }
 
-    val backgroundColor = if (isDark) Color(0xFF0A0E16) else Color(0xFFF3F5F9)
-
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(backgroundColor)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()

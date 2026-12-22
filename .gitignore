@@ -40,3 +40,7 @@ keystore.properties
 # 一時作業ディレクトリとローカルAndroid SDK/エミュレータ状態は除外する。
 /.tmp/
 /.android/
+# ローカル検証用アーカイブ・秘密鍵・配布QRは絶対に公開しない。
+*.xapk
+**/秘密鍵/
+**/配布QR/

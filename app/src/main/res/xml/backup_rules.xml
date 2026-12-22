@@ -7,6 +7,8 @@
     <exclude domain="sharedpref" path="app_update.xml" />
     <exclude domain="sharedpref" path="downloader_runtime.xml" />
     <exclude domain="sharedpref" path="storage_maintenance.xml" />
+    <exclude domain="sharedpref" path="scan_pro_ai_prefs.xml" />
+    <exclude domain="sharedpref" path="run_records.xml" />
     <exclude domain="database" path="notification-log.db" />
     <exclude domain="database" path="notification-log.db-wal" />
     <exclude domain="database" path="notification-log.db-shm" />

@@ -64,6 +64,113 @@ internal object PdfScanProEngine {
         val rotatedHeight: Int,
     )
 
+    /**
+     * ライブカメラの自動枠検出におけるジッター・誤ジャンプ・チラつきを抑止する安定化器。
+     * - 微小変化はデッドゾーンで静止させる
+     * - 大きく離れた候補は連続フレーム一致を確認するまで採用しない
+     * - 変化量に応じた適応平滑化で追従性と静止安定性を両立する
+     */
+    internal class DocumentQuadStabilizer(
+        private val deadZone: Float = 0.010f,
+        private val jumpThreshold: Float = 0.12f,
+        private val confirmJumpFrames: Int = 3,
+        private val missingThreshold: Int = 5,
+    ) {
+        private var stableQuad: NormalizedQuad? = null
+        private var pendingJumpQuad: NormalizedQuad? = null
+        private var pendingJumpCount: Int = 0
+        private var missingStreak: Int = 0
+        private var lastRotatedW: Int = 1
+        private var lastRotatedH: Int = 1
+
+        /** 1 フレーム分の生検出結果を受け取り、安定化された結果を返す。 */
+        fun update(raw: LiveDocumentDetection): LiveDocumentDetection {
+            lastRotatedW = raw.rotatedWidth.coerceAtLeast(1)
+            lastRotatedH = raw.rotatedHeight.coerceAtLeast(1)
+            val candidate = raw.quad
+            if (candidate == null) {
+                pendingJumpQuad = null
+                pendingJumpCount = 0
+                missingStreak++
+                if (missingStreak >= missingThreshold) {
+                    stableQuad = null
+                    return LiveDocumentDetection(null, lastRotatedW, lastRotatedH)
+                }
+                return LiveDocumentDetection(stableQuad, lastRotatedW, lastRotatedH)
+            }
+
+            missingStreak = 0
+            val current = stableQuad
+            if (current == null) {
+                stableQuad = candidate
+                pendingJumpQuad = null
+                pendingJumpCount = 0
+                return LiveDocumentDetection(stableQuad, lastRotatedW, lastRotatedH)
+            }
+
+            val dist = meanVertexDistance(current, candidate)
+            if (dist < deadZone) {
+                pendingJumpQuad = null
+                pendingJumpCount = 0
+                return LiveDocumentDetection(current, lastRotatedW, lastRotatedH)
+            }
+
+            if (dist > jumpThreshold) {
+                val pending = pendingJumpQuad
+                if (pending != null && meanVertexDistance(pending, candidate) <= jumpThreshold * 0.65f) {
+                    pendingJumpCount++
+                    pendingJumpQuad = lerpQuad(pending, candidate, 0.5f)
+                } else {
+                    pendingJumpQuad = candidate
+                    pendingJumpCount = 1
+                }
+                if (pendingJumpCount >= confirmJumpFrames) {
+                    stableQuad = pendingJumpQuad
+                    pendingJumpQuad = null
+                    pendingJumpCount = 0
+                }
+                return LiveDocumentDetection(stableQuad, lastRotatedW, lastRotatedH)
+            }
+
+            pendingJumpQuad = null
+            pendingJumpCount = 0
+            val alpha = ((dist - deadZone) / 0.08f).coerceIn(0.18f, 0.55f)
+            stableQuad = lerpQuad(current, candidate, alpha)
+            return LiveDocumentDetection(stableQuad, lastRotatedW, lastRotatedH)
+        }
+
+        /** 内部状態をリセットする。 */
+        fun reset() {
+            stableQuad = null
+            pendingJumpQuad = null
+            pendingJumpCount = 0
+            missingStreak = 0
+        }
+
+        companion object {
+            /** 2 つの四角形の 4 頂点平均ユークリッド距離を返す。 */
+            internal fun meanVertexDistance(a: NormalizedQuad, b: NormalizedQuad): Float {
+                val d0 = hypot(a.topLeftX - b.topLeftX, a.topLeftY - b.topLeftY)
+                val d1 = hypot(a.topRightX - b.topRightX, a.topRightY - b.topRightY)
+                val d2 = hypot(a.bottomRightX - b.bottomRightX, a.bottomRightY - b.bottomRightY)
+                val d3 = hypot(a.bottomLeftX - b.bottomLeftX, a.bottomLeftY - b.bottomLeftY)
+                return (d0 + d1 + d2 + d3) * 0.25f
+            }
+
+            private fun lerpQuad(a: NormalizedQuad, b: NormalizedQuad, t: Float): NormalizedQuad =
+                NormalizedQuad(
+                    topLeftX = a.topLeftX + (b.topLeftX - a.topLeftX) * t,
+                    topLeftY = a.topLeftY + (b.topLeftY - a.topLeftY) * t,
+                    topRightX = a.topRightX + (b.topRightX - a.topRightX) * t,
+                    topRightY = a.topRightY + (b.topRightY - a.topRightY) * t,
+                    bottomRightX = a.bottomRightX + (b.bottomRightX - a.bottomRightX) * t,
+                    bottomRightY = a.bottomRightY + (b.bottomRightY - a.bottomRightY) * t,
+                    bottomLeftX = a.bottomLeftX + (b.bottomLeftX - a.bottomLeftX) * t,
+                    bottomLeftY = a.bottomLeftY + (b.bottomLeftY - a.bottomLeftY) * t,
+                )
+        }
+    }
+
     /** 画像 URI を EXIF 回転補正付きで読み込む（最大長辺 maxEdgePx）。 */
     suspend fun decodeCorrectedSourceBitmap(
         context: Context,
@@ -1443,8 +1550,8 @@ internal object PdfScanProEngine {
             recognizer.close()
         }
 
-        // 2. 画像のグレースケール・局所適応二値化（高精細解析スケールで細線まで保持）
-        val analysisScale = min(1f, 1280f / max(imgW, imgH).toFloat())
+        // 2. 画像のグレースケール・局所適応二値化（細線・小さな記号を保持する高精細スケール）
+        val analysisScale = min(1f, 1440f / max(imgW, imgH).toFloat())
         val aw = (imgW * analysisScale).roundToInt().coerceAtLeast(64)
         val ah = (imgH * analysisScale).roundToInt().coerceAtLeast(64)
         val analysisBitmap = if (aw != imgW || ah != imgH) {
@@ -1589,6 +1696,7 @@ internal object PdfScanProEngine {
             lines = standaloneLines,
             fills = rectFills,
             graphics = graphics,
+            engineLabel = "ローカル",
         )
     }
 
@@ -1717,17 +1825,17 @@ internal object PdfScanProEngine {
         for (table in page.tables) {
             for (seg in table.segments) {
                 linePaint.color = seg.colorArgb
-                linePaint.strokeWidth = seg.strokeWidthPt.coerceIn(0.4f, 6f)
+                linePaint.strokeWidth = seg.strokeWidthPt.coerceIn(0.4f, 2.8f)
                 canvas.drawLine(seg.startXPt, seg.startYPt, seg.endXPt, seg.endYPt, linePaint)
             }
         }
         for (seg in page.lines) {
             linePaint.color = seg.colorArgb
-            linePaint.strokeWidth = seg.strokeWidthPt.coerceIn(0.4f, 6f)
+            linePaint.strokeWidth = seg.strokeWidthPt.coerceIn(0.4f, 2.8f)
             canvas.drawLine(seg.startXPt, seg.startYPt, seg.endXPt, seg.endYPt, linePaint)
         }
 
-        // レイヤー5: 選択・コピー可能な打ち直しテキスト（省略・改変なし・はみ出し抑制）
+        // レイヤー5: 選択・コピー可能な打ち直しテキスト（省略・改変なし・自然な字幅維持）
         val regularTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         val boldTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1739,22 +1847,22 @@ internal object PdfScanProEngine {
                 if (line.text.isEmpty()) continue
                 textPaint.typeface = if (line.isBold) boldTypeface else regularTypeface
                 textPaint.color = line.colorArgb
-                var targetSize = line.fontSizePt.coerceIn(5f, 68f)
+                var targetSize = line.fontSizePt.coerceIn(4.8f, 68f)
                 textPaint.textSize = targetSize
                 textPaint.textScaleX = 1f
 
                 var measuredWidth = textPaint.measureText(line.text)
                 if (measuredWidth > 1f && line.widthPt > 4f) {
                     val ratio = line.widthPt / measuredWidth
-                    if (ratio < 0.84f) {
-                        // 極端な横潰しを避けるためフォントサイズ自体を適切に合わせる。
-                        targetSize = (targetSize * (ratio / 0.88f)).coerceIn(4.8f, 68f)
+                    if (ratio < 0.90f) {
+                        // 過度な横潰しを避け、フォントサイズ自体を縮小して鮮明に収める。
+                        targetSize = (targetSize * (ratio / 0.94f)).coerceIn(4.5f, 68f)
                         textPaint.textSize = targetSize
                         measuredWidth = textPaint.measureText(line.text)
                         val adjRatio = line.widthPt / measuredWidth.coerceAtLeast(1f)
-                        textPaint.textScaleX = adjRatio.coerceIn(0.84f, 1.08f)
-                    } else if (ratio < 0.96f || ratio > 1.05f) {
-                        textPaint.textScaleX = ratio.coerceIn(0.84f, 1.10f)
+                        textPaint.textScaleX = adjRatio.coerceIn(0.90f, 1.02f)
+                    } else if (ratio > 1.03f) {
+                        textPaint.textScaleX = ratio.coerceIn(0.92f, 1.03f)
                     }
                 }
                 val finalWidth = textPaint.measureText(line.text)
@@ -2077,7 +2185,7 @@ internal object PdfScanProEngine {
         val adj = Array(n) { ArrayList<Int>() }
         for (i in 0 until n) {
             for (j in i + 1 until n) {
-                if (segmentsIntersectOrTouch(segments[i], segments[j], tolerance = 11)) {
+                if (segmentsIntersectOrTouch(segments[i], segments[j], tolerance = 7)) {
                     adj[i].add(j)
                     adj[j].add(i)
                 }
@@ -2129,7 +2237,7 @@ internal object PdfScanProEngine {
                         ah = ah,
                         analysisToPt = analysisToPt,
                     )
-                    val ptSegs = compSegs.map { seg ->
+                    val rawPtSegs = compSegs.map { seg ->
                         val isH = seg.isHorizontal
                         // 端点を最寄りの行Y・列Xへ厳密スナップし、Word 作成表のような閉じた交点を再現する。
                         val sX = if (isH) snapCoord(seg.startX, colXs, 12) else snapCoord((seg.startX + seg.endX) / 2, colXs, 12)
@@ -2141,10 +2249,12 @@ internal object PdfScanProEngine {
                             startYPt = sY * analysisToPt,
                             endXPt = eX * analysisToPt,
                             endYPt = eY * analysisToPt,
-                            strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.45f, 3.5f),
+                            strokeWidthPt = (seg.thicknessPx * analysisToPt).coerceIn(0.45f, 1.45f),
                             colorArgb = seg.colorArgb,
                         )
                     }
+                    // スナップ後の同一座標・重複線分を統合して二重描画や太さムラを防ぐ。
+                    val ptSegs = ScanProAiClient.deduplicateLineSegments(rawPtSegs, coordTolPt = 1.0f)
                     tables.add(
                         ScannedTable(
                             leftPt = leftPx * analysisToPt,
@@ -2864,14 +2974,43 @@ internal object PdfScanProEngine {
             val (isBold, colorArgb) = estimateTextStyle(aPixels, binary, aw, al, at, ar, ab, fontSizePt, fillBgLum)
             val align = estimateLineAlign(leftPt, widthPt, pageWidthPt, null, tables, topPt)
 
+            // 表セル内のテキストはセルの余白内側へ収め、隣接罫線への衝突や位置ズレを抑える。
+            val enclosingCell = tables.asSequence()
+                .flatMap { it.cells.asSequence() }
+                .firstOrNull { cell ->
+                    midX in cell.leftPt..(cell.leftPt + cell.widthPt) &&
+                        midY in cell.topPt..(cell.topPt + cell.heightPt)
+                }
+            val finalLeft = if (enclosingCell != null) {
+                val padX = min(2.8f, enclosingCell.widthPt * 0.06f)
+                max(leftPt, enclosingCell.leftPt + padX)
+            } else leftPt
+            val finalWidth = if (enclosingCell != null) {
+                val padX = min(2.8f, enclosingCell.widthPt * 0.06f)
+                val maxW = (enclosingCell.leftPt + enclosingCell.widthPt - padX - finalLeft).coerceAtLeast(4f)
+                min(widthPt, maxW)
+            } else widthPt
+            val finalTop = if (enclosingCell != null) {
+                val padY = min(1.5f, enclosingCell.heightPt * 0.06f)
+                max(topPt, enclosingCell.topPt + padY)
+            } else topPt
+            val finalHeight = if (enclosingCell != null) {
+                val padY = min(1.5f, enclosingCell.heightPt * 0.06f)
+                val maxH = (enclosingCell.topPt + enclosingCell.heightPt - padY - finalTop).coerceAtLeast(5f)
+                min(heightPt, maxH)
+            } else heightPt
+            val finalFontSize = if (enclosingCell != null) {
+                min(fontSizePt, (finalHeight * 0.78f).coerceAtLeast(4.8f))
+            } else fontSizePt
+
             ScannedTextLine(
                 id = UUID.randomUUID().toString(),
                 text = text,
-                leftPt = leftPt,
-                topPt = topPt,
-                widthPt = widthPt,
-                heightPt = heightPt,
-                fontSizePt = fontSizePt,
+                leftPt = finalLeft,
+                topPt = finalTop,
+                widthPt = finalWidth,
+                heightPt = finalHeight,
+                fontSizePt = finalFontSize,
                 isBold = isBold,
                 colorArgb = colorArgb,
                 align = align,
@@ -2893,10 +3032,38 @@ internal object PdfScanProEngine {
 
         // 左端がほぼ揃っている行群（誤差 ±5pt）を Word のように同一マージンへ整列させる。
         val snappedLines = snapLeftMargins(normalizedLines, tolerancePt = 5f)
+        // 同じ高さ帯に並ぶ複数セグメント（例: 表ヘッダー「例題 / 練習」や「2年 組 番 氏名」）のベースラインを統一する。
+        val rowAlignedLines = alignHorizontalRowBaselines(snappedLines, tolerancePt = 4.5f)
 
         // 左段／右段など読み順を意識したグルーピング・ソート
-        val sorted = snappedLines.sortedWith(compareBy({ (it.topPt / 14f).roundToInt() }, { it.leftPt }))
+        val sorted = rowAlignedLines.sortedWith(compareBy({ (it.topPt / 14f).roundToInt() }, { it.leftPt }))
         return listOf(ScannedTextBlock(id = UUID.randomUUID().toString(), lines = sorted))
+    }
+
+    /** 同一水平帯に並ぶテキスト群の中心 Y 座標を平均化して、行のガタつきを抑える。 */
+    private fun alignHorizontalRowBaselines(lines: List<ScannedTextLine>, tolerancePt: Float): List<ScannedTextLine> {
+        if (lines.size < 2) return lines
+        val indexed = lines.mapIndexed { idx, line -> idx to (line.topPt + line.heightPt * 0.5f) }
+            .sortedBy { it.second }
+        val groups = ArrayList<MutableList<Pair<Int, Float>>>()
+        for (item in indexed) {
+            val last = groups.lastOrNull()
+            if (last != null && abs(last.map { it.second }.average().toFloat() - item.second) <= tolerancePt) {
+                last.add(item)
+            } else {
+                groups.add(mutableListOf(item))
+            }
+        }
+        val mutable = lines.toMutableList()
+        for (group in groups) {
+            if (group.size < 2) continue
+            val avgMidY = group.map { it.second }.average().toFloat()
+            for ((idx, _) in group) {
+                val ln = mutable[idx]
+                mutable[idx] = ln.copy(topPt = (avgMidY - ln.heightPt * 0.5f).coerceAtLeast(0f))
+            }
+        }
+        return mutable
     }
 
     /** 左端が近いテキスト行群の平均左座標へスナップし、縦の揃いを整える。 */
@@ -2977,7 +3144,7 @@ internal object PdfScanProEngine {
         }
 
         val density = if (total > 0) darkSamples.size.toFloat() / total else 0f
-        val isBold = density > 0.34f || fontSizePt >= 16f
+        val isBold = density > 0.42f || fontSizePt >= 17f
         val colorArgb = if (darkSamples.isNotEmpty()) {
             // アンチエイリアスの薄い縁を取り除くため、文字線芯となる最暗上位 38% の代表色を用いる。
             darkSamples.sortBy { it.first }

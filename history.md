@@ -12127,3 +12127,252 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
     - `Essential-0.8.6-UPDATE-XIAOMI-arm64-v8a.apk` (`87,471,959 bytes`)
     - `SHA256SUMS.txt` (`762 bytes`)
     - `SIZE_REPORT.json` (`1,918 bytes`)
+
+
+## 2026-12-22 JST — TikTok Lite動画修正およびTikTok/Instagram動画・画像の多段フォールバック恒久対策
+- **調査・原因特定**:
+  - 対象URL `https://lite.tiktok.com/t/ZSGnQwJWv/`（リダイレクト先: `https://www.tiktok.com/@sunagimosan27/video/7721202241490750772`）は、TikTok公式WebリフローJSON（`webapp.reflow.video.detail`）で `statusCode: 10249`（`"content classification unavailable"`）を返し、既存の `TikTokDirectVideoExtractor` が `null` で終了していた。
+  - 続く `yt-dlp` も、固定の古いモバイルAPI設定（`musical_ly/35.1.3` @ `api16-normal-c-useast1a.tiktokv.com`）が空応答/429で失敗後、`impersonate` 非同梱のWeb抽出へフォールバックし、`"This post may not be comfortable for some audiences. Log in for access."` で失敗していた。
+  - 既存の自動復旧判定（`isTikTokExtractorFailure`）に `content classification` / `may not be comfortable` / `impersonation` / `expecting value` / `403` / `429` が含まれず、自動更新や代替ルート試行が発動していなかった。
+  - `ImageDiscovery` が単一戦略の失敗時に即 `error(...)` で中断し、後続のフォールバックや `yt-dlp` へ遷移できていなかった。また `downloadImageToCache` の `Referer` 付与が `tiktokcdn.com` のみに限定され、`tiktokcdn-us.com` / `tiktokcdn-eu.com` 等を取りこぼしていた。
+- **実装変更（実体リポジトリ `D:\#AI開発\大型アプリ\Essential\Android`）**:
+  - `TikTokRequestPolicy.kt`:
+    - `extractVideoId()`（`/video/`, `/photo/`, `/v/`, `/embed/v2/`, `/player/v1/` 対応）、`isTikTokUrl()`、`isTikTokCdnHost()`（`tiktokcdn.com`, `tiktokcdn-us.com`, `tiktokcdn-eu.com`, `tiktokv.com`, `ibytedtos.com`, `ibyteimg.com`）、代替モバイルAPIプロファイルプール `fallbackExtractorArgs()`（`trill/37.0.4@alisg`, `musical_ly/37.0.4@alisg`, `musical_ly/37.0.4@useast2a`）、広範な復旧可能判定 `isRecoverableExtractorFailure()`、ユーザー向け日本語変換 `userFacingFailure()` を追加。
+  - `TikTokDirectVideoExtractor.kt`:
+    - 多段解決へ刷新：①公式リフローHTML（`_r=1`・モバイルUA）→②正規URL（デスクトップUA）→③`SIGI_STATE` / `__NEXT_DATA__` スキーマフォールバック→④公式が `10249` / WAF等で取得不能な場合のみ公開ウォーターマークなしAPI（`https://www.tikwm.com/api/`）へフォールバック（`hdplay` / `play` のみ使用、`wmplay`・`downloadAddr` は絶対に使用しない、ID一致・スライドショー除外検証あり）。
+    - 公式CDNストリーム取得失敗時の `resolveFallbackVideo()`、スライドショー/表紙用の `resolveSlideshowImages()`、`Cookie` 付きで拒否された場合の `Cookie` なし1回再試行、HTML応答拒否ガードを追加。
+  - `InstagramDirectVideoExtractor.kt` / `InstagramImageParser.kt`:
+    - 複数UA試行（アプリUA＋モバイルブラウザーUA）およびHTML応答拒否ガードを追加。
+    - 既存 `shortcode` / `edge_sidecar_to_children` / `display_resources` に加え、新スキーマ `code` / `carousel_media` / `image_versions2.candidates` の解析に対応。
+  - `ImageDiscovery.kt`:
+    - 単一戦略の空結果で即 `error(...)` せず空リストを返して上位の `yt-dlp` フォールバックへ遷移可能に変更。
+    - TikTok画像では `SIGI_STATE` / `__NEXT_DATA__` 解析＋`resolveSlideshowImages()` フォールバックを追加。
+  - `YtDlpUpdateManager.kt`:
+    - `Mutex` による同時更新排他と、6時間クールダウン付きの `updateIfStale()`（連続失敗時のGitHub過剰アクセス防止＋古い版の自動更新）を追加。
+  - `YtDlpDownloadEngine.kt`:
+    - `analyzeImages()` を多段化（`ImageDiscovery` 失敗/空 → サイト別オプション付き `yt-dlp` → 必要時 `updateIfStale()` ＋TikTok代替プロファイル試行 → 日本語メッセージ化）。
+    - `executeWithExtractorRecovery()` で `updateIfStale()` とTikTok代替モバイルAPIプロファイル巡回を実装。
+    - `tryDownloadCleanTikTok()` で公式ストリーム取得失敗時に `resolveFallbackVideo()` へフォールバック。
+    - `downloadImageToCache()` で `isTikTokCdnHost()` による全TikTok CDNドメインへの `Referer` 付与とHTML誤保存ガードを追加。
+    - `download()` で `TikTokRequestPolicy.userFacingFailure()` を適用。
+- **テスト追加**:
+  - `TikTokRequestPolicyTest.kt`（ID抽出・CDNホスト判定・コンテンツ制限の復旧判定と日本語化）
+  - `TikTokDirectVideoExtractorTest.kt`（`SIGI_STATE`・`tikwm` 動画の解像度優先/透かし除外・スライドショー画像抽出）
+  - `InstagramDirectVideoExtractorTest.kt`（`code` + `carousel_media` 動画抽出）
+  - `InstagramImageDiscoveryTest.kt`（`code` + `carousel_media` + `image_versions2.candidates` 画像抽出）
+  - `TikTokDownloadDiagnosticTest.kt`（任意 `tiktok_url` 引数による実URL H.264保存テスト `customTikTokUrlDownloadsAsH264`）
+- **検証結果（JDK 23 / `Pixel_10a` `emulator-5554` / `jp.essential.app.debug`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.downloader.*" :app:assembleDebug :app:assembleDebugAndroidTest`: **BUILD SUCCESSFUL**（`1m 41s`）
+  - `:app:lintDebug`: **BUILD SUCCESSFUL**（`2m 13s`、エラー 0 件）
+  - 端末APK SHA-256一致: `94A0F22178B2B438CE642911DEC66B0068036854A0111C4830DBC951DA86E578`（`MATCH=True`）
+  - オフラインテスト（`TikTokDirectVideoExtractorTest`, `InstagramDirectVideoExtractorTest`, `InstagramImageDiscoveryTest`, `TikTokImageDiscoveryTest`）: **OK (21 tests, 0.263s)**
+  - `DownloaderLayoutTest`: **OK (2 tests, 7.056s)**
+  - 実URLテスト（すべて成功）:
+    - ユーザー報告 `https://lite.tiktok.com/t/ZSGnQwJWv/` → **OK (`53.299s`)**、`Movies/Essential/Essential_のび太VSサイタマという絶対に交わってはいけない世界線が面白すぎるwww どんな敵もワンパンで倒すサイタマ。 一方、ジャイアンには勝てないけど、射.mp4` (`51,723,164 bytes`、HEVC→H.264変換済み) 保存確認
+    - 通常TikTok `https://www.tiktok.com/@tiktok/video/7106594312292453675` → **OK (`4.061s`)**
+    - Instagramリール `https://www.instagram.com/reel/DhHLu5jS99P/` → **OK (`7.257s`)**、`21,843,040 bytes`
+    - Instagram単一写真 `https://www.instagram.com/p/DhFluO6x6Kx/` → **OK (`3.952s`)**
+    - Instagram 10枚カルーセル `https://www.instagram.com/p/DcqT5raE6-9/` → **OK (`8.082s`)**
+    - TikTok Lite 2枚スライドショー `https://lite.tiktok.com/t/ZSq8hgqfA/` → **OK (`6.135s`)**
+- **残る制約**:
+  - 削除済み・非公開アカウント・完全ログイン必須投稿は公開ルートからは取得できない（エラーメッセージは簡潔な日本語へ整形）。
+  - サードパーティ公開フォールバック（`tikwm.com`）は公式抽出失敗時のみ使用し、将来の仕様変更時には `yt-dlp` 自動更新＋代替モバイルAPIプロファイルへ自動移行する。
+
+
+## 2026-12-22 JST (追補) — どすこい背景描画修正および Run → Health（Apple ヘルスケア風）全面刷新
+- **1. ミニゲーム「どすこい」背景描画修正**:
+  - 原因: Compose ネイティブ化（`2026-12-19`）以降、`EssentialApp.kt` の `dosukoiActive` 分岐が `AnimatedBackdrop`・`ThemeMotifBackground`・`navigationBackground`（Liquid Glass ブラー元）を停止して単色 `Color(0xFF0F0F1A)` に差し替えており、さらに `DosukoiNativeScreen.kt` 側のルート `Column` も不透明単色（`0xFF0A0E16` / `0xFFF3F5F9`）で全面を上書きしていた。
+  - 修正: [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt) で `dosukoiActive` による背景停止・単色置換を解除し（エッジツーエッジの `WindowInsets(0)` は維持）、[DosukoiNativeScreen.kt](app/src/main/java/jp/essential/app/feature/minigame/DosukoiNativeScreen.kt) のルート背景単色塗りを削除。テーマ背景・モチーフ・Liquid Glass ブラーが正常に描画されることを確認。
+- **2. Run → Health 全面作り直し（添付PDF全10ページ準拠・デザイン4スキル活用）**:
+  - 内部パッケージ `jp.essential.app.feature.run` と永続化キー（`run_records`）は既存データ互換のため維持し、表示名・アクセント（`#FF7342`）を `Health` へ統一（`EssentialApp.kt`）。`opaqueFeatureActive` に `FeatureRoute.Run` を追加し、背面描画負荷を抑制。
+  - [RunStore.kt](app/src/main/java/jp/essential/app/feature/run/RunStore.kt): `dailyStepGoal`（既定 8,000歩）と `allHistory()`（全日程集計用）を追加。
+  - [HealthAnalytics.kt](app/src/main/java/jp/essential/app/feature/run/HealthAnalytics.kt)（新規）: 4指標（歩数・ウォーキング＋ランニングの距離・アクティブエネルギー・歩行時間）、5期間（`日` / `週` / `月` / `6か月` / `年`）、Y軸目盛り計算、トレンド判定（`使用不可` / `上昇傾向` / `横ばい` / `低下傾向`）、毎週（過去7日平均）/毎月（今月vs先月）/毎年（今年vs昨年）ハイライト算出、共有サマリー生成を純粋ロジックで実装。
+  - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt)（新規）: タップ・水平ドラッグ対応 `HealthBarChart`（選択コールアウト＋縦ヘアライン＋破線グリッド＋右側 Y軸）、2期間比較 `HealthComparisonHighlightCard`、平均線付き `HealthWeeklyAverageCard`、`HealthPeriodSelector`、`HealthMiniWeekBars`、統一ベクターアイコン（絵文字不使用）を実装。
+  - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt)（新規）: 下部フローティング3タブカプセル（`概要` / `共有` / `ブラウズ`）、指標詳細画面、指標別ハイライト一覧（`○○のハイライト`）、`すべてのハイライト`（`ヘルスケアのハイライト`）、`＋` 手動データ追加ダイアログ、目標・歩幅・体重設定ダイアログ、レポート共有（`ACTION_SEND`）、既存 `RunMapPanel` 統合の `日本縦断マップ` サブ画面を実装。
+  - [RunScreen.kt](app/src/main/java/jp/essential/app/feature/run/RunScreen.kt): `HealthScreen` へ委譲（既存 `RunDashboard` はテスト互換のため保持）。
+- **テスト・視覚検証（JDK 23 / `Pixel_10a` `emulator-5554` / `jp.essential.app.debug`）**:
+  - 新規テスト: [HealthAnalyticsTest.kt](app/src/test/java/jp/essential/app/feature/run/HealthAnalyticsTest.kt)、[HealthVisualSnapshotTest.kt](app/src/androidTest/java/jp/essential/app/feature/run/HealthVisualSnapshotTest.kt)
+  - 更新テスト: [RunNavigationTest.kt](app/src/androidTest/java/jp/essential/app/feature/run/RunNavigationTest.kt)
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末 APK SHA-256 一致: `B24FBC9538B15C6EAFBB83C1FEEECDABD835850737AF598FC28B026DEDBB08B7`（`MATCH=True`）
+  - インストルメンテッドテスト:
+    - `MiniGameGlassTest`: **OK (2 tests)**
+    - `RunJourneyUiTest`: **OK (4 tests)**
+    - `HealthVisualSnapshotTest`: **OK (2 tests)**
+    - `RunNavigationTest`: **OK (3 tests, 6.869s)**
+  - 目視確認スクリーンショット: `mini-game-dosukoi-dark.png` / `mini-game-dosukoi-light.png` / `dosukoi-real-bg.png`、`health-fixture-chart-dark.png` / `health-fixture-chart-light.png`、`health-summary-live.png` / `health-detail-live.png` / `health-highlights-live.png` / `health-all-highlights-live.png` を確認。コールアウト下端見切れとライトモード期間ピル背景の2点を検出して修正・再検証済み。
+
+
+## 2026-12-22 JST (追補2) — 下部タブ Health 化・ダーク背景純黒化・テーマ独立アプリアイコン設定追加
+- **変更内容**:
+  1. **下部タブバー `機能一覧` → `Health`**:
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `Destination.Features("機能一覧", EssentialSymbol.Grid)` を `Destination.Health("Health", EssentialSymbol.Run)` へ変更し、全 16 機能は引き続きホーム画面グリッドから起動可能。
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `embeddedInMainTab` / `bottomClearance` を追加。メインタブ内では二重タブバーを避けるため下部フローティングカプセルを隠し、ヘッダー直下にコンパクトな `概要 | 共有 | ブラウズ` ピル切替を表示する構成へ調整（単体起動時は従来の下部 3 タブカプセルを維持）。
+  2. **標準ダークテーマ背景の純黒化（`#000000`）**:
+     - [Theme.kt](app/src/main/java/jp/essential/app/ui/theme/Theme.kt): `DarkColors.background` を `#000000`、`surface` を `#111114` へ更新。
+     - [AppIconManager.kt](app/src/main/java/jp/essential/app/AppIconManager.kt): 標準ダーク背景を `[0xFF000000, 0xFF000000]` へ変更し、報酬テーマのダークベース色も `#000000` へ統一。
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `AnimatedBackdrop` の標準ダーク時を純粋な `Color.Black` 単色とし、`opaqueFeatureActive` 下地も `Color.Black`（ダーク時）へ更新。
+  3. **設定内「アプリアイコン」切替欄追加（ダーク／ライトテーマと完全独立）**:
+     - [AppIconManager.kt](app/src/main/java/jp/essential/app/AppIconManager.kt): `AppLauncherIcon`（`Light` / `Dark`）、`loadLauncherIcon()` / `saveLauncherIcon()`（`launcher_icon_style`）、`syncLauncherAppearance(context, icon)`、`applyTaskDescription(activity, icon)` を追加。初回のみ現在のテーマ設定を引き継ぎ、以後はテーマ変更から完全に分離。
+     - [MainActivity.kt](app/src/main/java/jp/essential/app/MainActivity.kt): `applyDarkAppearance()` からランチャーアイコン・タスクアイコン変更処理を削除し、`onCreate` / `onResume` / `onWindowFocusChanged` / `applyLauncherIcon()` すべてが `loadLauncherIcon()` のみを参照するよう修正。
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `LocalEssentialLauncherIcon` を導入して `EssentialLogo` を選択済みアイコンに連動させ、設定画面の `ダークテーマ` 直下に `AppLauncherIconSettingsCard`（`ライト` / `ダーク` の 2 択カード）を追加。
+- **検証結果（JDK 23 / `Pixel_10a` `emulator-5554` / `jp.essential.app.debug`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.AppIconManagerTest"`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末 APK SHA-256 一致: `195561C257FCDA8DE2F46CE258F20F5472B16C1CC90CCADB9C1DA4BB3D0510EC`（`MATCH=True`）
+  - 新規テスト [MainTabAndIconSettingsTest.kt](app/src/androidTest/java/jp/essential/app/ui/MainTabAndIconSettingsTest.kt): **OK (1 test)**（下部タブ `Health` 表示・`機能一覧` 非存在・`概要/共有/ブラウズ`・設定内 `アプリアイコン` 切替・ダーク↔ライト切替後のアイコン維持）
+  - `RunNavigationTest`: **OK (3 tests)**
+  - `AppIconAppearanceTest`: テストコードの `syncLauncherAppearance` / `assertLauncherAppearance` シグネチャは新仕様へ更新済み（実機ランチャー検索テスト実行時は設定画面のスクロールコンテナ待機で `settings-theme-toggle` 探索がタイムアウトしたため未通過。テーマ非連動切替自体は `MainTabAndIconSettingsTest` でパス確認済み）。
+  - スクリーンショット目視確認: `main-home-pure-black.png`（純黒 `#000000` ホーム＋`ホーム / Health / プロフィール` タブ）、`main-tab-health-dark.png`（二重タブなしの `Health` 画面）、`settings-launcher-icon-dark.png` / `settings-launcher-icon-light.png`（ダーク／ライト両テーマで `ライト` アイコン選択が維持されることを確認）。
+
+
+## 2026-12-22 JST (追補3) — タブ間背景の連続補間・Glisse デザイン適用・Health 詳細チャート精密再現
+- **変更内容**:
+  1. **Glisse（`glisse.kelvinzhang.com` / `github.com/0kzh/glisse`）デザインのネイティブ Compose 実装**:
+     - [GlisseControls.kt](app/src/main/java/jp/essential/app/ui/GlisseControls.kt)（新規）: 上下エッジが光り左右が締まる光学リム（`glisseCapsuleRim`）、押下位置から広がるスポットライト、`GlisseSegmentedControl`（タップ／水平ドラッグ両対応・押下／ドラッグ時のクリアレンズリフト・スプリング収束）、`GlisseButton`（`Glass` / `Filled` / `Destructive`）・`GlisseIconButton` を共通化。
+     - 適用箇所:
+       - `HealthPeriodSelector`（`日 / 週 / 月 / 6か月 / 年`）
+       - `HealthInlineTabSwitcher`（`概要 / 共有 / ブラウズ`）
+       - `HealthTopBar` の円形 `<` / `+` ボタン
+       - `HealthSharingTab` の「レポートを共有」ボタン（Filled）および `HealthActionNoticeCard` のアクションボタン（Glass）
+       - `SettingsSegmentedControl`（`すべて / 外観 / 操作 / 管理`・既存 testTag 維持）
+  2. **ホーム ↔ Health ↔ プロフィール遷移時の背景スムーズ化**:
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `tabMotion.position` に連動する `healthBackdropWeight` / `profileBackdropWeight` を共通背面レイヤー（`navigationBackground` 内）に追加。ホーム⇔Health⇔プロフィールのスワイプやタブ切替で、下部フローティングタブバーのガラス反射ごと背景色が滑らかに補間される構成へ改善（ホーム↔プロフィール直接遷移時は Health 背景を経由しない）。
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `embeddedInMainTab = true` 時のルート背景を透過化。
+  3. **Health 時間帯別記録（`hourlySteps`）と添付8枚準拠のチャート精密化**:
+     - [RunRecord.kt](app/src/main/java/jp/essential/app/feature/run/RunRecord.kt)・[RunStore.kt](app/src/main/java/jp/essential/app/feature/run/RunStore.kt)・[RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt)・[HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): 実歩数の増分を現在時刻バケット（`hourly` JSON）へ永続化するよう拡張（従来記録と後方互換・偽データ生成なし）。
+     - [HealthAnalytics.kt](app/src/main/java/jp/essential/app/feature/run/HealthAnalytics.kt): `日`（24時間・`0/6/12/18時`・`12月21日 23時00分〜0時00分`）、`月`（31日間・毎週日曜破線・`22日/29日/6日/13日/20`）、`6か月`（日曜始まり26週・月境界破線・`7月〜12月`・トレンド `なし` 対応）、`年`（当年12か月・`1\n月`〜`12\n月`）、未選択サマリー見出し（`合計` / `平均` / `1日の平均`）、3〜4目盛り自動 Y 軸（`computeNiceAxisScale`）を実装。
+     - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt): 未選択デフォルト表示↔タップ／水平ドラッグ選択時のフローティング吹き出し＋縦ヘアライン切替、再タップ／上段タップでの選択解除、右端 `0` を含む正確な Y 軸位置合わせ、期間別の棒幅・破線配置へ改修。
+- **検証結果（JDK 23 / `Pixel_10a` `emulator-5554` / `x86_64` / `jp.essential.app.debug`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK（`app-x86_64-debug.apk`）SHA-256 一致: `C9BCC255FD2DCBEA6B4C3A1434FDC0F6C1B1EEE7CAC2B6321A4190109DC7A73E`（`MATCH=True`）
+  - インストルメンテッドテスト:
+    - `HealthVisualSnapshotTest`: **OK (1 test)**（日・月・6か月・年 × 未選択／選択、ライトモード、Glisse ボタン／セグメント）
+    - `RunNavigationTest`: **OK (3 tests)**
+    - `MainTabAndIconSettingsTest`: **OK (1 test)**
+  - 目視確認・追修正: 初回スクリーンショット確認で検出した「Y軸 `0` ラベルの枠外押し出し」と「`6か月` 左端 `7月` ラベル欠落」を修正し、再ビルド・再テスト・再撮影にて全表示を最終確認済み。
+
+
+## 2026-12-22 JST (追補4) — Health 導線統一・右上+削除・ヒーローウィジェット・地図中Radial抑止・Health Connect 連携
+- **変更内容**:
+  1. **ホームの Health とメインタブの Health を完全統一（下部二重タブ廃止）**:
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): ホームグリッドの `FeatureRoute.Run` タップおよび `open_feature = "run"` 起動を `selectDestination(Destination.Health)` へ統一し、常にホームの下部タブバー（`ホーム / Health / プロフィール`）が表示されるように変更。
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `HealthBottomTabBar`（下部フローティング 3 タブ）を削除し、常に上部 Glisse セグメント（`概要 | 共有 | ブラウズ`）へ統一。
+  2. **右上 `+` ボタン削除**:
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `HealthSummaryTab`・`HealthBrowseTab` の `HealthTopBar(..., onAdd = null)` 化。センサー非対応時の案内文も実態に合わせて更新（手動追加は `ブラウズ → データを追加` に保持）。
+  3. **参照2枚目準拠の一目でわかるサマリーヒーローウィジェット**:
+     - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt): `HealthOverviewHeroWidget`（今日の歩数＋右上目標達成 `%` 円形リング＋コーラル〜アンバーの横長進捗バー＋下段 3 タイル `分` / `kcal` / `m or km`、絵文字不使用・統一ベクターアイコン・tabular 数字）を実装し、`HealthSummaryTab` の `概要` 直下に配置。
+  4. **日本横断マップ操作中の一回転 `RadialMenu` 抑止**:
+     - [RunMapPanel.kt](app/src/main/java/jp/essential/app/feature/run/RunMapPanel.kt): `LocalRadialGestureGate` を `DisposableEffect` で `acquireSuppression()` / `releaseSuppression()` し、地図操作中の円形ランチャー誤発火を完全防止。
+  5. **Android Health Connect 過去データ連携 & Essential 起動ごと自動同期**:
+     - [build.gradle.kts](app/build.gradle.kts): 安定版 `androidx.health.connect:connect-client:1.1.0` を追加。
+     - [AndroidManifest.xml](app/src/main/AndroidManifest.xml): `READ_STEPS` / `READ_DISTANCE` / `READ_ACTIVE_CALORIES_BURNED`・`<queries>`・`ACTION_SHOW_PERMISSIONS_RATIONALE` / `VIEW_PERMISSION_USAGE` を追加。
+     - [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt)（新規）: 初回最大 365 日分（以降直近 30 日分）の歩数・距離・消費カロリー・時間帯別ステップを取得し、既存ローカル値と最大値マージ（重複加算・消失防止）。
+     - [RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt): `syncOnAppOpen` 内で端末歩数センサー同期に加えて Health Connect 自動同期（許可済み時）を実行。`MainActivity.onResume()` のたびに最新同期。
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `概要`・`共有` に Health Connect 接続／手動再同期 UI を追加し、ダーク時「接続」ボタンの視認性を調整。
+- **検証結果（JDK 23 / `Pixel_10a` `emulator-5554` / `x86_64` / `jp.essential.app.debug`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: `3F9F43437C0FEA41BFF8865293A585B5593ADB1D59BA746898721E1D0A7F4C42`（`MATCH=True`）
+  - インストルメンテッドテスト:
+    - `HealthVisualSnapshotTest`: **OK (2 tests)**（ヒーローウィジェット ダーク／ライト含む）
+    - `MainTabAndIconSettingsTest`: **OK (1 test)**
+    - `RunNavigationTest`: **OK (3 tests, 8.292s)**（下部二重タブ廃止後の戻る遷移に更新済み）
+  - スクリーンショット確認: `health-hero-dark.png` / `health-hero-light.png` / `health-summary-live.png` / `main-tab-health-dark.png` を目視確認済み。
+
+
+## 2026-12-22 JST (追補5) — Health 概要専用化・手動追加廃止・設定欄集約・iOSモーション×Xiaomiソフトガラス
+- **変更内容**:
+  1. **「共有」・「ブラウズ」を削除し「概要」専用に統一**:
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `HealthTab`・`HealthInlineTabSwitcher`・`HealthSharingTab`・`HealthBrowseTab`・`HealthBottomTabBar` を削除し、ルートを `HealthSummaryScreen`（概要）のみへ整理（ハイライト・日本縦断マップは引き続き概要から遷移可能）。
+  2. **全指標の手動追加を廃止**:
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): 歩数・アクティブエネルギー・距離・歩行時間の追加ダイアログ（`HealthManualEntryDialog`）および全 `+` ボタンを削除。案内文もセンサー／Health Connect 自動同期前提へ更新。
+  3. **Health Connect 同期後の非表示化＋アプリ設定「Health」欄への集約**:
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `hcState.hasPermissions && hcState.lastSyncedAtMillis > 0L` のときは Health 画面側から連携欄を完全非表示に変更。
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): アプリ設定（`すべて` / `管理`）に `HealthSettingsCard`（`testTag("health-settings-card")`）を新設し、Health Connect 接続／再同期・身体活動権限・目標／歩幅／体重設定（`HealthGoalsDialog`）を集約。重複していた `LazyColumn` キーも `profile-settings-health-8` へ修正。
+  4. **iOS Liquid Glass モーション × Xiaomi ソフトガラス色・透明度**:
+     - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt): `HealthPalette` を柔らかなスモーク／乳白ソフトガラス＋繊細なホワイトハイライトリムへ調律し、流体スプリング押下フィードバック `liquidSoftGlassClickable` をヒーローウィジェット・各タイル・指標カード・マップ導線カードへ適用。
+     - [GlisseControls.kt](app/src/main/java/jp/essential/app/ui/GlisseControls.kt): `GlisseTokens` の色・透明度を Xiaomi ソフトガラスへ調和（iOS Liquid Glass のスプリング／レンズリフト挙動は維持）。
+- **検証結果（JDK 23 / `Pixel_10a` `emulator-5554` / `x86_64` / `jp.essential.app.debug`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: `EDA34A51FB317138BF7C428A3BF11E71778230F2FD7EE9F6EBCA333BEEECCC54`（`MATCH=True`）
+  - インストルメンテッドテスト:
+    - `HealthVisualSnapshotTest`: **OK (2 tests)**
+    - `RunNavigationTest`: **OK (3 tests, 7.918s)**
+    - `MainTabAndIconSettingsTest`: **OK (1 test, 11.489s)**
+  - 目視確認: `main-tab-health-dark.png`（概要専用・共有／ブラウズ／+ 廃止・Xiaomiソフトガラス質感）・`health-detail-live.png`・`health-hero-dark.png`・`settings-health-card-dark.png`（アプリ設定内 Health カード）を確認済み。
+
+
+## 2026-12-22 JST (追補6) — LOVE PDF（PDF Scan Pro）手動枠ドラッグ修正・自動検出安定化・Gemini対応・PDF品質改善
+- **変更内容**:
+  1. **手動枠調整（QuadCropEditor）のドラッグ不能バグ修正 & 操作性向上**:
+     - [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt): .pointerInput(quad) がドラッグ毎フレーム再起動・キャンセルされていた致命的バグを修正し、.pointerInput(Unit) + ememberUpdatedState + PointerEventPass.Initial での先取り＋開始点からの総変位更新方式へ刷新。親 LazyColumn の縦スクロールに奪われず、4隅・4辺中点を途切れず滑らかに調整可能に。ヒット半径も 28dp → 38dp に拡大。
+     - 範囲・傾き調整 セクションを 2 行構成に整理し、自動枠 / 全体 / 90°回転 を均等配置して 90°回... の文字切れを解消。
+  2. **自動範囲選択の「あらぶり」抑制（DocumentQuadStabilizer）**:
+     - [PdfScanProEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfScanProEngine.kt): デッドゾーン（ .010f）、外れ値ジャンプの連続フレーム確認（3フレーム一致で遷移）、適応 EMA 平滑化、未検出保持（5フレーム）を備えた DocumentQuadStabilizer を新設。
+     - [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt): カメラ解析間隔を 85ms → 110ms に最適化し、ScanProLiveDocumentOverlay のスプリングを落ち着いた減衰（dampingRatio = 0.94f, stiffness = 240f）へ調整。
+  3. **Gemini API 対応 + 端末内 AI（Gemini Nano）最適化**:
+     - [ScanProAiClient.kt](app/src/main/java/jp/essential/app/feature/lovepdf/ScanProAiClient.kt): ScanProAiEngineMode（自動 / Gemini / 端末内AI / ローカル）および ScanProGeminiModel（gemini-2.5-flash / gemini-2.5-flash-lite / gemini-2.5-pro）を追加。API キーは Android Keystore AES-GCM で暗号化して端末内のみ保存（平文保存・ハードコード・ログ出力なし）。
+     - クラウド Gemini 呼び出し（標準 HttpURLConnection・長辺 1800px JPEG・	emperature: 0.0・esponseMimeType: "application/json"・maxOutputTokens: 16384・Flash 系は 	hinkingBudget: 0 で高速化、400時は自動再試行）と、左右／上下の独立表を結合しない・数字や記号を改変しない・写真全体貼付禁止の厳密プロンプトを実装。思考パート除外と MAX_TOKENS 検出も対応。
+     - 端末内 AI は長辺 1024 → 1280・maxOutputTokens 2048 → 4096 に拡張し、簡潔なレイアウト忠実プロンプトへ最適化。
+     - 隣接セルの共有辺・重なり線分を統合する deduplicateLineSegments を追加。
+     - [LovePdfModels.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfModels.kt): ScannedDocumentPage に実行エンジン名表示用の engineLabel を追加。
+     - [GlassInput.kt](app/src/main/java/jp/essential/app/ui/GlassInput.kt): API キーマスク表示用の isualTransformation 引数を追加。
+     - [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt): AI設定 ダイアログを GlisseSegmentedControl（iOS Liquid Glass モーション × Xiaomi ソフトガラス）で刷新し、エンジン・モデル・API キー管理・Gemini Nano 状態／取得を統合。プレビュー下部に実際の実行エンジン名を表示。
+  4. **ローカル解析エンジンの品質改善**:
+     - [PdfScanProEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/PdfScanProEngine.kt): 解析スケール 1280 → 1440、線分接触許容誤差 11 → 7（近接する別表の誤結合抑制）、罫線太さ上限 1.45pt 正規化と deduplicateLineSegments 統合、過度な横潰し 	extScaleX 抑制、表セル内テキストの余白内側整列、同一行ベースライン統一（lignHorizontalRowBaselines）、太字判定しきい値引き上げ（ .34f →  .42f）を実施。
+  5. **テスト追加**:
+     - [LovePdfEngineTest.kt](app/src/test/java/jp/essential/app/feature/lovepdf/LovePdfEngineTest.kt): DocumentQuadStabilizer と deduplicateLineSegments の JVM 単体テストを追加。
+     - [QuadCropEditorDragTest.kt](app/src/androidTest/java/jp/essential/app/feature/lovepdf/QuadCropEditorDragTest.kt)（新規）: LazyColumn 内での連続ドラッグ数値検証＋操作ボタン表示確認。
+     - [LovePdfIntegrationAndUiTest.kt](app/src/androidTest/java/jp/essential/app/feature/lovepdf/LovePdfIntegrationAndUiTest.kt): Android Keystore AES-GCM 暗号化往復・Gemini リクエスト/レスポンス JSON（思考パート除外・MAX_TOKENS）・AI設定 ダイアログ表示テストを追加。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - :app:testDebugUnitTest --tests "jp.essential.app.feature.lovepdf.*": **BUILD SUCCESSFUL**
+  - :app:assembleDebug・:app:assembleDebugAndroidTest・:app:lintDebug: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: 56D6ED38A6B9B6131BB6C2359F47C30B200AB19E52BD5600189B306C1BB6CF9D（MATCH=True）
+  - インストルメンテッドテスト:
+    - QuadCropEditorDragTest: **OK (1 test, 2.93s)**
+    - LovePdfIntegrationAndUiTest#scanProAiSettingsDialogAndCropEditorDragWorkProperly: **OK (1 test, 6.995s)**
+    - LovePdfIntegrationAndUiTest#scanProReconstructsTableTextAndGraphicsWithoutPastingWholePhoto: **OK (1 test, 1.962s)**
+  - 目視確認: lovepdf-crop-editor.png（90°回転 切れ解消）・lovepdf-crop-editor-after.png（斜め・縦方向ドラッグ完全追従）・lovepdf-scanpro-top.png・lovepdf-scanpro-ai-dialog.png（Glisse セグメント＋ソフトガラス UI）を確認済み。
+- **残る制約**:
+  - クラウド Gemini API モードの実際の通信・変換精度確認は、実機でユーザーご自身の Gemini API キーを AI設定 に入力して行う必要があります。
+  - エミュレータでは Gemini Nano（AICore）非対応のため、端末内 AI の実推論は対応実機でのみ動作します。
+
+## 2026-12-22 JST (追補7) — Health「週・月・6か月」の基準点を閲覧日に統一
+- **変更内容**:
+  - [HealthAnalytics.kt](app/src/main/java/jp/essential/app/feature/run/HealthAnalytics.kt): uildSixMonthEntries が日曜始まり固定で未来日（土曜）まで含んでいた問題を修正し、	oday（閲覧日）を最終週の終端とした過去26週間（182日間・未来日なし）に変更。週（7日間）・月（31日間）・6か月（26週間）のすべてで閲覧日を基準点（右端）として集計・ラベル表示する設計に統一。
+  - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): 	odayDate が古い snapshot.date に引っ張られないよう、常に閲覧中の実日（LocalDate.now()）以降を基準にするガードを追加。
+  - [HealthAnalyticsTest.kt](app/src/test/java/jp/essential/app/feature/run/HealthAnalyticsTest.kt): 6か月期間が 2026年6月23日〜12月21日（最終週 12月15日〜21日）になること、および閲覧日を 2026-12-22 に変えた際に週・月・6か月すべてが 12月22日 終端に追従することを検証。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - :app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"・:app:assembleDebug・:app:lintDebug: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: 6D6DDAA224F01FA7E9FAE0F5BE6DC772C55FD4403AA68BA7BF374237FDF3C8C4（MATCH=True）
+  - HealthVisualSnapshotTest: **OK (2 tests, 10.212s)**
+
+## 2026-12-22 JST (追補8) — Health Connect 初回接続時の過去距離を日本横断マップへ反映
+- **変更内容**:
+  - [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt):
+    - mergeHealthConnectRecord に strideCm 引数（デフォルト 70.0）を追加し、距離レコード欠落・歩数のみ記録されている過去日でも歩幅から推定距離を補完。
+    - econcileJourneyWithHistory を追加し、保存済み全履歴の合計距離が現在の RunJourney.distanceKm を上回る場合のみ累積距離を引き上げて settle(prefectures) を確定（二重加算・巻き戻しなし）。
+    - PREF_JOURNEY_BOOTSTRAPPED（hc_journey_bootstrapped）を導入し、初回接続時および旧バージョンで既に接続済みの端末の次回起動時に1回だけ過去365日分を読み直して日本横断マップへ確実に反映。
+  - [HealthAnalyticsTest.kt](app/src/test/java/jp/essential/app/feature/run/HealthAnalyticsTest.kt): 歩数のみ記録日の距離補完テスト、および初回反映・二重加算防止・巻き戻し防止の単体テストを追加。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - :app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"・:app:assembleDebug・:app:lintDebug: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: D01FB0FBBAC98DEC79B6A6021E53E1629E6AE3B510C7D73DE1560355507762DC（MATCH=True）
+  - RunNavigationTest: **OK (3 tests, 8.111s)**
+
+## 2026-12-22 JST (追補9) — セキュリティ強化・軽量化・操作感向上・GitHub公開準備
+- **セキュリティ強化**:
+  - [ScanProAiClient.kt](app/src/main/java/jp/essential/app/feature/lovepdf/ScanProAiClient.kt): Gemini API キー送信を URL クエリ ?key= から HTTP ヘッダー x-goog-api-key へ変更し、ログ・プロキシへの露出を防止。
+  - [data_extraction_rules.xml](app/src/main/res/xml/data_extraction_rules.xml) / [backup_rules.xml](app/src/main/res/xml/backup_rules.xml): scan_pro_ai_prefs.xml（Keystore 暗号化 API キー保存先）と un_records.xml（Health Connect 健康データ）をクラウドバックアップ／端末間移行の除外対象に追加。
+  - [OoxmlDocumentEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/OoxmlDocumentEngine.kt): eadAllZipEntries に Zip Slip 防止（バックスラッシュ正規化・先頭 /・.. セグメント拒否）および Zip Bomb 防止（エントリ数上限 1,000・単体上限 32 MB・合計上限 96 MB）を追加。
+  - [HtmlToPdfEngine.kt](app/src/main/java/jp/essential/app/feature/lovepdf/HtmlToPdfEngine.kt): SSRF 対策として localhost・127.*・ .0.0.0・10.*・172.16-31.*・192.168.*・169.254.*・::1・*.local を遮断。
+  - [.gitignore](.gitignore): *.xapk・**/秘密鍵/・**/配布QR/ を追加し、機密・大容量バイナリの誤公開を防止。
+  - [SECURITY.md](SECURITY.md) / [docs/security/threat-model.md](docs/security/threat-model.md): セキュリティ方針および脅威モデルを文書化。
+- **操作感向上・軽量化**:
+  - [LovePdfScanAndConvertScreens.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfScanAndConvertScreens.kt): QuadCropEditor の Path（quadPath / outerShade / loupeClip）を emember 再利用し、ドラッグ中の GC 負荷を削減。
+  - [LovePdfSharedUi.kt](app/src/main/java/jp/essential/app/feature/lovepdf/LovePdfSharedUi.kt): LovePdfSelectableTile のボタン系（detail なし）を中央揃えへ整調。
+- **テスト・検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - [LovePdfEngineTest.kt](app/src/test/java/jp/essential/app/feature/lovepdf/LovePdfEngineTest.kt): SSRF 遮断テスト（htmlToPdfBlocksInternalAndLoopbackHosts）を追加。
+  - :app:testDebugUnitTest・:app:assembleDebug・:app:assembleDebugAndroidTest・:app:lintDebug: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: 4B7782063FB6BBFD5F378CAE0F35D7BF7FD16C54624CC033EBFDAF0C7620E881（MATCH=True）
+  - QuadCropEditorDragTest: **OK (1 test, 2.725s)**
+  - RunNavigationTest: **OK (3 tests, 7.555s)**
+  - LovePdfIntegrationAndUiTest#scanProAiSettingsDialogAndCropEditorDragWorkProperly: **OK (1 test, 5.365s)**

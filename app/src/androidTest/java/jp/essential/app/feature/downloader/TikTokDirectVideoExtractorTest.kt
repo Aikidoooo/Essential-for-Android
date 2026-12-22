@@ -99,4 +99,74 @@ class TikTokDirectVideoExtractorTest {
             TikTokDirectVideoExtractor.withReflowQuery("https://lite.tiktok.com/t/ZSguu7ptE/"),
         )
     }
+
+    @Test
+    fun parsesSigiStateFallbackWithoutWatermark() {
+        val html = """
+            <html><body>
+            <script id="SIGI_STATE" type="application/json">
+            {"ItemModule":{"7721202241490750772":{
+              "id":"7721202241490750772",
+              "desc":"SIGI fallback test",
+              "video":{
+                "playAddr":"https://cdn.example.com/sigi-clean.mp4",
+                "downloadAddr":"https://cdn.example.com/sigi-watermarked.mp4"
+              }
+            }}}
+            </script>
+            </body></html>
+        """.trimIndent()
+        val parsed = TikTokDirectVideoExtractor.parseCleanVideo(
+            html = html,
+            pageUrl = "https://www.tiktok.com/@user/video/7721202241490750772",
+            maxHeight = 1080,
+        )
+        assertNotNull(parsed)
+        assertEquals(listOf("https://cdn.example.com/sigi-clean.mp4"), parsed!!.streamUrls)
+    }
+
+    @Test
+    fun parsesTikWmVideoWithoutWatermarkAndRespectsResolution() {
+        val json = """
+            {"code":0,"msg":"success","data":{
+              "id":"7721202241490750772",
+              "title":"テスト動画",
+              "author":{"unique_id":"sunagimosan27"},
+              "hdplay":"https://v16-notes.tiktokcdn-us.com/hd.mp4",
+              "play":"https://v16m.tiktokcdn-us.com/sd.mp4",
+              "wmplay":"https://v16m.tiktokcdn-us.com/watermarked.mp4"
+            }}
+        """.trimIndent()
+        val hd = TikTokDirectVideoExtractor.parseTikWmVideoJson(json, "7721202241490750772", maxHeight = 1080)
+        assertNotNull(hd)
+        assertEquals(
+            listOf("https://v16-notes.tiktokcdn-us.com/hd.mp4", "https://v16m.tiktokcdn-us.com/sd.mp4"),
+            hd!!.streamUrls,
+        )
+        assertFalse(hd.streamUrls.any { it.contains("watermarked") })
+
+        val sd = TikTokDirectVideoExtractor.parseTikWmVideoJson(json, "7721202241490750772", maxHeight = 720)
+        assertEquals("https://v16m.tiktokcdn-us.com/sd.mp4", sd!!.streamUrls.first())
+
+        assertNull(TikTokDirectVideoExtractor.parseTikWmVideoJson(json, "999", maxHeight = 1080))
+    }
+
+    @Test
+    fun parsesTikWmImagesForSlideshowAndRejectsVideoSlideshowMixup() {
+        val json = """
+            {"code":0,"msg":"success","data":{
+              "id":"555",
+              "images":[
+                "https://p16.tiktokcdn-us.com/1.jpg",
+                "https://p16.tiktokcdn-us.com/2.jpg"
+              ],
+              "play":"https://v16m.tiktokcdn-us.com/audio-only.mp4"
+            }}
+        """.trimIndent()
+        assertNull(TikTokDirectVideoExtractor.parseTikWmVideoJson(json, "555", maxHeight = 1080))
+        val images = TikTokDirectVideoExtractor.parseTikWmImagesJson(json, "555")
+        assertEquals(2, images.size)
+        assertEquals("https://p16.tiktokcdn-us.com/1.jpg", images[0].url)
+        assertEquals("画像 2", images[1].label)
+    }
 }

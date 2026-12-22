@@ -24,26 +24,31 @@ internal data class InstagramDirectVideo(
  * `embed/captioned/` 内の `contextJSON`（`gql_data.shortcode_media.video_url` 等）のみを安全に解析する。
  */
 internal object InstagramDirectVideoExtractor {
-    private const val USER_AGENT = "Mozilla/5.0 (Android) Essential/1.0"
+    private const val APP_USER_AGENT = "Mozilla/5.0 (Android) Essential/1.0"
+    private const val MOBILE_BROWSER_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 15; Pixel 10a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private val userAgents = listOf(APP_USER_AGENT, MOBILE_BROWSER_USER_AGENT)
     private const val MAX_HTML_BYTES = 6 * 1024 * 1024
     private const val MAX_VIDEO_BYTES = 512L * 1024 * 1024
     private val shortcodePattern = Regex("^/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)(?:/|$)")
     private val contextJsonPattern = Regex("\"contextJSON\"\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\")")
 
-    /** 投稿・リールURLから公開埋め込みページを取得し、動画直リンクを返す。 */
+    /** 投稿・リールURLから公開埋め込みページを複数パターンで取得し、動画直リンクを返す。 */
     fun resolveVideo(rawUrl: String): InstagramDirectVideo? {
         val shortcode = extractShortcode(rawUrl) ?: return null
         val embedUrls = listOf(
             "https://www.instagram.com/p/$shortcode/embed/captioned/",
             "https://www.instagram.com/reel/$shortcode/embed/captioned/",
         )
-        for (embedUrl in embedUrls) {
-            val html = runCatching { fetchEmbedHtml(embedUrl) }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                null
-            } ?: continue
-            val video = parseVideo(html, shortcode)
-            if (video != null) return video
+        for (userAgent in userAgents) {
+            for (embedUrl in embedUrls) {
+                val html = runCatching { fetchEmbedHtml(embedUrl, userAgent) }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    null
+                } ?: continue
+                val video = parseVideo(html, shortcode)
+                if (video != null) return video
+            }
         }
         return null
     }
@@ -79,8 +84,11 @@ internal object InstagramDirectVideoExtractor {
     internal fun parseVideo(html: String, shortcode: String): InstagramDirectVideo? {
         var bestVideo: InstagramDirectVideo? = null
 
+        fun matchesShortcode(node: JSONObject): Boolean =
+            node.optString("shortcode") == shortcode || node.optString("code") == shortcode
+
         fun inspectPost(post: JSONObject) {
-            if (post.optString("shortcode") != shortcode) return
+            if (!matchesShortcode(post)) return
             val urls = collectVideoUrls(post)
             if (urls.isEmpty()) return
             val id = post.optString("id").ifBlank { shortcode }
@@ -95,8 +103,11 @@ internal object InstagramDirectVideoExtractor {
             if (depth > 48) return
             when (value) {
                 is JSONObject -> {
-                    if (value.optString("shortcode") == shortcode &&
-                        (value.has("video_url") || value.has("video_versions") || value.has("edge_sidecar_to_children"))
+                    if (matchesShortcode(value) &&
+                        (value.has("video_url") ||
+                            value.has("video_versions") ||
+                            value.has("edge_sidecar_to_children") ||
+                            value.has("carousel_media"))
                     ) {
                         inspectPost(value)
                     }
@@ -169,6 +180,18 @@ internal object InstagramDirectVideoExtractor {
                 }
             }
         }
+        if (urls.isEmpty()) {
+            val carousel = post.optJSONArray("carousel_media")
+            if (carousel != null) {
+                for (index in 0 until carousel.length()) {
+                    val item = carousel.optJSONObject(index) ?: continue
+                    if (item.has("video_versions") || item.has("video_url") || item.optInt("media_type") == 2) {
+                        collectFromNode(item)
+                        if (urls.isNotEmpty()) break
+                    }
+                }
+            }
+        }
         return urls.toList()
     }
 
@@ -189,14 +212,14 @@ internal object InstagramDirectVideoExtractor {
         }
     }
 
-    private fun fetchEmbedHtml(embedUrl: String): String? {
+    private fun fetchEmbedHtml(embedUrl: String, userAgent: String = APP_USER_AGENT): String? {
         val connection = PublicUrlPolicy.openVerifiedConnection(
             initialUrl = embedUrl,
             connectTimeoutMs = 15_000,
             readTimeoutMs = 20_000,
         ) {
             requestMethod = "GET"
-            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Accept", "text/html,application/xhtml+xml")
             setRequestProperty("Accept-Language", "ja,en-US;q=0.8,en;q=0.6")
             setRequestProperty("Referer", "https://www.instagram.com/")
@@ -231,12 +254,15 @@ internal object InstagramDirectVideoExtractor {
             readTimeoutMs = 45_000,
         ) {
             requestMethod = "GET"
-            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("User-Agent", APP_USER_AGENT)
             setRequestProperty("Referer", "https://www.instagram.com/")
         }
         try {
             check(connection.responseCode == HttpURLConnection.HTTP_OK) {
                 "Instagramの動画を取得できませんでした（HTTP ${connection.responseCode}）"
+            }
+            check(!connection.contentType.orEmpty().contains("text/html", ignoreCase = true)) {
+                "Instagramのストリーム応答が動画ではありません"
             }
             val totalBytes = connection.contentLengthLong.takeIf { it > 0L }
             connection.inputStream.use { input ->

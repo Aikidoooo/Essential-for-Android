@@ -231,4 +231,68 @@ class LovePdfEngineTest {
         assertEquals(990f, pts[1].first, 0.5f)
         assertEquals(1800f, pts[2].second, 0.5f)
     }
+
+    @Test
+    fun documentQuadStabilizerSuppressesJitterJumpsAndBriefDropouts() {
+        val stabilizer = PdfScanProEngine.DocumentQuadStabilizer(
+            deadZone = 0.012f,
+            jumpThreshold = 0.12f,
+            confirmJumpFrames = 3,
+            missingThreshold = 5,
+        )
+        val base = NormalizedQuad(0.20f, 0.20f, 0.80f, 0.20f, 0.80f, 0.80f, 0.20f, 0.80f)
+        val first = stabilizer.update(PdfScanProEngine.LiveDocumentDetection(base, 1000, 1500))
+        assertEquals(base, first.quad)
+
+        // 微小な揺らぎ（平均距離 < deadZone）は完全に静止させる。
+        val tinyJitter = NormalizedQuad(0.204f, 0.202f, 0.797f, 0.203f, 0.803f, 0.798f, 0.197f, 0.802f)
+        val afterJitter = stabilizer.update(PdfScanProEngine.LiveDocumentDetection(tinyJitter, 1000, 1500))
+        assertEquals(base, afterJitter.quad)
+
+        // 1〜2フレームの突発的ジャンプは採用せず、3フレーム連続で一致したときのみ遷移する。
+        val farQuad = NormalizedQuad(0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f)
+        assertEquals(base, stabilizer.update(PdfScanProEngine.LiveDocumentDetection(farQuad, 1000, 1500)).quad)
+        assertEquals(base, stabilizer.update(PdfScanProEngine.LiveDocumentDetection(farQuad, 1000, 1500)).quad)
+        val confirmed = stabilizer.update(PdfScanProEngine.LiveDocumentDetection(farQuad, 1000, 1500))
+        assertEquals(farQuad.topLeftX, confirmed.quad!!.topLeftX, 0.01f)
+
+        // 4フレームの欠落では消えず、5フレーム連続欠落で初めて null になる。
+        repeat(4) {
+            assertNotNull(stabilizer.update(PdfScanProEngine.LiveDocumentDetection(null, 1000, 1500)).quad)
+        }
+        assertEquals(null, stabilizer.update(PdfScanProEngine.LiveDocumentDetection(null, 1000, 1500)).quad)
+    }
+
+    @Test
+    fun deduplicateLineSegmentsMergesSharedCellBorders() {
+        val color = 0xFF1F2937.toInt()
+        val raw = listOf(
+            // 隣接セルの上辺2本（同一 Y・重なり/接触）
+            ScannedLineSegment(10f, 20f, 50f, 20f, 0.7f, color),
+            ScannedLineSegment(50f, 20f, 90f, 20f, 0.9f, color),
+            // 共有の縦辺（重複）
+            ScannedLineSegment(50f, 20f, 50f, 60f, 0.7f, color),
+            ScannedLineSegment(50.2f, 20f, 50.2f, 60f, 0.7f, color),
+        )
+        val merged = ScanProAiClient.deduplicateLineSegments(raw)
+        assertEquals(2, merged.size)
+        val horiz = merged.first { it.startYPt == it.endYPt }
+        assertEquals(10f, horiz.startXPt, 0.1f)
+        assertEquals(90f, horiz.endXPt, 0.1f)
+        assertEquals(0.9f, horiz.strokeWidthPt, 0.01f)
+    }
+
+    @Test
+    fun htmlToPdfBlocksInternalAndLoopbackHosts() {
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("localhost"))
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("127.0.0.1"))
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("10.0.0.5"))
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("192.168.1.1"))
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("172.16.0.1"))
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("169.254.169.254"))
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("[::1]"))
+        assertTrue(HtmlToPdfEngine.isBlockedInternalHost("printer.local"))
+        assertEquals(false, HtmlToPdfEngine.isBlockedInternalHost("example.com"))
+        assertEquals(false, HtmlToPdfEngine.isBlockedInternalHost("developer.android.com"))
+    }
 }

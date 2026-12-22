@@ -61,11 +61,30 @@ internal object HtmlToPdfEngine {
             if (scheme == "http") "セキュリティ設定により https:// の URL のみ読み込めます"
             else "有効な https:// URL を入力してください"
         }
-        val host = uri.host.orEmpty()
-        require(host.isNotBlank() && !host.equals("localhost", ignoreCase = true)) {
+        val host = uri.host.orEmpty().lowercase()
+        require(host.isNotBlank() && !isBlockedInternalHost(host)) {
             "有効な外部サイトの URL を入力してください"
         }
         return uri.toString()
+    }
+
+    /** SSRF 対策としてループバック・プライベート IP・リンクローカルホストを拒否する。 */
+    internal fun isBlockedInternalHost(rawHost: String): Boolean {
+        val host = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]")
+        if (host.isEmpty() || host == "localhost" || host == "::1" || host == "0.0.0.0" || host.endsWith(".local")) {
+            return true
+        }
+        val ipv4 = host.split('.')
+        if (ipv4.size == 4 && ipv4.all { it.toIntOrNull() in 0..255 }) {
+            val a = ipv4[0].toInt()
+            val b = ipv4[1].toInt()
+            if (a == 127 || a == 10 || a == 0) return true
+            if (a == 169 && b == 254) return true
+            if (a == 192 && b == 168) return true
+            if (a == 172 && b in 16..31) return true
+        }
+        if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return true
+        return false
     }
 
     /** 参照した HTML ファイルからテキストを読み込む。 */

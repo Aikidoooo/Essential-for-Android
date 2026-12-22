@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 
 /** 入力の選択・フォーカス・IMEはComposeに任せ、面材を共通のすりガラスにする。 */
@@ -39,6 +40,7 @@ internal fun GlassInput(
     singleLine: Boolean = false,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     minLines: Int = 1,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
     shape: Shape = RoundedCornerShape(18.dp),
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
@@ -63,6 +65,7 @@ internal fun GlassInput(
         singleLine = singleLine,
         maxLines = maxLines,
         minLines = minLines,
+        visualTransformation = visualTransformation,
         shape = shape,
         colors = colors.copy(
             focusedContainerColor = Color.Transparent,

@@ -23,4 +23,29 @@ class TikTokRequestPolicyTest {
         assertTrue(runCatching { TikTokRequestPolicy.extractorArgsFor("123") }.isFailure)
         assertTrue(runCatching { TikTokRequestPolicy.extractorArgsFor("12345678901234567890") }.isFailure)
     }
+
+    @Test fun 各種TikTokUrlから動画IDを抽出できる() {
+        assertEquals("7721202241490750772", TikTokRequestPolicy.extractVideoId("https://www.tiktok.com/@sunagimosan27/video/7721202241490750772?_r=1"))
+        assertEquals("7699090430746545428", TikTokRequestPolicy.extractVideoId("https://www.tiktok.com/@user/photo/7699090430746545428"))
+        assertEquals("1234567890", TikTokRequestPolicy.extractVideoId("https://m.tiktok.com/v/1234567890.html"))
+        assertEquals("7721202241490750772", TikTokRequestPolicy.extractVideoId("https://www.tiktok.com/player/v1/7721202241490750772"))
+        assertEquals(null, TikTokRequestPolicy.extractVideoId("https://example.com/@user/video/123"))
+    }
+
+    @Test fun TikTok関連CDNホストを広く判定する() {
+        assertTrue(TikTokRequestPolicy.isTikTokCdnHost("v16m.tiktokcdn-us.com"))
+        assertTrue(TikTokRequestPolicy.isTikTokCdnHost("v16-webapp-prime.tiktokcdn.com"))
+        assertTrue(TikTokRequestPolicy.isTikTokCdnHost("p16-sign-sg.tiktokcdn-eu.com"))
+        assertTrue(TikTokRequestPolicy.isTikTokCdnHost("p16.ibyteimg.com"))
+        assertFalse(TikTokRequestPolicy.isTikTokCdnHost("tiktokcdn.com.evil.example"))
+    }
+
+    @Test fun コンテンツ制限やJSON解析失敗を再試行対象として日本語化する() {
+        val raw = "WARNING: [TikTok] 7721202241490750772: Failed to parse JSON (caused by JSONDecodeError(\"Expecting value\")); ERROR: This post may not be comfortable for some audiences. Log in for access."
+        assertTrue(TikTokRequestPolicy.isRecoverableExtractorFailure(raw))
+        val msg = TikTokRequestPolicy.userFacingFailure("https://lite.tiktok.com/t/ZSGnQwJWv/", raw)
+        assertTrue(msg.orEmpty().contains("公開アクセスを制限"))
+        assertFalse(TikTokRequestPolicy.isRecoverableExtractorFailure("ERROR: This account is private"))
+        assertEquals(null, TikTokRequestPolicy.userFacingFailure("https://example.com/video", raw))
+    }
 }

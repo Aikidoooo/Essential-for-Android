@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import jp.essential.app.feature.widgets.WidgetGlass
+import jp.essential.app.ui.LocalRadialGestureGate
 import java.util.Locale
 
 internal val RunMapZoom = SemanticsPropertyKey<Float>("RunMapZoom")
@@ -47,6 +48,12 @@ internal fun RunMapPanel(regions: List<RunMapRegion>, journey: RunJourney, onMov
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
+    val radialGestureGate = LocalRadialGestureGate.current
+    // 日本横断マップ表示・操作中は、一回転ジェスチャーによるアプリランチャーの誤発火を抑止する。
+    DisposableEffect(radialGestureGate) {
+        radialGestureGate?.acquireSuppression()
+        onDispose { radialGestureGate?.releaseSuppression() }
+    }
     WidgetGlass(1) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {

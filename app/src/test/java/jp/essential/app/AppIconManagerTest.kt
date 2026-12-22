@@ -7,12 +7,13 @@ import org.junit.Test
 
 class AppIconManagerTest {
     @Test
-    fun legacyDefaultsResolveToCoolMistLightBackground() {
+    fun legacyDefaultsResolveToCoolMistLightAndPureBlackDarkBackground() {
         val default = AppIconManager.defaultBackground
         assertEquals(listOf(default), AppIconManager.options.filter { it.unlockLevel == 0 })
         assertEquals(default, AppIconManager.optionForId("default_light"))
         assertEquals(default, AppIconManager.optionForId("default_dark"))
         assertArrayEquals(intArrayOf(0xFFF5F7FC.toInt(), 0xFFE8EEF7.toInt()), default.backgroundColors(dark = false))
+        assertArrayEquals(intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt()), default.backgroundColors(dark = true))
     }
 
     @Test
@@ -31,10 +32,14 @@ class AppIconManagerTest {
     }
 
     @Test
-    fun taskDescriptionIconResMatchesAppearanceMode() {
-        assertEquals(R.drawable.essential_icon, AppIconManager.taskDescriptionIconRes(dark = false))
-        assertEquals(R.drawable.essential_icon_dark, AppIconManager.taskDescriptionIconRes(dark = true))
-        assertEquals(R.mipmap.ic_essential_app, AppIconManager.launcherIconRes(dark = false))
-        assertEquals(R.mipmap.ic_essential_app_dark, AppIconManager.launcherIconRes(dark = true))
+    fun taskDescriptionIconResMatchesSelectedLauncherIcon() {
+        assertEquals(R.drawable.essential_icon, AppIconManager.taskDescriptionIconRes(AppLauncherIcon.Light))
+        assertEquals(R.drawable.essential_icon_dark, AppIconManager.taskDescriptionIconRes(AppLauncherIcon.Dark))
+        assertEquals(R.mipmap.ic_essential_app, AppIconManager.launcherIconRes(AppLauncherIcon.Light))
+        assertEquals(R.mipmap.ic_essential_app_dark, AppIconManager.launcherIconRes(AppLauncherIcon.Dark))
+        assertEquals(AppLauncherIcon.Light, AppLauncherIcon.fromId("light"))
+        assertEquals(AppLauncherIcon.Dark, AppLauncherIcon.fromId("dark"))
+        assertEquals(".LightLauncher", AppLauncherIcon.Light.aliasName)
+        assertEquals(".DarkLauncher", AppLauncherIcon.Dark.aliasName)
     }
 }

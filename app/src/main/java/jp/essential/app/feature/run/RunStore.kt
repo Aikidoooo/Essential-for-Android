@@ -12,13 +12,55 @@ internal class RunStore(context: Context) : RunSyncStorage {
     override var weightKg: Double
         get() = prefs.getFloat("weight", 60f).toDouble()
         set(value) { prefs.edit().putFloat("weight", value.toFloat()).apply() }
+    var dailyStepGoal: Long
+        get() = prefs.getLong("daily_step_goal", 8_000L).coerceIn(1_000L, 100_000L)
+        set(value) { prefs.edit().putLong("daily_step_goal", value.coerceIn(1_000L, 100_000L)).apply() }
     override fun read(date: String): RunRecord = runCatching {
         val json = JSONObject(prefs.getString("day_$date", "{}") ?: "{}")
-        RunRecord(date, json.optLong("steps"), json.optDouble("meters", 0.0),
-            json.optDouble("calories", 0.0), json.optString("memo"), json.optLong("activeMillis"))
+        val hourlyJson = json.optJSONObject("hourly")
+        val hourly = if (hourlyJson != null) {
+            buildMap {
+                val keys = hourlyJson.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val hour = key.toIntOrNull()
+                    val count = hourlyJson.optLong(key, 0L)
+                    if (hour != null && hour in 0..23 && count > 0L) {
+                        put(hour, count)
+                    }
+                }
+            }
+        } else {
+            emptyMap()
+        }
+        RunRecord(
+            date = date,
+            steps = json.optLong("steps"),
+            distanceMeters = json.optDouble("meters", 0.0),
+            calories = json.optDouble("calories", 0.0),
+            memo = json.optString("memo"),
+            activeMillis = json.optLong("activeMillis"),
+            hourlySteps = hourly,
+        )
     }.getOrElse { RunRecord(date) }
-    private fun recordJson(record: RunRecord) = JSONObject().put("steps", record.steps).put("meters", record.distanceMeters)
-        .put("calories", record.calories).put("memo", record.memo).put("activeMillis", record.activeMillis).toString()
+    private fun recordJson(record: RunRecord): String {
+        val obj = JSONObject()
+            .put("steps", record.steps)
+            .put("meters", record.distanceMeters)
+            .put("calories", record.calories)
+            .put("memo", record.memo)
+            .put("activeMillis", record.activeMillis)
+        if (record.hourlySteps.isNotEmpty()) {
+            val hourlyJson = JSONObject()
+            record.hourlySteps.forEach { (hour, count) ->
+                if (hour in 0..23 && count > 0L) {
+                    hourlyJson.put(hour.toString(), count)
+                }
+            }
+            if (hourlyJson.length() > 0) obj.put("hourly", hourlyJson)
+        }
+        return obj.toString()
+    }
     override fun save(record: RunRecord) { prefs.edit().putString("day_${record.date}", recordJson(record)).apply() }
     override fun journey(prefectures: List<RunPrefecture>): RunJourney {
         val stored = prefs.getString("journey_v1", null)
@@ -47,6 +89,10 @@ internal class RunStore(context: Context) : RunSyncStorage {
     }
     fun history(): List<RunRecord> = prefs.all.keys.filter { it.startsWith("day_") }
         .sortedDescending().take(30).map { read(it.removePrefix("day_")) }
+
+    /** 6か月・年グラフや前年比較ハイライト用に保存済み全日程の記録を返す。 */
+    fun allHistory(): List<RunRecord> = prefs.all.keys.filter { it.startsWith("day_") }
+        .sortedDescending().map { read(it.removePrefix("day_")) }
 
     override fun readSensorAnchor(): Pair<Long, String>? {
         val total = prefs.getLong("sensor_total", -1L)

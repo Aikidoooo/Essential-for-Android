@@ -66,4 +66,20 @@ class TikTokDownloadDiagnosticTest {
         assertTrue(names.isNotEmpty())
         names.forEach { assertSavedVideoIsH264(context, it) }
     }
+
+    @Test fun customTikTokUrlDownloadsAsH264() = runBlocking {
+        val url = InstrumentationRegistry.getArguments().getString("tiktok_url").orEmpty()
+        assumeTrue(TikTokRequestPolicy.isTikTokUrl(url))
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var state: DownloadState = DownloadState.Idle
+        val names = YtDlpDownloadEngine(context).download(
+            DownloaderSelection(url, DownloadMediaType.Video),
+        ) { state = it }.getOrThrow()
+        assertTrue(state is DownloadState.Completed)
+        assertTrue(names.isNotEmpty())
+        names.forEach {
+            println("SAVED_TIKTOK: $it")
+            assertSavedVideoIsH264(context, it)
+        }
+    }
 }

@@ -178,6 +178,7 @@ internal fun LovePdfSelectableTile(
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalAlignment = if (detail.isNullOrBlank()) Alignment.CenterHorizontally else Alignment.Start,
     ) {
         Text(
             text = label,

@@ -89,6 +89,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -157,6 +158,7 @@ import androidx.compose.ui.unit.sp
 import androidx.exifinterface.media.ExifInterface
 import jp.essential.app.AppIconManager
 import jp.essential.app.AppIconOption
+import jp.essential.app.AppLauncherIcon
 import jp.essential.app.BuildConfig
 import jp.essential.app.R
 import jp.essential.app.core.EssentialCore
@@ -187,9 +189,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private val LocalEssentialLauncherIcon = androidx.compose.runtime.staticCompositionLocalOf { AppLauncherIcon.Light }
+
 private enum class Destination(val label: String, val symbol: EssentialSymbol) {
     Home("ホーム", EssentialSymbol.Home),
-    Features("機能一覧", EssentialSymbol.Grid),
+    Health("Health", EssentialSymbol.Run),
     Profile("プロフィール", EssentialSymbol.Profile),
 }
 
@@ -271,6 +275,8 @@ fun EssentialRoot(
     onDarkThemeApplied: (Boolean) -> Unit = {},
     initialAppIconId: String = AppIconManager.defaultBackground.id,
     onAppIconChange: (String) -> Unit = {},
+    initialLauncherIconId: String? = null,
+    onLauncherIconChange: (String) -> Unit = {},
     motionFps: Int = 120,
     initialHomeShortcut: String = FeatureRoute.Downloader.requestId,
     initialSetupRequired: Boolean = false,
@@ -281,6 +287,13 @@ fun EssentialRoot(
 ) {
     val systemDarkTheme = isSystemInDarkTheme()
     var darkTheme by rememberSaveable { mutableStateOf(initialDarkTheme ?: systemDarkTheme) }
+    var launcherIconId by rememberSaveable {
+        mutableStateOf(
+            AppLauncherIcon.fromId(initialLauncherIconId)?.id
+                ?: if (initialDarkTheme ?: systemDarkTheme) AppLauncherIcon.Dark.id else AppLauncherIcon.Light.id,
+        )
+    }
+    val selectedLauncherIcon = AppLauncherIcon.fromId(launcherIconId) ?: AppLauncherIcon.Light
     val view = LocalView.current
     LaunchedEffect(motionFps, view) {
         // Android 15以降はComposeを描画するViewへも希望fpsを伝える。
@@ -288,6 +301,7 @@ fun EssentialRoot(
     }
 
     EssentialTheme(darkTheme = darkTheme) {
+        CompositionLocalProvider(LocalEssentialLauncherIcon provides selectedLauncherIcon) {
         jp.essential.app.update.AppUpdateHost()
         StartupGate {
             RadialMenuHost {
@@ -301,6 +315,11 @@ fun EssentialRoot(
                 onAppIconChange = { option ->
                     onAppIconChange(option.id)
                 },
+                selectedLauncherIcon = selectedLauncherIcon,
+                onLauncherIconChange = { icon ->
+                    launcherIconId = icon.id
+                    onLauncherIconChange(icon.id)
+                },
                 sharedUrl = sharedUrl,
                 requestedFeature = requestedFeature,
                 sharedPhotoUri = sharedPhotoUri,
@@ -313,6 +332,7 @@ fun EssentialRoot(
             )
             }
         }
+        }
     }
 }
 
@@ -322,6 +342,8 @@ private fun EssentialApp(
     onDarkThemeChange: (Boolean) -> Unit,
     initialAppIconId: String,
     onAppIconChange: (AppIconOption) -> Unit,
+    selectedLauncherIcon: AppLauncherIcon,
+    onLauncherIconChange: (AppLauncherIcon) -> Unit,
     sharedUrl: String?,
     requestedFeature: String?,
     motionFps: Int,
@@ -424,8 +446,13 @@ private fun EssentialApp(
     }
 
     LaunchedEffect(requestedFeature, sharedUrl, sharedPhotoUri, sharedPhotoRevision) {
-        featureRouteFromId(requestedFeature)?.let {
-            activeFeature = it
+        featureRouteFromId(requestedFeature)?.let { route ->
+            if (route == FeatureRoute.Run) {
+                activeFeature = null
+                selectDestination(Destination.Health)
+            } else {
+                activeFeature = route
+            }
         }
         if (!sharedUrl.isNullOrBlank()) {
             activeFeature = FeatureRoute.Downloader
@@ -483,9 +510,10 @@ private fun EssentialApp(
             FeatureRoute.FastEdit,
             FeatureRoute.PhotoEdit,
             FeatureRoute.LightEdit,
+            FeatureRoute.Run,
         )
         Box(Modifier.fillMaxSize().drawWithContent {
-            if (lightweightBackdrop || opaqueFeatureActive || dosukoiActive) {
+            if (lightweightBackdrop || opaqueFeatureActive) {
                 drawContent()
             } else {
                 navigationBackground.record { this@drawWithContent.drawContent() }
@@ -493,9 +521,9 @@ private fun EssentialApp(
                 drawLayer(navigationBackground)
             }
         }) {
-            if (dosukoiActive || opaqueFeatureActive) {
+            if (opaqueFeatureActive) {
                 // 不透明な専用背景画面を表示中は、背面のAnimatedBackdrop・全画面ブラー・テーマアニメーションを止める。
-                Box(Modifier.fillMaxSize().background(Color(0xFF0F0F1A)))
+                Box(Modifier.fillMaxSize().background(if (darkTheme) Color.Black else Color(0xFFF3F6FB)))
             } else {
                 val settingsPaused = destination == Destination.Profile &&
                     profilePanelState.value in listOf(ProfilePanel.Settings, ProfilePanel.Updates)
@@ -530,6 +558,35 @@ private fun EssentialApp(
                     Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1f - windowProgress.value).coerceIn(0f, 1f) * tabMotion.homeWeight }) {
             HomeArtworkBackground(homeArtworkPainter) { homeScrollState.firstVisibleItemScrollOffset.toFloat() }
                     }
+                }
+                // ホーム・Health・プロフィール間のスワイプ／タブ遷移で背景色を連続的に補間する。
+                val healthBackdropWeight = when {
+                    activeFeature != null -> 0f
+                    tabMotion.animating && !tabMotion.dragging &&
+                        tabMotion.transitionSourcePage != Destination.Health.ordinal &&
+                        tabMotion.targetPage != Destination.Health.ordinal -> 0f
+                    else -> (1f - kotlin.math.abs(tabMotion.position.coerceAtLeast(0f) - Destination.Health.ordinal)).coerceIn(0f, 1f)
+                }
+                val profileBackdropWeight = when {
+                    activeFeature != null -> 0f
+                    else -> (tabMotion.position - 1f).coerceIn(0f, 1f)
+                }
+                if (profileBackdropWeight > 0.001f && healthBackdropWeight < 0.999f) {
+                    val profileTint = if (darkTheme) Color(0x140E1320) else Color(0x1A6B89C4)
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = profileBackdropWeight * (1f - healthBackdropWeight) }
+                            .background(profileTint),
+                    )
+                }
+                if (healthBackdropWeight > 0.001f) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = healthBackdropWeight }
+                            .background(jp.essential.app.feature.run.HealthPalette.screenBackground(darkTheme)),
+                    )
                 }
             }
         }
@@ -640,7 +697,10 @@ private fun EssentialApp(
                         openPhotoLibraryOnLaunch = sharedPhotoUri.isNullOrBlank(),
                         launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Lightroom,
                     )
-                    FeatureRoute.Run -> jp.essential.app.feature.run.RunScreen { activeFeature = null }
+                    FeatureRoute.Run -> jp.essential.app.feature.run.HealthScreen(
+                        onBack = { activeFeature = null },
+                        embeddedInMainTab = true,
+                    )
                     FeatureRoute.LovePdf -> jp.essential.app.feature.lovepdf.LovePdfScreen { activeFeature = null }
                     null -> TabMotionPages(tabMotion, destination.ordinal) { page ->
                         val current = Destination.entries[page]
@@ -665,25 +725,28 @@ private fun EssentialApp(
                         destinationState.SaveableStateProvider(current.name) {
                         when (current) {
                             Destination.Home -> HomeScreen(
-                                onOpenFeature = { activeFeature = it },
+                                onOpenFeature = { route ->
+                                    if (route == FeatureRoute.Run) selectDestination(Destination.Health)
+                                    else activeFeature = route
+                                },
                                 onComingSoon = onComingSoon,
                                 shortcut = homeShortcut,
                                 hasHomeArtwork = homeBackgroundEnabled,
                                 listState = homeScrollState,
                                 contentBottomPadding = innerPadding.calculateBottomPadding(),
                             )
-                            Destination.Features -> Box(Modifier.fillMaxSize().padding(top = innerPadding.calculateTopPadding())) {
-                            FeaturesScreen(
-                                onOpenFeature = { activeFeature = it },
-                                onComingSoon = onComingSoon,
-                                contentBottomPadding = innerPadding.calculateBottomPadding(),
+                            Destination.Health -> jp.essential.app.feature.run.HealthScreen(
+                                onBack = { selectDestination(Destination.Home) },
+                                embeddedInMainTab = true,
+                                bottomClearance = innerPadding.calculateBottomPadding() + NAVIGATION_CONTENT_CLEARANCE,
                             )
-                            }
                             Destination.Profile -> ProfileScreen(
                                 panelState = profilePanelState,
                                 darkTheme = darkTheme,
                                 onDarkThemeChange = onDarkThemeChange,
                                 appIcon = AppIconManager.optionForId(appIconId),
+                                selectedLauncherIcon = selectedLauncherIcon,
+                                onLauncherIconChange = onLauncherIconChange,
                                 totalXp = totalXp,
                                 rewardNotices = rewardNotices,
                                 onNoticesRead = progressStore::markNoticesRead,
@@ -740,6 +803,11 @@ internal fun AnimatedBackdrop(appIcon: AppIconOption = AppIconManager.defaultBac
                 ),
             ),
         )
+        return
+    }
+    if (dark && appIcon == AppIconManager.defaultBackground) {
+        // 標準ダークテーマは純粋な真っ黒（#000000）にする。
+        Box(Modifier.fillMaxSize().background(Color.Black))
         return
     }
     val fullGradient = appIcon.id in setOf("mint", "sunset", "violet", "forest", "ocean", "ruby", "sky", "rose")
@@ -956,7 +1024,7 @@ private fun HomeScreen(
             FeatureItem("Videodesk", "動画編集", EssentialSymbol.VideoEdit, FeatureRoute.FastEdit.accentColor(), FeatureRoute.FastEdit),
             FeatureItem("Photodesk", "画像編集", EssentialSymbol.PhotoEdit, FeatureRoute.PhotoEdit.accentColor(), FeatureRoute.PhotoEdit),
             FeatureItem("Lightdesk", "フィルターなど", EssentialSymbol.Filter, FeatureRoute.LightEdit.accentColor(), FeatureRoute.LightEdit),
-            FeatureItem("Run", "歩数・距離・カロリーと日々のメモ", EssentialSymbol.Run, FeatureRoute.Run.accentColor(), FeatureRoute.Run),
+            FeatureItem("Health", "歩数・距離・エネルギー・ハイライト", EssentialSymbol.Run, FeatureRoute.Run.accentColor(), FeatureRoute.Run),
             FeatureItem("通知ログ", "通知を秒単位で記録・keep", EssentialSymbol.Notification, Color(0xFF78D9EF), FeatureRoute.NotificationLog),
         ).sortedBy { widgetOrder.indexOf(it.route?.requestId).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
     }
@@ -1000,8 +1068,9 @@ private fun EssentialLogo(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Fit,
 ) {
-    Crossfade(LocalEssentialDark.current, modifier = modifier, animationSpec = tween(500), label = "Essentialロゴの切り替え") { dark ->
-        Image(painterResource(if (dark) R.drawable.essential_icon_dark else R.drawable.essential_icon),
+    // テーマ切替ではなく、設定で選ばれたアプリアイコンに連動させる。
+    Crossfade(LocalEssentialLauncherIcon.current, modifier = modifier, animationSpec = tween(320), label = "Essentialロゴの切り替え") { icon ->
+        Image(painterResource(icon.previewDrawableRes),
             contentDescription = contentDescription, modifier = Modifier.fillMaxSize(), contentScale = contentScale)
     }
 }
@@ -1372,7 +1441,7 @@ private fun FeaturesScreen(
                         onClick = { onOpenFeature(FeatureRoute.Tuning) })
                 }
                 ProgressiveWidget(13) {
-                    CategoryPanel(title = "Run", description = "歩数・距離・カロリーを記録",
+                    CategoryPanel(title = "Health", description = "歩数・距離・エネルギー",
                         symbol = EssentialSymbol.Run, accent = FeatureRoute.Run.accentColor(),
                         onClick = { onOpenFeature(FeatureRoute.Run) })
                 }
@@ -1466,6 +1535,8 @@ private fun ProfileScreen(
     darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
     appIcon: AppIconOption,
+    selectedLauncherIcon: AppLauncherIcon,
+    onLauncherIconChange: (AppLauncherIcon) -> Unit,
     totalXp: Int,
     rewardNotices: List<AppNotice>,
     onNoticesRead: (Set<String>) -> Unit,
@@ -1696,6 +1767,12 @@ private fun ProfileScreen(
             }
         }
         progressiveItem(2, keyPrefix = "profile-settings") {
+            AppLauncherIconSettingsCard(
+                selected = selectedLauncherIcon,
+                onSelect = onLauncherIconChange,
+            )
+        }
+        progressiveItem(3, keyPrefix = "profile-settings") {
             AppDesignSettingsCard(
                 selected = appIcon,
                 currentLevel = appLevel.level,
@@ -1765,6 +1842,9 @@ private fun ProfileScreen(
         }
         }
         if (settingsCategory == "すべて" || settingsCategory == "管理") {
+        progressiveItem(8, keyPrefix = "profile-settings-health") {
+            HealthSettingsCard()
+        }
         progressiveItem(9, keyPrefix = "profile-settings") {
             Column(
                 modifier = Modifier.fillMaxWidth().glassSurface(28.dp).padding(19.dp),
@@ -2262,6 +2342,239 @@ private fun ProfileLevelCard(totalXp: Int, level: AppLevel) {
     }
 }
 
+/**
+ * アプリ設定内の「Health」管理カード。
+ * Health Connect の連携・再同期、1日の歩数目標／歩幅／体重、身体活動権限をここへ集約する。
+ */
+@Composable
+private fun HealthSettingsCard() {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val dark = LocalEssentialDark.current
+    val store = remember(appContext) { jp.essential.app.feature.run.RunStore(appContext) }
+    val hcState by jp.essential.app.feature.run.HealthConnectSyncManager.state.collectAsState()
+
+    var dailyGoal by remember { mutableStateOf(store.dailyStepGoal) }
+    var strideCm by remember { mutableStateOf(store.strideCm) }
+    var weightKg by remember { mutableStateOf(store.weightKg) }
+    var showGoalsDialog by remember { mutableStateOf(false) }
+    var hasActivityPermission by remember {
+        mutableStateOf(jp.essential.app.feature.run.RunStepSyncCoordinator.hasActivityPermission(context))
+    }
+    val sensorAvailable = remember {
+        (context.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager)
+            ?.getDefaultSensor(android.hardware.Sensor.TYPE_STEP_COUNTER) != null
+    }
+
+    LaunchedEffect(Unit) {
+        jp.essential.app.feature.run.HealthConnectSyncManager.refreshStatus(appContext)
+    }
+
+    val hcPermissionLauncher = rememberLauncherForActivityResult(
+        androidx.health.connect.client.PermissionController.createRequestPermissionResultContract(),
+    ) { granted ->
+        if (granted.containsAll(jp.essential.app.feature.run.HealthConnectSyncManager.requiredPermissions)) {
+            jp.essential.app.feature.run.RunStepSyncCoordinator.syncHealthConnect(appContext, forceFullHistory = true)
+        }
+    }
+
+    val activityPermissionLauncher = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasActivityPermission = granted
+        if (granted) jp.essential.app.feature.run.RunStepSyncCoordinator.syncOnAppOpen(appContext)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(28.dp)
+            .padding(19.dp)
+            .testTag("health-settings-card"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            jp.essential.app.feature.run.HealthFlameIcon(modifier = Modifier.size(18.dp))
+            Text("Health", style = MaterialTheme.typography.titleLarge)
+        }
+
+        // Health Connect 連携・再同期
+        val statusText = when {
+            hcState.syncing -> "Health Connect 同期中..."
+            hcState.hasPermissions -> "接続済み（${jp.essential.app.feature.run.HealthConnectSyncManager.formatLastSync(hcState.lastSyncedAtMillis)}・${hcState.importedDays}日分）"
+            hcState.availability == jp.essential.app.feature.run.HealthConnectAvailability.Available -> "未接続（過去の歩数・距離・kcalを取得）"
+            hcState.availability == jp.essential.app.feature.run.HealthConnectAvailability.UpdateRequired -> "Health Connectの更新が必要です"
+            else -> "この端末はHealth Connect非対応です"
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Health Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (hcState.availability == jp.essential.app.feature.run.HealthConnectAvailability.Available) {
+                GlisseButton(
+                    onClick = {
+                        if (hcState.hasPermissions) {
+                            jp.essential.app.feature.run.RunStepSyncCoordinator.syncHealthConnect(appContext, forceFullHistory = false)
+                        } else {
+                            hcPermissionLauncher.launch(jp.essential.app.feature.run.HealthConnectSyncManager.requiredPermissions)
+                        }
+                    },
+                    dark = dark,
+                    variant = GlisseButtonVariant.Glass,
+                    controlSize = GlisseControlSize.Sm,
+                    enabled = !hcState.syncing,
+                    tint = if (dark) Color(0xFF64B5FF) else Color(0xFF0A66D6),
+                ) {
+                    Text(if (hcState.hasPermissions) "再同期" else "接続", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (sensorAvailable && !hasActivityPermission) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "身体活動の権限",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                GlisseButton(
+                    onClick = { activityPermissionLauncher.launch(android.Manifest.permission.ACTIVITY_RECOGNITION) },
+                    dark = dark,
+                    variant = GlisseButtonVariant.Glass,
+                    controlSize = GlisseControlSize.Sm,
+                    tint = if (dark) Color(0xFF64B5FF) else Color(0xFF0A66D6),
+                ) {
+                    Text("許可する", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+        // 目標・歩幅・体重
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { showGoalsDialog = true }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("目標・歩幅・体重", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "目標 ${jp.essential.app.feature.run.HealthMetric.Steps.formatValue(dailyGoal.toDouble())} 歩 / ${strideCm.toInt()} cm / ${weightKg.toInt()} kg",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text("編集", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+
+    if (showGoalsDialog) {
+        jp.essential.app.feature.run.HealthGoalsDialog(
+            initialGoal = dailyGoal,
+            initialStride = strideCm,
+            initialWeight = weightKg,
+            onDismiss = { showGoalsDialog = false },
+            onSave = { goal, stride, weight ->
+                store.dailyStepGoal = goal
+                store.strideCm = stride
+                store.weightKg = weight
+                dailyGoal = store.dailyStepGoal
+                strideCm = store.strideCm
+                weightKg = store.weightKg
+                showGoalsDialog = false
+            },
+        )
+    }
+}
+
+/**
+ * 設定画面でアプリアイコン（ライト版／ダーク版）を自由に切り替えるカード。
+ * 表示テーマ（ダーク／ライト）とは独立して動作する。
+ */
+@Composable
+private fun AppLauncherIconSettingsCard(
+    selected: AppLauncherIcon,
+    onSelect: (AppLauncherIcon) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(28.dp)
+            .padding(19.dp)
+            .testTag("launcher-icon-settings-card"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("アプリアイコン", style = MaterialTheme.typography.titleLarge)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AppLauncherIcon.entries.forEach { icon ->
+                val isSelected = icon == selected
+                val cardShape = RoundedCornerShape(22.dp)
+                val accent = MaterialTheme.colorScheme.primary
+                val bgColor = if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (LocalEssentialDark.current) 0.55f else 0.85f)
+                } else {
+                    MaterialTheme.colorScheme.surface.copy(alpha = if (LocalEssentialDark.current) 0.35f else 0.60f)
+                }
+                val borderColor = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(cardShape)
+                        .background(bgColor, cardShape)
+                        .border(if (isSelected) 2.dp else 1.dp, borderColor, cardShape)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(icon) },
+                        )
+                        .padding(vertical = 14.dp, horizontal = 10.dp)
+                        .testTag("launcher-icon-option-${icon.id}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Image(
+                        painter = painterResource(icon.previewDrawableRes),
+                        contentDescription = "Essential ${icon.label}アイコン",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(16.dp)),
+                    )
+                    Text(
+                        text = icon.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun AppDesignSettingsCard(
     selected: AppIconOption,
@@ -2378,91 +2691,22 @@ private fun ThemeToggle(dark: Boolean, onToggle: () -> Unit) {
     )
 }
 
-/** 指に追従する選択枠と押下位置の光で、四つの分類を切り替える。 */
+/** Glisse 設計の Segmented Control で設定の四分類を切り替える。 */
 @Composable
 private fun SettingsSegmentedControl(selected: String, onSelected: (String) -> Unit) {
     val labels = listOf("すべて", "外観", "操作", "管理")
-    val currentSelected by rememberUpdatedState(selected)
-    val currentOnSelected by rememberUpdatedState(onSelected)
-    val position = remember { androidx.compose.animation.core.Animatable(labels.indexOf(selected).coerceAtLeast(0).toFloat()) }
-    var dragPosition by remember { mutableStateOf<Float?>(null) }
-    var releasedPosition by remember { mutableStateOf<Float?>(null) }
-    var releaseVelocity by remember { mutableStateOf(0f) }
-    val dragging = dragPosition != null
-    LaunchedEffect(selected, dragging) {
-        if (dragging) position.stop() else {
-            releasedPosition?.let { position.snapTo(it) }
-            releasedPosition = null
-            val velocity = releaseVelocity
-            releaseVelocity = 0f
-            position.animateTo(labels.indexOf(selected).coerceAtLeast(0).toFloat(),
-                spring(dampingRatio = .88f, stiffness = 520f), initialVelocity = velocity)
-        }
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth().glassSurface(24.dp).padding(4.dp).selectableGroup().testTag("settings-segments")
-        .pointerInput(Unit) {
-            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-            fun updatePosition(x: Float) {
-                dragPosition = (x / (size.width / labels.size.toFloat()) - .5f).coerceIn(0f, labels.lastIndex.toFloat())
-            }
-            detectHorizontalDragGestures(
-                onDragStart = { offset -> tracker.resetTracking(); updatePosition(offset.x) },
-                onHorizontalDrag = { change, _ ->
-                    change.consume()
-                    tracker.addPosition(change.uptimeMillis, change.position)
-                    updatePosition(change.position.x)
-                },
-                onDragEnd = {
-                    val value = dragPosition ?: position.value
-                    val velocity = (tracker.calculateVelocity().x / (size.width / labels.size.toFloat())).coerceIn(-8f, 8f)
-                    releasedPosition = value
-                    releaseVelocity = velocity
-                    // 速い操作は慣性を少し反映し、指を離した位置の近くへ収束する。
-                    currentOnSelected(labels[kotlin.math.round(value + velocity * .06f).toInt().coerceIn(0, labels.lastIndex)])
-                    dragPosition = null
-                },
-                onDragCancel = { releasedPosition = dragPosition; releaseVelocity = 0f; dragPosition = null },
-            )
-        }) {
-        val segmentWidth = maxWidth / labels.size
-        Box(Modifier.width(segmentWidth).height(48.dp).graphicsLayer {
-            translationX = segmentWidth.toPx() * (dragPosition ?: releasedPosition ?: position.value)
-        }
-            .liquidGlass(RoundedCornerShape(20.dp), sampleBackdrop = false)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)))
-        Row(Modifier.fillMaxWidth()) {
-            labels.forEach { label ->
-                val interaction = remember { MutableInteractionSource() }
-                val pressed by interaction.collectIsPressedAsState()
-                var pressPosition by remember { mutableStateOf(Offset.Zero) }
-                LaunchedEffect(interaction) {
-                    interaction.interactions.collect { event ->
-                        if (event is androidx.compose.foundation.interaction.PressInteraction.Press) pressPosition = event.pressPosition
-                    }
-                }
-                val scale by animateFloatAsState(if (pressed) .98f else 1f,
-                    spring(dampingRatio = .85f, stiffness = 620f), label = "設定タブの押下")
-                val highlight by animateFloatAsState(if (pressed) .16f else 0f,
-                    spring(dampingRatio = 1f, stiffness = 620f), label = "設定タブの光")
-                val highlightColor = MaterialTheme.colorScheme.primary
-                Box(Modifier.weight(1f).height(48.dp)
-                    .graphicsLayer { scaleX = scale; scaleY = scale }
-                    .clip(RoundedCornerShape(20.dp))
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(Brush.radialGradient(listOf(highlightColor.copy(alpha = highlight), Color.Transparent),
-                            center = pressPosition, radius = size.width.coerceAtLeast(1f)))
-                    }
-                    .testTag("settings-segment-$label")
-                    .selectable(selected == label, role = Role.Tab, interactionSource = interaction, indication = null,
-                        onClick = { currentOnSelected(label) }),
-                    contentAlignment = Alignment.Center) {
-                    Text(label, fontSize = 13.sp, maxLines = 1, fontWeight = if (selected == label) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected == label) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
+    GlisseSegmentedControl(
+        items = labels,
+        selected = selected,
+        labelOf = { it },
+        onSelect = onSelected,
+        dark = LocalEssentialDark.current,
+        controlSize = GlisseControlSize.Lg,
+        thumbInset = 3.dp,
+        fontSize = 13.sp,
+        containerTestTag = "settings-segments",
+        itemTestTag = { "settings-segment-$it" },
+    )
 }
 
 @Composable
@@ -3175,7 +3419,7 @@ private fun FeatureRoute.displayName(): String = when (this) {
     FeatureRoute.FastEdit -> "Videodesk"
     FeatureRoute.PhotoEdit -> "Photodesk"
     FeatureRoute.LightEdit -> "Lightdesk"
-    FeatureRoute.Run -> "Run"
+    FeatureRoute.Run -> "Health"
     FeatureRoute.QrCreate -> "QR Create"
     FeatureRoute.Subscriptions -> "サブスク管理"
     FeatureRoute.Tuning -> "チューニング"
@@ -3215,7 +3459,7 @@ private fun FeatureRoute.accentColor(): Color = when (this) {
     FeatureRoute.FastEdit -> Color(0xFFB09AF5)
     FeatureRoute.PhotoEdit -> Color(0xFF4C9BFF)
     FeatureRoute.LightEdit -> Color(0xFF38D4FF)
-    FeatureRoute.Run -> Color(0xFF69C9B0)
+    FeatureRoute.Run -> Color(0xFFFF7342)
     FeatureRoute.Files -> EssentialRed
     FeatureRoute.MiniGame -> Color(0xFF9C6BFF)
     FeatureRoute.Routine -> Color(0xFF27B99A)

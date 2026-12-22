@@ -6,33 +6,68 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 
 internal class ImageDiscovery {
+    private val appUserAgent = "Mozilla/5.0 (Android) Essential/1.0"
+    private val mobileBrowserUserAgent =
+        "Mozilla/5.0 (Linux; Android 15; Pixel 10a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
     fun discover(url: String): List<ImageCandidate> {
         val host = URI(url).host.orEmpty().lowercase()
         if (host == "instagram.com" || host.endsWith(".instagram.com")) {
             val code = Regex("^/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)(?:/|$)")
                 .find(URI(url).path)?.groupValues?.get(1)
                 ?: error("Instagramの投稿URLを入力してください")
-            // 公開埋め込みページだけを読み、ログイン情報は使用しない。
-            val connection = open("https://www.instagram.com/p/$code/embed/captioned/")
-            return try {
-                check(connection.responseCode == 200) { "Instagramの公開投稿を取得できません（HTTP ${connection.responseCode}）" }
-                InstagramImageParser.parse(readText(connection), code).ifEmpty {
-                    error("Instagramの公開写真を取得できませんでした。時間をおいて再読み込みしてください。ログイン必須・非公開・埋め込み禁止の投稿には対応していません")
-                }
-            } finally { connection.disconnect() }
+            // 公開埋め込みページだけを複数UAで試行し、ログイン情報は使用しない。
+            for (userAgent in listOf(appUserAgent, mobileBrowserUserAgent)) {
+                val parsed = runCatching {
+                    val connection = open("https://www.instagram.com/p/$code/embed/captioned/", userAgent)
+                    try {
+                        if (connection.responseCode == 200) {
+                            InstagramImageParser.parse(readText(connection), code)
+                        } else emptyList()
+                    } finally {
+                        connection.disconnect()
+                    }
+                }.getOrDefault(emptyList())
+                if (parsed.isNotEmpty()) return parsed
+            }
+            // 上位エンジン（yt-dlp等）のフォールバックへ委ねるため空リストを返す。
+            return emptyList()
         }
         if (VideoDownloadPolicy.isTwitter(url)) {
             val id = Regex("/(?:status|statuses)/(\\d+)").find(URI(url).path)?.groupValues?.get(1)
                 ?: error("Xの投稿URLを入力してください")
             // 公開埋め込みデータのみを使用し、ログイン情報やCookieは送信しない。
             val endpoint = "https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=ja&token=0"
-            val connection = open(endpoint)
+            val connection = open(endpoint, appUserAgent)
             return try {
                 check(connection.responseCode == 200) { "Xの公開画像を取得できません（HTTP ${connection.responseCode}）" }
                 parseTwitter(JSONObject(readText(connection))).ifEmpty { error("公開画像が見つかりません。画像のある公開投稿を指定してください") }
             } finally { connection.disconnect() }
         }
-        val connection = open(url)
+        if (TikTokRequestPolicy.isTikTokUrl(url)) {
+            var resolvedUrl = url
+            val targetUrl = TikTokDirectVideoExtractor.withReflowQuery(url)
+            val parsed = runCatching {
+                val connection = open(targetUrl, mobileBrowserUserAgent)
+                try {
+                    resolvedUrl = connection.url.toString()
+                    if (connection.responseCode == 200 && connection.contentType.orEmpty().contains("html")) {
+                        parseTikTok(readText(connection), resolvedUrl)
+                    } else emptyList()
+                } finally {
+                    connection.disconnect()
+                }
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+            // 公式HTMLが statusCode=10249 やWAFで取得不能な場合は公開フォールバックへ切り替える。
+            val fallback = TikTokDirectVideoExtractor.resolveSlideshowImages(resolvedUrl)
+                .ifEmpty {
+                    if (resolvedUrl != url) TikTokDirectVideoExtractor.resolveSlideshowImages(url) else emptyList()
+                }
+            if (fallback.isNotEmpty()) return fallback
+            return emptyList()
+        }
+        val connection = open(url, appUserAgent)
         return try {
             check(connection.responseCode == 200) { "ページを読み込めません（HTTP ${connection.responseCode}）" }
             if (connection.contentType.orEmpty().startsWith("image/")) {
@@ -40,24 +75,24 @@ internal class ImageDiscovery {
             } else if (connection.contentType.orEmpty().contains("html")) {
                 val html = readText(connection)
                 val finalUrl = connection.url.toString()
-                if (isTikTok(url) || isTikTok(finalUrl)) {
+                if (TikTokRequestPolicy.isTikTokUrl(finalUrl)) {
                     parseTikTok(html, finalUrl).ifEmpty {
-                        error("TikTokの投稿画像を取得できませんでした。時間をおいて画像一覧を再読み込みしてください。ログインが必要な投稿には対応していません")
+                        TikTokDirectVideoExtractor.resolveSlideshowImages(finalUrl)
                     }
                 } else parseHtml(html, finalUrl)
             } else emptyList()
         } finally { connection.disconnect() }
     }
 
-    private fun open(url: String) = PublicUrlPolicy.openVerifiedConnection(
+    private fun open(url: String, userAgent: String) = PublicUrlPolicy.openVerifiedConnection(
         initialUrl = url,
         connectTimeoutMs = 15_000,
         readTimeoutMs = 20_000,
     ) { currentUrl ->
-        setRequestProperty("User-Agent", "Mozilla/5.0 (Android) Essential/1.0")
+        setRequestProperty("User-Agent", userAgent)
         setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-        setRequestProperty("Accept-Language", "ja,en-US;q=0.8,en;q=0.6")
-        if (isTikTok(currentUrl)) setRequestProperty("Referer", "https://www.tiktok.com/")
+        setRequestProperty("Accept-Language", "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7")
+        if (TikTokRequestPolicy.isTikTokUrl(currentUrl)) setRequestProperty("Referer", "https://www.tiktok.com/")
         if (InstagramRequestPolicy.isInstagramUrl(currentUrl)) setRequestProperty("Referer", "https://www.instagram.com/")
     }
 
@@ -67,18 +102,13 @@ internal class ImageDiscovery {
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
-            check(output.size() + count <= 4 * 1024 * 1024) { "ページ情報が大きすぎます" }
+            check(output.size() + count <= 8 * 1024 * 1024) { "ページ情報が大きすぎます" }
             output.write(buffer, 0, count)
         }
         output.toString("UTF-8")
     }
 
     companion object {
-        private fun isTikTok(url: String): Boolean {
-            val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
-            return host == "tiktok.com" || host.endsWith(".tiktok.com")
-        }
-
         internal fun parseTikTok(html: String, pageUrl: String): List<ImageCandidate> {
             val document = Jsoup.parse(html, pageUrl)
             val expectedId = Regex("/(?:photo|video)/(\\d+)").find(URI(pageUrl).path)?.groupValues?.get(1)
@@ -89,34 +119,79 @@ internal class ImageDiscovery {
                 val detail = scope?.optJSONObject(key) ?: continue
                 if (detail.optInt("statusCode", 0) != 0) continue
                 val item = detail.optJSONObject("itemInfo")?.optJSONObject("itemStruct") ?: continue
-                if (expectedId != null && item.optString("id") != expectedId) continue
-                val images = item.optJSONObject("imagePost")?.optJSONArray("images")
-                if (images == null) {
-                    val video = item.optJSONObject("video") ?: continue
-                    val covers = listOf("originCover", "cover", "dynamicCover").mapNotNull {
-                        video.optString(it).takeIf { value -> value.startsWith("https://") }
-                    }.distinct()
-                    if (covers.isNotEmpty()) return listOf(ImageCandidate("tiktok-${item.optString("id")}-cover",
-                        covers.first(), video.optInt("width").takeIf { it > 0 }, video.optInt("height").takeIf { it > 0 },
-                        "動画のサムネイル", covers.drop(1)))
-                    continue
+                val parsed = parseTikTokItemStruct(item, expectedId)
+                if (parsed.isNotEmpty()) return parsed
+            }
+            // SIGI_STATE と __NEXT_DATA__ もフォールバックとして解析する。
+            for (sigiId in listOf("SIGI_STATE", "sigi-persisted-data")) {
+                val sigiScript = document.getElementById(sigiId)?.data().orEmpty()
+                if (sigiScript.isBlank()) continue
+                val itemModule = runCatching { JSONObject(sigiScript).optJSONObject("ItemModule") }.getOrNull() ?: continue
+                val keys = if (expectedId != null) listOf(expectedId) else itemModule.keys().asSequence().toList()
+                for (key in keys) {
+                    val item = itemModule.optJSONObject(key) ?: continue
+                    val parsed = parseTikTokItemStruct(item, expectedId)
+                    if (parsed.isNotEmpty()) return parsed
                 }
-                return buildList {
-                    for (index in 0 until images.length()) {
-                        val image = images.optJSONObject(index) ?: continue
-                        val list = image.optJSONObject("imageURL")?.optJSONArray("urlList") ?: continue
-                        val urls = (0 until list.length()).map { list.optString(it) }.filter { value ->
-                            val uri = runCatching { URI(value) }.getOrNull()
-                            uri?.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null
-                        }.distinct()
-                        if (urls.isEmpty()) continue
-                        add(ImageCandidate("tiktok-${item.optString("id")}-${index + 1}", urls.first(),
-                            image.optInt("imageWidth").takeIf { it > 0 }, image.optInt("imageHeight").takeIf { it > 0 },
-                            "画像 ${index + 1}", urls.drop(1)))
-                    }
+            }
+            val nextScript = document.getElementById("__NEXT_DATA__")?.data().orEmpty()
+            if (nextScript.isNotBlank()) {
+                val item = runCatching {
+                    JSONObject(nextScript)
+                        .optJSONObject("props")
+                        ?.optJSONObject("pageProps")
+                        ?.optJSONObject("itemInfo")
+                        ?.optJSONObject("itemStruct")
+                }.getOrNull()
+                if (item != null) {
+                    val parsed = parseTikTokItemStruct(item, expectedId)
+                    if (parsed.isNotEmpty()) return parsed
                 }
             }
             return emptyList()
+        }
+
+        private fun parseTikTokItemStruct(item: JSONObject, expectedId: String?): List<ImageCandidate> {
+            val itemId = item.optString("id")
+            if (expectedId != null && itemId != expectedId) return emptyList()
+            val images = item.optJSONObject("imagePost")?.optJSONArray("images")
+            if (images == null) {
+                val video = item.optJSONObject("video") ?: return emptyList()
+                val covers = listOf("originCover", "cover", "dynamicCover").mapNotNull {
+                    video.optString(it).takeIf { value -> value.startsWith("https://") }
+                }.distinct()
+                return if (covers.isNotEmpty()) listOf(
+                    ImageCandidate(
+                        "tiktok-$itemId-cover",
+                        covers.first(),
+                        video.optInt("width").takeIf { it > 0 },
+                        video.optInt("height").takeIf { it > 0 },
+                        "動画のサムネイル",
+                        covers.drop(1),
+                    ),
+                ) else emptyList()
+            }
+            return buildList {
+                for (index in 0 until images.length()) {
+                    val image = images.optJSONObject(index) ?: continue
+                    val list = image.optJSONObject("imageURL")?.optJSONArray("urlList") ?: continue
+                    val urls = (0 until list.length()).map { list.optString(it) }.filter { value ->
+                        val uri = runCatching { URI(value) }.getOrNull()
+                        uri?.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null
+                    }.distinct()
+                    if (urls.isEmpty()) continue
+                    add(
+                        ImageCandidate(
+                            "tiktok-$itemId-${index + 1}",
+                            urls.first(),
+                            image.optInt("imageWidth").takeIf { it > 0 },
+                            image.optInt("imageHeight").takeIf { it > 0 },
+                            "画像 ${index + 1}",
+                            urls.drop(1),
+                        ),
+                    )
+                }
+            }
         }
 
         internal fun parseTwitter(json: JSONObject): List<ImageCandidate> {
