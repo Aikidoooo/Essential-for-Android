@@ -56,6 +56,7 @@ internal object HealthConnectSyncManager {
     private const val PREF_IMPORTED_DAYS = "hc_imported_days"
     private const val PREF_JOURNEY_BOOTSTRAPPED = "hc_journey_bootstrapped"
     private const val PREF_DEDUP_V2_DONE = "hc_dedup_v2_done"
+    private const val PREF_DEDUP_V3_DONE = "hc_dedup_v3_done"
     private const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
 
     val requiredPermissions: Set<String> = setOf(
@@ -118,8 +119,8 @@ internal object HealthConnectSyncManager {
         return try {
             val prefs = context.getSharedPreferences("run_records", Context.MODE_PRIVATE)
             val journeyBootstrapped = prefs.getBoolean(PREF_JOURNEY_BOOTSTRAPPED, false)
-            val dedupV2Done = prefs.getBoolean(PREF_DEDUP_V2_DONE, false)
-            val needsRepairOverwrite = !dedupV2Done || forceFullHistory
+            val dedupV3Done = prefs.getBoolean(PREF_DEDUP_V3_DONE, false)
+            val needsRepairOverwrite = !dedupV3Done || forceFullHistory
 
             val client = HealthConnectClient.getOrCreate(context)
             val zone = ZoneId.systemDefault()
@@ -142,20 +143,16 @@ internal object HealthConnectSyncManager {
                 val key = date.toString()
                 val existing = store.read(key)
                 val aggregate = bucket.toAggregate(date)
-                val merged = if (needsRepairOverwrite || date.isBefore(today)) {
-                    // 公式重複排除値を信頼できる正値として採用し、旧方式の重複膨張（例: 3倍値）を上書き修復する。
-                    applyAuthoritativeHealthConnectRecord(existing, aggregate, strideCm = strideCm)
-                } else {
-                    // 当日はセンサー即時計測との整合を保ちつつ、Health Connect の公式集計値を優先反映する。
-                    mergeHealthConnectRecord(existing, aggregate, strideCm = strideCm)
-                }
+                // Health Connect から公式重複排除値が得られた日は、過去日・当日とも常に正値として上書きし、
+                // 歩数・距離・消費カロリーがローカル加算で膨張したり二重計上されたりするのを防ぐ。
+                val merged = applyAuthoritativeHealthConnectRecord(existing, aggregate, strideCm = strideCm)
                 if (merged != existing) {
                     store.save(merged)
                     updatedDays++
                 }
             }
 
-            // 3. 初回接続時・修復時は、保存済み全履歴の正しい合計距離から日本横断マップ距離を再同期する。
+            // 3. 全履歴の正しい距離合計で日本横断マップ累積距離を再同期する（重複膨張・距離ズレの解消）。
             var journeyUpdated = false
             val currentJourney = store.journey(prefectures)
             val nextJourney = if (needsRepairOverwrite) {
@@ -183,6 +180,7 @@ internal object HealthConnectSyncManager {
                 .putInt(PREF_IMPORTED_DAYS, totalDays)
                 .putBoolean(PREF_JOURNEY_BOOTSTRAPPED, true)
                 .putBoolean(PREF_DEDUP_V2_DONE, true)
+                .putBoolean(PREF_DEDUP_V3_DONE, true)
                 .apply()
 
             _state.value = _state.value.copy(

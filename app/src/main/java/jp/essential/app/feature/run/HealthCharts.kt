@@ -1,7 +1,6 @@
 package jp.essential.app.feature.run
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -35,12 +34,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,8 +67,6 @@ import jp.essential.app.ui.GlisseControlSize
 import jp.essential.app.ui.GlisseSegmentedControl
 import jp.essential.app.ui.LocalSystemMotionScale
 import jp.essential.app.ui.scaledSpringStiffness
-import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -226,24 +221,20 @@ internal fun HealthBarChart(
     onPeriodOffsetChange: ((Int) -> Unit)? = null,
 ) {
     val entries = data.entries
-    var selectedIndex by remember(data.period, data.periodOffset, entries.size, initialSelectedIndex) {
-        mutableStateOf(initialSelectedIndex?.takeIf { it in entries.indices })
+    // MutableState インスタンスを作り直さないことで、期間移動後のタップが古い State に書き込まれるバグを根絶する。
+    var selectedIndex by remember { mutableStateOf(initialSelectedIndex?.takeIf { it in entries.indices }) }
+    LaunchedEffect(data.period, data.periodOffset, initialSelectedIndex) {
+        selectedIndex = initialSelectedIndex?.takeIf { it in entries.indices }
     }
-    val safeIndex = selectedIndex?.coerceIn(0, (entries.lastIndex).coerceAtLeast(0))
+    val safeIndex = selectedIndex?.takeIf { entries.isNotEmpty() }?.coerceIn(0, entries.lastIndex)
     val activeEntry = safeIndex?.let { entries.getOrNull(it) }
     val motionScale = LocalSystemMotionScale.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val currentOffset by rememberUpdatedState(data.periodOffset)
-    val currentCanGoNext by rememberUpdatedState(data.canGoNext)
-    val currentOnOffsetChange by rememberUpdatedState(onPeriodOffsetChange)
-    val swipeDragOffset = remember { Animatable(0f) }
-    val swipeThresholdPx = with(density) { 52.dp.toPx() }
 
     fun triggerOffsetShift(delta: Int) {
-        val cb = currentOnOffsetChange ?: return
-        val next = (currentOffset + delta).coerceAtMost(0)
-        if (next != currentOffset) {
+        val cb = onPeriodOffsetChange ?: return
+        val next = (data.periodOffset + delta).coerceAtMost(0)
+        if (next != data.periodOffset) {
             selectedIndex = null
             cb(next)
         }
@@ -257,12 +248,8 @@ internal fun HealthBarChart(
     val hairline = HealthPalette.hairline(dark)
     val yAxisWidth = 52.dp
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer { translationX = swipeDragOffset.value },
-    ) {
-        // 上段：未選択サマリー ↔ 選択中フローティング数値吹き出し（横スワイプでも前後の期間へ移動可能）
+    Column(modifier = modifier.fillMaxWidth()) {
+        // 上段：未選択サマリー ↔ 選択中フローティング数値吹き出し（期間移動は左右の矢印ボタンのみ）
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -272,40 +259,7 @@ internal fun HealthBarChart(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { selectedIndex = null },
-                )
-                .pointerInput(Unit) {
-                    if (onPeriodOffsetChange == null) return@pointerInput
-                    var accumulated = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { accumulated = 0f },
-                        onHorizontalDrag = { change, dragAmount ->
-                            accumulated += dragAmount
-                            val resisted = if (dragAmount < 0 && !currentCanGoNext && accumulated < 0f) {
-                                accumulated * 0.22f
-                            } else {
-                                accumulated * 0.45f
-                            }
-                            scope.launch { swipeDragOffset.snapTo(resisted.coerceIn(-80f, 80f)) }
-                            change.consume()
-                        },
-                        onDragCancel = {
-                            accumulated = 0f
-                            scope.launch {
-                                swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                            }
-                        },
-                        onDragEnd = {
-                            when {
-                                accumulated >= swipeThresholdPx -> triggerOffsetShift(-1)
-                                accumulated <= -swipeThresholdPx && currentCanGoNext -> triggerOffsetShift(+1)
-                            }
-                            accumulated = 0f
-                            scope.launch {
-                                swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
-                            }
-                        },
-                    )
-                },
+                ),
         ) {
             val chartWidthPx = with(density) { (maxWidth - yAxisWidth).toPx().coerceAtLeast(1f) }
             val calloutWidthDp = when (data.period) {
@@ -530,7 +484,8 @@ internal fun HealthBarChart(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .pointerInput(entries.size) {
+                    .testTag("health-bar-chart-canvas")
+                    .pointerInput(data.period, data.periodOffset, entries.size) {
                         if (entries.isEmpty()) return@pointerInput
                         detectTapGestures { offset ->
                             val idx = ((offset.x / size.width.coerceAtLeast(1)) * entries.size)
@@ -539,51 +494,15 @@ internal fun HealthBarChart(
                             selectedIndex = if (selectedIndex == idx) null else idx
                         }
                     }
-                    .pointerInput(entries.size, onPeriodOffsetChange != null) {
+                    .pointerInput(data.period, data.periodOffset, entries.size) {
                         if (entries.isEmpty()) return@pointerInput
-                        var accumulated = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { accumulated = 0f },
-                            onHorizontalDrag = { change, dragAmount ->
-                                if (selectedIndex != null || onPeriodOffsetChange == null) {
-                                    // バー選択中はドラッグでバーをスクラブ移動する。
-                                    val idx = ((change.position.x / size.width.coerceAtLeast(1)) * entries.size)
-                                        .toInt()
-                                        .coerceIn(0, entries.lastIndex)
-                                    selectedIndex = idx
-                                } else {
-                                    // バー未選択時は横スワイプで前後の日/週/月/6か月/年へ移動する。
-                                    accumulated += dragAmount
-                                    val resisted = if (dragAmount < 0 && !currentCanGoNext && accumulated < 0f) {
-                                        accumulated * 0.22f
-                                    } else {
-                                        accumulated * 0.45f
-                                    }
-                                    scope.launch { swipeDragOffset.snapTo(resisted.coerceIn(-80f, 80f)) }
-                                }
-                                change.consume()
-                            },
-                            onDragCancel = {
-                                if (selectedIndex == null) {
-                                    accumulated = 0f
-                                    scope.launch {
-                                        swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                    }
-                                }
-                            },
-                            onDragEnd = {
-                                if (selectedIndex == null && onPeriodOffsetChange != null) {
-                                    when {
-                                        accumulated >= swipeThresholdPx -> triggerOffsetShift(-1)
-                                        accumulated <= -swipeThresholdPx && currentCanGoNext -> triggerOffsetShift(+1)
-                                    }
-                                    accumulated = 0f
-                                    scope.launch {
-                                        swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
-                                    }
-                                }
-                            },
-                        )
+                        detectHorizontalDragGestures { change, _ ->
+                            val idx = ((change.position.x / size.width.coerceAtLeast(1)) * entries.size)
+                                .toInt()
+                                .coerceIn(0, entries.lastIndex)
+                            selectedIndex = idx
+                            change.consume()
+                        }
                     },
             ) {
                 val w = size.width

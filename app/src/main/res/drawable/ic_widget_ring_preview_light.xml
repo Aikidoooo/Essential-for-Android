@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="54dp"
+    android:height="54dp"
+    android:viewportWidth="54"
+    android:viewportHeight="54">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M27,5A22,22 0,1 1,26.99 5Z"
+        android:strokeWidth="6.5"
+        android:strokeColor="@color/health_widget_light_track" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M27,5A22,22 0,0 1,49 27"
+        android:strokeWidth="6.5"
+        android:strokeColor="#FF4D9F5B"
+        android:strokeLineCap="round" />
+</vector>

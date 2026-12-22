@@ -2,4 +2,16 @@
 <resources>
     <string name="app_name">Essential</string>
     <string name="qr_scanner_tile">スキャナー</string>
+    <string name="health_widget_label">Health 歩数</string>
+    <string name="health_widget_description">今日の歩数・目標達成率・時間・kcal・距離を省電力で同期表示します</string>
+    <string name="health_widget_light_label">Health 歩数（ライト）</string>
+    <string name="health_widget_light_description">ライトモード固定の歩数ウィジェットを省電力で同期表示します</string>
+    <string name="health_widget_dark_label">Health 歩数（ダーク）</string>
+    <string name="health_widget_dark_description">ダークモード固定の歩数ウィジェットを省電力で同期表示します</string>
+    <string name="health_widget_2x2_label">Health 歩数 2×2</string>
+    <string name="health_widget_2x2_description">今日の歩数・目標達成率・kcal・距離を 2×2 で省電力表示します</string>
+    <string name="health_widget_2x2_light_label">Health 歩数 2×2（ライト）</string>
+    <string name="health_widget_2x2_light_description">ライトモード固定の 2×2 歩数ウィジェットを省電力表示します</string>
+    <string name="health_widget_2x2_dark_label">Health 歩数 2×2（ダーク）</string>
+    <string name="health_widget_2x2_dark_description">ダークモード固定の 2×2 歩数ウィジェットを省電力表示します</string>
 </resources>

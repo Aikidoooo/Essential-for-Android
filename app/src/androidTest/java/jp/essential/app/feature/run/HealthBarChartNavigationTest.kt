@@ -1,0 +1,96 @@
+package jp.essential.app.feature.run
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import jp.essential.app.ui.theme.EssentialTheme
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+import java.io.FileOutputStream
+import java.time.LocalDate
+
+/**
+ * 矢印ボタンによる期間移動後にバーをタップすると、
+ * その日の詳細吹き出し（数値と日付）が確実に表示されることを検証する回帰テスト。
+ */
+class HealthBarChartNavigationTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun arrowNavigationFollowedByBarTapShowsDetailCallout() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val today = LocalDate.of(2026, 12, 22)
+        // 先週（2026-12-09〜12-15）の中央日（2026-12-12, インデックス 3）に 12,345 歩を設定
+        val records = listOf(
+            RunRecord("2026-12-12", steps = 12_345, distanceMeters = 8_600.0, calories = 300.0),
+            RunRecord("2026-12-18", steps = 20_000, distanceMeters = 14_000.0, calories = 480.0),
+            RunRecord("2026-12-20", steps = 34_329, distanceMeters = 24_030.0, calories = 810.0),
+        )
+        val weeklyHighlight = HealthAnalytics.buildHighlights(records, HealthMetric.Steps, today).weekly!!
+
+        composeRule.setContent {
+            EssentialTheme(darkTheme = true) {
+                var offset by remember { mutableIntStateOf(0) }
+                val chartData = remember(offset) {
+                    HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.Week, today, offset)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .padding(horizontal = 16.dp, vertical = 48.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    HealthBarChart(
+                        data = chartData,
+                        dark = true,
+                        onPeriodOffsetChange = { offset = it.coerceAtMost(0) },
+                    )
+                    HealthWeeklyAverageCard(highlight = weeklyHighlight, dark = true)
+                }
+            }
+        }
+
+        // 「<」矢印で先週へ移動
+        composeRule.onNodeWithTag("health-period-prev").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月9日〜15日").assertIsDisplayed()
+
+        // 移動後の先週グラフ中央バー（2026/12/12）をタップして詳細吹き出しを表示
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput {
+            click(Offset(width * 0.5f, height * 0.6f))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("12,345").assertIsDisplayed()
+        composeRule.onNodeWithText("2026/12/12").assertIsDisplayed()
+
+        // スクリーンショット保存（吹き出し＋平均歩数カードの線と文字の非重複確認用）
+        val bmp = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+        FileOutputStream(File(context.getExternalFilesDir(null), "health-arrow-tap-and-avg.png")).use {
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        bmp.recycle()
+    }
+}

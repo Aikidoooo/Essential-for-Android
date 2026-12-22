@@ -12412,3 +12412,95 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - 端末反映 APK SHA-256 一致: 9213C4CCA10A367DD82969F105929D6617F9FF4AB69EC5AD8A36A8129DFAD6DC（MATCH=True）
   - HealthVisualSnapshotTest: **OK (2 tests, 10.664s)**
   - RunNavigationTest: **OK (3 tests, 7.631s)**
+- **v0.8.8 公開完了確認**:
+  - GitHub Actions Android Release: **success**（Run ID 51021169706、23m51s）
+  - Release URL: https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.8（isDraft=false, publishedAt=2026-12-22T09:45:54Z）
+  - 添付アセット（9件）: FIRST-INSTALL-ANDROID / FIRST-INSTALL-XIAOMI / UPDATE-ANDROID-{arm64-v8a,armeabi-v7a,x86,x86_64} / UPDATE-XIAOMI-arm64-v8a / SHA256SUMS.txt / SIZE_REPORT.json
+
+
+## 2026-12-22 JST (追補12) — Health 矢印専用移動・移動後タップ詳細バグ修正・距離/歩数Health Connect完全準拠（ローカル検証のみ・未push）
+- **変更内容**:
+  1. **左右の矢印ボタンでのみ期間移動するよう整理**:
+     - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt): 上段および棒グラフ本体のスワイプ期間移動を削除し、< / > 矢印ボタン専用に変更。バーのタップ選択・選択中ドラッグスクラブに一本化。
+  2. **期間移動後にグラフをタップしても詳細が出ないバグを修正**:
+     - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt): emember(data.period, data.periodOffset, ...) で MutableState が再生成され .pointerInput(entries.size) が破棄済み State に書き込んでいた原因を解消。単一の emember { mutableStateOf(...) } ＋ LaunchedEffect(data.period, data.periodOffset, initialSelectedIndex) リセット＋.pointerInput(data.period, data.periodOffset, entries.size) へ修正。
+  3. **距離・歩数・消費カロリーを Health Connect 完全準拠へ統一**:
+     - [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt): hc_dedup_v3_done を導入し、初回 1 回全 365 日分を再修復。Health Connect から公式重複排除値が得られた日は過去日・当日とも常に正値（pplyAuthoritativeHealthConnectRecord）として上書きし、距離・歩数・消費カロリーの二重加算・ローカル膨張を解消。
+     - [RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt): Health Connect 接続・同期済み端末では syncOnAppOpen 内の端末歩数センサー増分による二重加算をブロック。
+  4. **回帰テスト追加**:
+     - [HealthBarChartNavigationTest.kt](app/src/androidTest/java/jp/essential/app/feature/run/HealthBarChartNavigationTest.kt)（新規）: < 矢印で先週移動後に中央バーをタップし、12,345 と 2026/12/12 吹き出しが表示されることを検証。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - :app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"・:app:assembleDebug・:app:assembleDebugAndroidTest・:app:lintDebug: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: 64DBA46C030E1BAEEBF3E6BC21E800C1D21F8C821188B6613B34B714AD694CEF（MATCH=True）
+  - HealthBarChartNavigationTest: **OK (1 test, 2.503s)**
+  - HealthVisualSnapshotTest: **OK (2 tests, 11.163s)**
+  - RunNavigationTest: **OK (3 tests, 7.428s)**
+  - GitHub への push・バージョン更新・Release 公開は指示通り未実施。
+## 2026-12-22 JST (追補13) — スマホホーム画面向け低電力 Health 歩数ウィジェット実装（ローカル検証のみ・未push）
+- **変更内容**:
+  1. **ホーム画面ウィジェット本体・省電力同期ジョブを追加**:
+     - [HealthStepWidget.kt](app/src/main/java/jp/essential/app/feature/run/HealthStepWidget.kt): `HealthStepWidgetProvider`（`AppWidgetProvider`）、`HealthWidgetSyncJobService`（`JobService`）、`HealthStepWidgetUpdater` を新規追加。
+       - 追加依存ゼロの標準 `RemoteViews`＋120×120px 目標達成リング `Bitmap` で軽量描画。
+       - 未配置時は電力消費 0（`onDisabled` で定期ジョブ `4208` / 即時ジョブ `4209` を即解除）。
+       - 配置中のみ OS バッチ実行の `JobScheduler`（周期 30 分・柔軟枠 10 分、`NETWORK_TYPE_NONE`、`setPersisted(true)`）で同期。常駐サービス・常時センサー・GPS・WakeLock は未使用。
+       - `DATE_CHANGED` / `TIMEZONE_CHANGED` / `BOOT_COMPLETED` 受信時は配置有無を確認し、再描画・再予約または解除を実施。
+       - タップ時は `MainActivity.EXTRA_OPEN_FEATURE = "run"` で Health 画面を直接起動。
+  2. **ウィジェットレイアウト・リソースを追加（ライト/ダーク自動対応）**:
+     - [widget_health_steps.xml](app/src/main/res/layout/widget_health_steps.xml)、[health_widget_info.xml](app/src/main/res/xml/health_widget_info.xml)（4×2・縦横リサイズ可・`updatePeriodMillis="1800000"`）、[health_widget_colors.xml](app/src/main/res/values/health_widget_colors.xml)、[values-night/health_widget_colors.xml](app/src/main/res/values-night/health_widget_colors.xml)、`widget_health_bg.xml` / `widget_health_tile_bg.xml` / `widget_health_progress.xml`、`ic_widget_clock.xml` / `ic_widget_flame.xml` / `ic_widget_distance.xml`。
+     - 今日の歩数・達成率リング・コーラル〜アンバー進捗バー・歩行時間（分）/消費エネルギー（kcal）/距離（m または km）の 3 タイルを等幅数字（`tnum`）で配置。
+  3. **Manifest / 文字列 / アプリ内同期連携を更新**:
+     - [AndroidManifest.xml](app/src/main/AndroidManifest.xml): `READ_HEALTH_DATA_IN_BACKGROUND`、`HealthStepWidgetProvider`、`HealthWidgetSyncJobService`（`BIND_JOB_SERVICE`、`exported="false"`）を追加。既存の初回権限フロー・テストを壊さないため `HealthConnectSyncManager.requiredPermissions` へは追加せず、未許可時はローカル最新記録へ安全にフォールバック。
+     - [strings.xml](app/src/main/res/values/strings.xml): `health_widget_label`・`health_widget_description` を追加。
+     - [RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt): `refreshFromStore` と `handleSensorValue` から `HealthStepWidgetUpdater.updateAllIfPresent(appContext)` を呼び出し、アプリ側更新時にも即時同期（未配置時は即 return）。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: `B27E09E6077ADF6C517DC478C71B3AFCD0C1C93CF0BC4C433E5D9FB481038C8B`（`MATCH=True`）
+  - `dumpsys appwidget`: `jp.essential.app.debug/jp.essential.app.feature.run.HealthStepWidgetProvider` 登録確認（`updatePeriodMillis=1800000`, `resizeMode=3`, `widgetCategory=1`）
+  - `RunNavigationTest`: **OK (3 tests, 7.558s)**
+  - `MainActivity.EXTRA_OPEN_FEATURE = "run"` → `FeatureRoute.Run("run")` → `Destination.Health` の導線を確認。
+  - GitHub への push・バージョン更新・Release 公開は指示通り未実施。
+## 2026-12-22 JST (追補14) — Health 歩数ウィジェットのライト／ダークモード対応（ローカル検証のみ・未push）
+- **変更内容**:
+  1. **ライト固定／ダーク固定ウィジェットをウィジェットピッカーへ追加（共通低電力ジョブ）**:
+     - [HealthStepWidget.kt](app/src/main/java/jp/essential/app/feature/run/HealthStepWidget.kt): `HealthWidgetThemeMode`（`自動` / `ライト` / `ダーク`）、共通基底クラス `BaseHealthStepWidgetProvider` を導入し、`HealthStepWidgetProvider`（設定・端末追従）、`HealthStepLightWidgetProvider`（ライト固定）、`HealthStepDarkWidgetProvider`（ダーク固定）の 3 プロバイダーへ整理。
+     - 3 種類すべてで単一の `HealthWidgetSyncJobService`（`4208` / `4209`）を共有し、全種類が未配置になった時点でジョブ解除（余計な電力消費ゼロ）。
+     - `renderAll` がモードに応じた明示レイアウト（`widget_health_steps_light.xml` / `widget_health_steps_dark.xml`）を直接適用する設計とし、ランチャー依存の動的色上書き不具合を回避。
+  2. **明示ライト／ダーク専用リソースを追加**:
+     - [health_widget_colors.xml](app/src/main/res/values/health_widget_colors.xml)・[values-night/health_widget_colors.xml](app/src/main/res/values-night/health_widget_colors.xml): ライト／ダーク専用パレットを定義し、背景上のセカンダリ文字コントラストを強化（ライト `#FF505666`、ダーク `#FFC2C2CC`）。
+     - [widget_health_steps_light.xml](app/src/main/res/layout/widget_health_steps_light.xml)・[widget_health_steps_dark.xml](app/src/main/res/layout/widget_health_steps_dark.xml)、[health_widget_info_light.xml](app/src/main/res/xml/health_widget_info_light.xml)・[health_widget_info_dark.xml](app/src/main/res/xml/health_widget_info_dark.xml)、`widget_health_{bg,tile_bg,progress}_{light,dark}.xml`、`ic_widget_{clock,flame,distance,ring_preview}_{light,dark}.xml` を追加。
+     - [AndroidManifest.xml](app/src/main/AndroidManifest.xml)・[strings.xml](app/src/main/res/values/strings.xml) へ 2 プロバイダーと日本語ラベル／説明を登録。
+  3. **設定 > Health にウィジェット外観切替を追加**:
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `HealthSettingsCard` に `GlisseSegmentedControl`（`自動` / `ライト` / `ダーク`）を追加。選択時は `HealthStepWidgetUpdater.saveThemeMode` で保存・配置中ウィジェットを即時再描画。目標変更時にも配置中ウィジェットへ即時反映。
+  4. **単体テスト追加**:
+     - [HealthStepWidgetThemeTest.kt](app/src/test/java/jp/essential/app/feature/run/HealthStepWidgetThemeTest.kt)（新規）: `fromId` フォールバックと日本語ラベルを検証。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件・Kotlin 警告 0 件）
+  - 端末反映 APK SHA-256 一致: `4223463C213D4597718F7D26B289FF9B7152BBAC3812D68BBD83261C971703CD`（`MATCH=True`）
+  - `dumpsys appwidget`: 3 プロバイダー登録確認（`HealthStepWidgetProvider` / `HealthStepLightWidgetProvider` / `HealthStepDarkWidgetProvider`）
+  - `RunNavigationTest`: **OK (3 tests, 7.671s)**
+  - GitHub への push・バージョン更新・Release 公開は指示通り未実施。
+## 2026-12-22 JST (追補15) — Health 歩数ウィジェットの 2×2 サイズ対応（ローカル検証のみ・未push）
+- **変更内容**:
+  1. **2×2 専用レイアウトとプロバイダーを追加（自動 / ライト固定 / ダーク固定）**:
+     - [HealthStepWidget.kt](app/src/main/java/jp/essential/app/feature/run/HealthStepWidget.kt): `HealthWidgetSize`（`Size4x2` / `Size2x2`）と `resolveLayoutRes(size, isDark)` を導入。
+     - `HealthStepSmallWidgetProvider`（設定・端末追従）、`HealthStepSmallLightWidgetProvider`（ライト固定）、`HealthStepSmallDarkWidgetProvider`（ダーク固定）を追加し、4×2 と合わせた全 6 種類で単一の省電力 `HealthWidgetSyncJobService`（`4208` / `4209`）を共有。
+     - `Size2x2` 描画時は存在しない `widget_health_minutes` への IPC 更新をスキップして軽量化。
+  2. **2×2 専用 XML リソースを追加**:
+     - [widget_health_steps_2x2.xml](app/src/main/res/layout/widget_health_steps_2x2.xml) / [widget_health_steps_2x2_light.xml](app/src/main/res/layout/widget_health_steps_2x2_light.xml) / [widget_health_steps_2x2_dark.xml](app/src/main/res/layout/widget_health_steps_2x2_dark.xml): 上段に目標達成リング（左）＋kcal / 距離（右）、中段に今日の歩数（`22sp` 基準・`autoSizeTextType="uniform"` 16〜22sp、`tnum`）、下段にコーラル〜アンバー進捗バーを配置。最小 `110×110dp` でも詰まり・欠けが出ない設計。
+     - [ic_widget_ring_preview.xml](app/src/main/res/drawable/ic_widget_ring_preview.xml)（ライト/ダーク自動追従リングプレビュー）を追加。
+     - [health_widget_info_2x2.xml](app/src/main/res/xml/health_widget_info_2x2.xml) / [health_widget_info_2x2_light.xml](app/src/main/res/xml/health_widget_info_2x2_light.xml) / [health_widget_info_2x2_dark.xml](app/src/main/res/xml/health_widget_info_2x2_dark.xml)（`2×2`, `minWidth="110dp"`, `minHeight="110dp"`, `updatePeriodMillis="1800000"`）。
+     - [AndroidManifest.xml](app/src/main/AndroidManifest.xml) / [strings.xml](app/src/main/res/values/strings.xml) へ 3 プロバイダーと日本語ラベル／説明を登録。
+  3. **単体テスト追加**:
+     - [HealthStepWidgetThemeTest.kt](app/src/test/java/jp/essential/app/feature/run/HealthStepWidgetThemeTest.kt): `resolveLayoutRes` の 4 パターン（`4×2` / `2×2` × ライト / ダーク）を検証。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件・Kotlin 警告 0 件）
+  - 端末反映 APK SHA-256 一致: `6B79D997467B89670858FEF5587537068ED754D29DAACA821FD25D0B1D915B6D`（`MATCH=True`）
+  - `dumpsys appwidget`: 全 6 プロバイダー登録確認（`4×2`×3、`2×2`×3）
+  - `RunNavigationTest`: **OK (3 tests, 7.311s)**
+  - GitHub への push・バージョン更新・Release 公開は指示通り未実施。
+## 2026-12-22 JST (追補16) — v0.8.9 リリース公開準備（GitHub Release）
+- **変更内容**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode = 44` / `versionName = "0.8.9"` へ更新。
+  - [.github/release-notes/v0.8.9.md](.github/release-notes/v0.8.9.md): `v0.8.9` リリースノートを新規作成（Health 歩数ウィジェット 4×2 / 2×2・ライト / ダーク / 自動・矢印専用移動・タップ詳細修正・Health Connect v3 準拠）。
+- **公開範囲**:
+  - 追補12〜15 の Health / ウィジェット関連ファイルおよび `v0.8.9` リリース更新のみをステージングし、ローカル作業用未追跡フォルダは除外。

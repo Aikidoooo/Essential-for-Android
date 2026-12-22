@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="health_widget_bg_top">#F028262F</color>
+    <color name="health_widget_bg_bottom">#E01A1920</color>
+    <color name="health_widget_rim">#26FFFFFF</color>
+    <color name="health_widget_tile_bg">#16FFFFFF</color>
+    <color name="health_widget_tile_border">#28FFFFFF</color>
+    <color name="health_widget_ink_primary">#FFFFFFFF</color>
+    <color name="health_widget_ink_secondary">#FFC2C2CC</color>
+    <color name="health_widget_track">#FF423632</color>
+    <color name="health_widget_ring_fg">#FFA7D4A0</color>
+    <color name="health_widget_mint">#FF83D59A</color>
+    <color name="health_widget_amber">#FFF5B965</color>
+    <color name="health_widget_blue">#FF6DA6FF</color>
+</resources>

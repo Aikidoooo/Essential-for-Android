@@ -193,6 +193,8 @@ internal object RunStepSyncCoordinator {
                 syncRevision = prev.syncRevision + 1L,
             )
         }
+        // ホーム画面に Health 歩数ウィジェットが配置されている場合のみ、最新値へ即座に同期する。
+        HealthStepWidgetUpdater.updateAllIfPresent(appContext)
     }
 
     /**
@@ -226,6 +228,12 @@ internal object RunStepSyncCoordinator {
             val hcUpdated = HealthConnectSyncManager.syncIfPermitted(appContext, store, prefectures)
             if (hcUpdated) {
                 refreshFromStore(appContext, today, prefectures)
+                // Health Connect 公式重複排除値が同期できた端末では、端末歩数センサーの二重加算を避ける。
+                return@launch
+            }
+            val hcState = HealthConnectSyncManager.state.value
+            if (hcState.hasPermissions && hcState.lastSyncedAtMillis > 0L) {
+                return@launch
             }
             if (!permitted || manager == null || sensor == null) return@launch
 
@@ -446,5 +454,7 @@ internal object RunStepSyncCoordinator {
                 syncRevision = prev.syncRevision + 1L,
             )
         }
+        // ホーム画面に Health 歩数ウィジェットが配置されている場合のみ、最新値へ即座に同期する。
+        HealthStepWidgetUpdater.updateAllIfPresent(appContext)
     }
 }

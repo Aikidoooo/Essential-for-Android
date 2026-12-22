@@ -2357,6 +2357,9 @@ private fun HealthSettingsCard() {
     var dailyGoal by remember { mutableStateOf(store.dailyStepGoal) }
     var strideCm by remember { mutableStateOf(store.strideCm) }
     var weightKg by remember { mutableStateOf(store.weightKg) }
+    var widgetThemeMode by remember {
+        mutableStateOf(jp.essential.app.feature.run.HealthStepWidgetUpdater.readThemeMode(appContext))
+    }
     var showGoalsDialog by remember { mutableStateOf(false) }
     var hasActivityPermission by remember {
         mutableStateOf(jp.essential.app.feature.run.RunStepSyncCoordinator.hasActivityPermission(context))
@@ -2484,6 +2487,31 @@ private fun HealthSettingsCard() {
             }
             Text("編集", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
+
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+        // ウィジェット外観（自動 / ライト / ダーク）
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("ウィジェット外観", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            GlisseSegmentedControl(
+                items = jp.essential.app.feature.run.HealthWidgetThemeMode.entries,
+                selected = widgetThemeMode,
+                labelOf = { it.label },
+                onSelect = { mode ->
+                    widgetThemeMode = mode
+                    jp.essential.app.feature.run.HealthStepWidgetUpdater.saveThemeMode(appContext, mode)
+                },
+                dark = dark,
+                controlSize = GlisseControlSize.Md,
+                thumbInset = 2.dp,
+                fontSize = 13.sp,
+                containerTestTag = "health-widget-theme-segments",
+                itemTestTag = { "health-widget-theme-${it.id}" },
+            )
+        }
     }
 
     if (showGoalsDialog) {
@@ -2499,6 +2527,7 @@ private fun HealthSettingsCard() {
                 dailyGoal = store.dailyStepGoal
                 strideCm = store.strideCm
                 weightKg = store.weightKg
+                jp.essential.app.feature.run.HealthStepWidgetUpdater.updateAllIfPresent(appContext)
                 showGoalsDialog = false
             },
         )

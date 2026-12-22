@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="health_widget_bg_top">#EBF8F9FC</color>
+    <color name="health_widget_bg_bottom">#CCF0F2F7</color>
+    <color name="health_widget_rim">#99FFFFFF</color>
+    <color name="health_widget_tile_bg">#99FFFFFF</color>
+    <color name="health_widget_tile_border">#180F172A</color>
+    <color name="health_widget_ink_primary">#FF141824</color>
+    <color name="health_widget_ink_secondary">#FF505666</color>
+    <color name="health_widget_track">#FFE4E1DE</color>
+    <color name="health_widget_ring_fg">#FF4D9F5B</color>
+    <color name="health_widget_mint">#FF16A34A</color>
+    <color name="health_widget_amber">#FFD97706</color>
+    <color name="health_widget_blue">#FF2563EB</color>
+
+    <!-- 明示ライト固定ウィジェット用パレット -->
+    <color name="health_widget_light_bg_top">#F0F8F9FC</color>
+    <color name="health_widget_light_bg_bottom">#D9EEF1F7</color>
+    <color name="health_widget_light_rim">#B3FFFFFF</color>
+    <color name="health_widget_light_tile_bg">#A8FFFFFF</color>
+    <color name="health_widget_light_tile_border">#180F172A</color>
+    <color name="health_widget_light_ink_primary">#FF141824</color>
+    <color name="health_widget_light_ink_secondary">#FF505666</color>
+    <color name="health_widget_light_track">#FFE4E1DE</color>
+    <color name="health_widget_light_mint">#FF16A34A</color>
+    <color name="health_widget_light_amber">#FFD97706</color>
+    <color name="health_widget_light_blue">#FF2563EB</color>
+
+    <!-- 明示ダーク固定ウィジェット用パレット -->
+    <color name="health_widget_dark_bg_top">#F028262F</color>
+    <color name="health_widget_dark_bg_bottom">#E01A1920</color>
+    <color name="health_widget_dark_rim">#26FFFFFF</color>
+    <color name="health_widget_dark_tile_bg">#16FFFFFF</color>
+    <color name="health_widget_dark_tile_border">#28FFFFFF</color>
+    <color name="health_widget_dark_ink_primary">#FFFFFFFF</color>
+    <color name="health_widget_dark_ink_secondary">#FFC2C2CC</color>
+    <color name="health_widget_dark_track">#FF423632</color>
+    <color name="health_widget_dark_mint">#FF83D59A</color>
+    <color name="health_widget_dark_amber">#FFF5B965</color>
+    <color name="health_widget_dark_blue">#FF6DA6FF</color>
+</resources>
