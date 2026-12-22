@@ -12376,3 +12376,8 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - QuadCropEditorDragTest: **OK (1 test, 2.725s)**
   - RunNavigationTest: **OK (3 tests, 7.555s)**
   - LovePdfIntegrationAndUiTest#scanProAiSettingsDialogAndCropEditorDragWorkProperly: **OK (1 test, 5.365s)**
+
+## 2026-12-22 JST (追補10) — v0.8.7 リリース公開準備
+- [app/build.gradle.kts](app/build.gradle.kts): ersionCode を 41 → 42、ersionName を  .8.6 →  .8.7 に更新。
+- [.github/release-notes/v0.8.7.md](.github/release-notes/v0.8.7.md):  .8.7 のリリースノートを作成。
+- main へコミット・プッシュ後、タグ 0.8.7 を push して GitHub Actions Android Release ワークフローを実行。
