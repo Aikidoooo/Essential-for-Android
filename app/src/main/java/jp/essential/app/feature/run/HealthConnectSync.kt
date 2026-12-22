@@ -6,7 +6,8 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.StepsRecord
-import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.request.AggregateGroupByDurationRequest
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,8 +15,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Period
 import java.time.ZoneId
-import kotlin.math.roundToLong
 
 /** Android Health Connect の利用可能状態。 */
 internal enum class HealthConnectAvailability {
@@ -34,7 +36,7 @@ internal data class HealthConnectSyncState(
     val errorMessage: String? = null,
 )
 
-/** 日別に取り込んだ Health Connect の集計結果（テスト可能な純粋モデル）。 */
+/** 日別に取り込んだ Health Connect の重複排除済み集計結果（テスト可能な純粋モデル）。 */
 internal data class HealthConnectDayAggregate(
     val date: LocalDate,
     val steps: Long = 0L,
@@ -45,14 +47,15 @@ internal data class HealthConnectDayAggregate(
 )
 
 /**
- * Android 標準の Health Connect から過去の歩数・移動距離・アクティブ消費エネルギー・
- * 時間帯別ステップを取得し、`RunStore` と安全にマージする連携マネージャー。
- * 非対応端末・未導入・未許可でもクラッシュせず安全にスキップする。
+ * Android 標準の Health Connect 公式集計 API（`aggregateGroupByPeriod` / `aggregateGroupByDuration`）を使い、
+ * 複数アプリ（Google Fit・Mi Fitness・端末センサー等）間の重複を排除した正確な歩数・距離・消費カロリーを
+ * `RunStore` と同期するマネージャー。
  */
 internal object HealthConnectSyncManager {
     private const val PREF_LAST_SYNC = "hc_last_synced_at"
     private const val PREF_IMPORTED_DAYS = "hc_imported_days"
     private const val PREF_JOURNEY_BOOTSTRAPPED = "hc_journey_bootstrapped"
+    private const val PREF_DEDUP_V2_DONE = "hc_dedup_v2_done"
     private const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
 
     val requiredPermissions: Set<String> = setOf(
@@ -95,8 +98,9 @@ internal object HealthConnectSyncManager {
     }
 
     /**
-     * Health Connect 権限が許可されている場合に限り、過去の歩数・距離・消費カロリーを同期する。
-     * 初回は最大 365 日分、2回目以降は直近 30 日分を高速同期する。
+     * Health Connect 権限が許可されている場合、公式の重複排除済み日別・時間別集計を同期する。
+     * 旧方式（生レコード加算）で重複膨張したデータが残っている端末は `PREF_DEDUP_V2_DONE` 未完了のため、
+     * 初回 1 回だけ過去 365 日分を公式集計値で上書き修復し、日本横断マップ距離も再計算する。
      */
     suspend fun syncIfPermitted(
         context: Context,
@@ -114,45 +118,61 @@ internal object HealthConnectSyncManager {
         return try {
             val prefs = context.getSharedPreferences("run_records", Context.MODE_PRIVATE)
             val journeyBootstrapped = prefs.getBoolean(PREF_JOURNEY_BOOTSTRAPPED, false)
+            val dedupV2Done = prefs.getBoolean(PREF_DEDUP_V2_DONE, false)
+            val needsRepairOverwrite = !dedupV2Done || forceFullHistory
+
             val client = HealthConnectClient.getOrCreate(context)
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
-            val isFullSync = forceFullHistory || status.lastSyncedAtMillis == 0L || !journeyBootstrapped
+            val isFullSync = needsRepairOverwrite || status.lastSyncedAtMillis == 0L || !journeyBootstrapped
             val daysBack = if (isFullSync) 365L else 30L
-            val startInstant = today.minusDays(daysBack).atStartOfDay(zone).toInstant()
-            val endInstant = Instant.now()
+            val startDate = today.minusDays(daysBack)
             val byDate = linkedMapOf<LocalDate, MutableDayBucket>()
 
-            readSteps(client, startInstant, endInstant, zone, byDate)
-            readDistances(client, startInstant, endInstant, zone, byDate)
-            readCalories(client, startInstant, endInstant, zone, byDate)
+            // 1. 公式重複排除済みの日別集計（歩数・距離・アクティブ消費エネルギー）
+            aggregateDailyTotals(client, startDate, today, byDate)
+
+            // 2. 公式重複排除済みの時間帯別（1時間単位）歩数（直近30日分を高速取得）
+            val hourlyStartDate = maxOf(startDate, today.minusDays(29L))
+            aggregateHourlySteps(client, hourlyStartDate, today, zone, byDate)
 
             val strideCm = store.strideCm
             var updatedDays = 0
             for ((date, bucket) in byDate) {
                 val key = date.toString()
                 val existing = store.read(key)
-                val merged = mergeHealthConnectRecord(existing, bucket.toAggregate(date), strideCm = strideCm)
+                val aggregate = bucket.toAggregate(date)
+                val merged = if (needsRepairOverwrite || date.isBefore(today)) {
+                    // 公式重複排除値を信頼できる正値として採用し、旧方式の重複膨張（例: 3倍値）を上書き修復する。
+                    applyAuthoritativeHealthConnectRecord(existing, aggregate, strideCm = strideCm)
+                } else {
+                    // 当日はセンサー即時計測との整合を保ちつつ、Health Connect の公式集計値を優先反映する。
+                    mergeHealthConnectRecord(existing, aggregate, strideCm = strideCm)
+                }
                 if (merged != existing) {
-                    if (merged.distanceMeters > existing.distanceMeters && prefectures.isNotEmpty()) {
-                        store.saveWalking(merged, prefectures)
-                    } else {
-                        store.save(merged)
-                    }
+                    store.save(merged)
                     updatedDays++
                 }
             }
 
-            // 初回接続時や過去の取りこぼし時に、保存済み全履歴距離を日本横断マップへ確実に反映する。
+            // 3. 初回接続時・修復時は、保存済み全履歴の正しい合計距離から日本横断マップ距離を再同期する。
             var journeyUpdated = false
             val currentJourney = store.journey(prefectures)
-            val reconciledJourney = reconcileJourneyWithHistory(
-                currentJourney = currentJourney,
-                allRecords = store.allHistory(),
-                prefectures = prefectures,
-            )
-            if (reconciledJourney != currentJourney) {
-                store.saveJourney(reconciledJourney)
+            val nextJourney = if (needsRepairOverwrite) {
+                rebuildJourneyFromHistory(
+                    currentJourney = currentJourney,
+                    allRecords = store.allHistory(),
+                    prefectures = prefectures,
+                )
+            } else {
+                reconcileJourneyWithHistory(
+                    currentJourney = currentJourney,
+                    allRecords = store.allHistory(),
+                    prefectures = prefectures,
+                )
+            }
+            if (nextJourney != currentJourney) {
+                store.saveJourney(nextJourney)
                 journeyUpdated = true
             }
 
@@ -162,6 +182,7 @@ internal object HealthConnectSyncManager {
                 .putLong(PREF_LAST_SYNC, nowMillis)
                 .putInt(PREF_IMPORTED_DAYS, totalDays)
                 .putBoolean(PREF_JOURNEY_BOOTSTRAPPED, true)
+                .putBoolean(PREF_DEDUP_V2_DONE, true)
                 .apply()
 
             _state.value = _state.value.copy(
@@ -171,7 +192,7 @@ internal object HealthConnectSyncManager {
                 errorMessage = null,
             )
             updatedDays > 0 || journeyUpdated || totalDays > 0
-        } catch (exc: Exception) {
+        } catch (_: Exception) {
             _state.value = _state.value.copy(
                 syncing = false,
                 errorMessage = "Health Connect同期に失敗しました",
@@ -180,113 +201,139 @@ internal object HealthConnectSyncManager {
         }
     }
 
-    private suspend fun readSteps(
+    /** `aggregateGroupByPeriod`（1日単位）で複数ソース重複を排除した日別合計を取得する。 */
+    private suspend fun aggregateDailyTotals(
         client: HealthConnectClient,
-        start: Instant,
-        end: Instant,
-        zone: ZoneId,
+        startDate: LocalDate,
+        today: LocalDate,
         out: MutableMap<LocalDate, MutableDayBucket>,
     ) {
-        var pageToken: String? = null
-        do {
-            val response = client.readRecords(
-                ReadRecordsRequest(
-                    recordType = StepsRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(start, end),
-                    pageToken = pageToken,
-                    pageSize = 500,
+        val metrics = setOf(
+            StepsRecord.COUNT_TOTAL,
+            DistanceRecord.DISTANCE_TOTAL,
+            ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+        )
+        // Health Connect の LocalDateTime 範囲は長期間を 180 日ごとに分割して安全に取得する。
+        var chunkStart = startDate
+        val endExclusive = today.plusDays(1)
+        while (chunkStart.isBefore(endExclusive)) {
+            val chunkEnd = minOf(chunkStart.plusDays(180), endExclusive)
+            val response = client.aggregateGroupByPeriod(
+                AggregateGroupByPeriodRequest(
+                    metrics = metrics,
+                    timeRangeFilter = TimeRangeFilter.between(
+                        LocalDateTime.of(chunkStart.year, chunkStart.month, chunkStart.dayOfMonth, 0, 0),
+                        LocalDateTime.of(chunkEnd.year, chunkEnd.month, chunkEnd.dayOfMonth, 0, 0),
+                    ),
+                    timeRangeSlicer = Period.ofDays(1),
                 ),
             )
-            for (record in response.records) {
-                val startZdt = record.startTime.atZone(zone)
-                val date = startZdt.toLocalDate()
-                val bucket = out.getOrPut(date) { MutableDayBucket() }
-                val count = record.count.coerceAtLeast(0L)
-                bucket.steps += count
-                val hour = startZdt.hour.coerceIn(0, 23)
-                bucket.hourlySteps[hour] = (bucket.hourlySteps[hour] ?: 0L) + count
-                val millis = Duration.between(record.startTime, record.endTime).toMillis()
-                    .coerceIn(0L, 4 * 3_600_000L)
-                if (millis > 0L && count > 0L) {
-                    bucket.activeMillis += millis
+            for (slice in response) {
+                val date = slice.startTime.toLocalDate()
+                val res = slice.result
+                val steps = (res[StepsRecord.COUNT_TOTAL] ?: 0L).coerceAtLeast(0L)
+                val meters = (res[DistanceRecord.DISTANCE_TOTAL]?.inMeters ?: 0.0)
+                    .let { if (it.isFinite() && it > 0.0) it else 0.0 }
+                val calories = (res[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0)
+                    .let { if (it.isFinite() && it > 0.0) it else 0.0 }
+                if (steps > 0L || meters > 0.0 || calories > 0.0) {
+                    val bucket = out.getOrPut(date) { MutableDayBucket() }
+                    bucket.steps = steps
+                    bucket.distanceMeters = meters
+                    bucket.calories = calories
+                    if (steps > 0L) {
+                        bucket.activeMillis = (steps * 600L).coerceAtMost(86_400_000L)
+                    }
                 }
             }
-            pageToken = response.pageToken
-        } while (pageToken != null)
+            chunkStart = chunkEnd
+        }
     }
 
-    private suspend fun readDistances(
+    /** `aggregateGroupByDuration`（1時間単位）で複数ソース重複を排除した時間帯別歩数を取得する。 */
+    private suspend fun aggregateHourlySteps(
         client: HealthConnectClient,
-        start: Instant,
-        end: Instant,
+        startDate: LocalDate,
+        today: LocalDate,
         zone: ZoneId,
         out: MutableMap<LocalDate, MutableDayBucket>,
     ) {
-        var pageToken: String? = null
-        do {
-            val response = client.readRecords(
-                ReadRecordsRequest(
-                    recordType = DistanceRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(start, end),
-                    pageToken = pageToken,
-                    pageSize = 500,
-                ),
-            )
-            for (record in response.records) {
-                val date = record.startTime.atZone(zone).toLocalDate()
-                val bucket = out.getOrPut(date) { MutableDayBucket() }
-                val meters = record.distance.inMeters
-                if (meters.isFinite() && meters > 0.0) {
-                    bucket.distanceMeters += meters
+        var chunkStart = startDate
+        val endExclusive = today.plusDays(1)
+        while (chunkStart.isBefore(endExclusive)) {
+            val chunkEnd = minOf(chunkStart.plusDays(7), endExclusive)
+            val startInstant = chunkStart.atStartOfDay(zone).toInstant()
+            val endInstant = minOf(chunkEnd.atStartOfDay(zone).toInstant(), Instant.now())
+            if (startInstant.isBefore(endInstant)) {
+                val response = client.aggregateGroupByDuration(
+                    AggregateGroupByDurationRequest(
+                        metrics = setOf(StepsRecord.COUNT_TOTAL),
+                        timeRangeFilter = TimeRangeFilter.between(startInstant, endInstant),
+                        timeRangeSlicer = Duration.ofHours(1),
+                    ),
+                )
+                for (slice in response) {
+                    val count = (slice.result[StepsRecord.COUNT_TOTAL] ?: 0L).coerceAtLeast(0L)
+                    if (count <= 0L) continue
+                    val startZdt = slice.startTime.atZone(zone)
+                    val date = startZdt.toLocalDate()
+                    val hour = startZdt.hour.coerceIn(0, 23)
+                    val bucket = out.getOrPut(date) { MutableDayBucket() }
+                    bucket.hourlySteps[hour] = count
                 }
             }
-            pageToken = response.pageToken
-        } while (pageToken != null)
-    }
-
-    private suspend fun readCalories(
-        client: HealthConnectClient,
-        start: Instant,
-        end: Instant,
-        zone: ZoneId,
-        out: MutableMap<LocalDate, MutableDayBucket>,
-    ) {
-        var pageToken: String? = null
-        do {
-            val response = client.readRecords(
-                ReadRecordsRequest(
-                    recordType = ActiveCaloriesBurnedRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(start, end),
-                    pageToken = pageToken,
-                    pageSize = 500,
-                ),
-            )
-            for (record in response.records) {
-                val date = record.startTime.atZone(zone).toLocalDate()
-                val bucket = out.getOrPut(date) { MutableDayBucket() }
-                val kcal = record.energy.inKilocalories
-                if (kcal.isFinite() && kcal > 0.0) {
-                    bucket.calories += kcal
-                }
-            }
-            pageToken = response.pageToken
-        } while (pageToken != null)
+            chunkStart = chunkEnd
+        }
     }
 
     /**
-     * 既存ローカル記録と Health Connect 集計を重複なく統合（各項目で大きい値を保持）。
-     * 距離レコードが欠落し歩数のみ記録されている過去日は、歩幅から推定距離を補完してマップへ反映できるようにする。
+     * Health Connect 公式重複排除済みの集計値を正値として上書き適用する（過去日・修復時用）。
+     * 距離が 0 で歩数のみ存在する日は歩幅から推定距離を補完する。
+     */
+    internal fun applyAuthoritativeHealthConnectRecord(
+        existing: RunRecord,
+        incoming: HealthConnectDayAggregate,
+        strideCm: Double = 70.0,
+    ): RunRecord {
+        val safeStrideCm = if (strideCm.isFinite() && strideCm > 0.0) strideCm else 70.0
+        val effectiveDistance = when {
+            incoming.distanceMeters > 0.0 -> incoming.distanceMeters
+            incoming.steps > 0L -> incoming.steps.toDouble() * safeStrideCm / 100.0
+            else -> 0.0
+        }
+        val effectiveActive = when {
+            incoming.activeMillis > 0L -> incoming.activeMillis
+            incoming.steps > 0L -> (incoming.steps * 600L).coerceAtMost(86_400_000L)
+            else -> 0L
+        }
+        return existing.copy(
+            steps = incoming.steps,
+            distanceMeters = effectiveDistance,
+            calories = incoming.calories,
+            activeMillis = effectiveActive,
+            hourlySteps = if (incoming.hourlySteps.isNotEmpty()) incoming.hourlySteps else existing.hourlySteps,
+        )
+    }
+
+    /**
+     * 既存ローカル記録と Health Connect 重複排除集計値を統合する（当日センサーとの共存用）。
      */
     internal fun mergeHealthConnectRecord(
         existing: RunRecord,
         incoming: HealthConnectDayAggregate,
         strideCm: Double = 70.0,
     ): RunRecord {
-        val mergedHourly = existing.hourlySteps.toMutableMap()
-        incoming.hourlySteps.forEach { (hour, count) ->
-            if (hour in 0..23 && count > (mergedHourly[hour] ?: 0L)) {
-                mergedHourly[hour] = count
+        val mergedHourly = if (incoming.hourlySteps.isNotEmpty()) {
+            // 公式重複排除済みの時間別データをベースにし、ローカルでそれ以降に増えた最新時間帯だけ補う。
+            val map = incoming.hourlySteps.toMutableMap()
+            existing.hourlySteps.forEach { (hour, count) ->
+                if (hour in 0..23 && hour !in map && count > 0L) {
+                    map[hour] = count
+                }
             }
+            map
+        } else {
+            existing.hourlySteps
         }
         val safeStrideCm = if (strideCm.isFinite() && strideCm > 0.0) strideCm else 70.0
         val effectiveIncomingDistance = if (incoming.distanceMeters > 0.0) {
@@ -308,6 +355,38 @@ internal object HealthConnectSyncManager {
             activeMillis = maxOf(existing.activeMillis, estimatedActiveFromSteps),
             hourlySteps = mergedHourly,
         )
+    }
+
+    /**
+     * 重複排除修復時に、正しい全履歴距離の合計で日本横断マップの累積距離を再構築する。
+     */
+    internal fun rebuildJourneyFromHistory(
+        currentJourney: RunJourney,
+        allRecords: List<RunRecord>,
+        prefectures: List<RunPrefecture>,
+    ): RunJourney {
+        val totalHistoryKm = allRecords
+            .sumOf { if (it.distanceMeters.isFinite()) it.distanceMeters.coerceAtLeast(0.0) else 0.0 } / 1000.0
+        val validCompleted = currentJourney.completed.filter { id ->
+            val prefArea = prefectures.firstOrNull { it.id == id }?.areaKm2 ?: 0.0
+            prefArea > 0.0
+        }
+        val totalArea = totalHistoryKm * totalHistoryKm / (4.0 * Math.PI)
+        // 修復後の総面積を超える達成済み県がある場合は整合性を保ちながら現在地をリセットせず調整する。
+        var keptArea = 0.0
+        val prunedCompleted = linkedSetOf<Int>()
+        for (id in validCompleted.sortedBy { if (it == currentJourney.currentId) 0 else 1 }) {
+            val area = prefectures.firstOrNull { it.id == id }?.areaKm2 ?: continue
+            if (keptArea + area <= totalArea + 1e-6) {
+                prunedCompleted.add(id)
+                keptArea += area
+            }
+        }
+        return RunJourney(
+            distanceKm = totalHistoryKm,
+            currentId = currentJourney.currentId,
+            completed = prunedCompleted,
+        ).settle(prefectures)
     }
 
     /**

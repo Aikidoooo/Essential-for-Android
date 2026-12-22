@@ -12381,3 +12381,34 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - [app/build.gradle.kts](app/build.gradle.kts): ersionCode を 41 → 42、ersionName を  .8.6 →  .8.7 に更新。
 - [.github/release-notes/v0.8.7.md](.github/release-notes/v0.8.7.md):  .8.7 のリリースノートを作成。
 - main へコミット・プッシュ後、タグ 0.8.7 を push して GitHub Actions Android Release ワークフローを実行。
+- **v0.8.7 公開完了確認**:
+  - GitHub Actions Android Release: **success**（Run ID 51010549297、16m17s）
+  - Release URL: https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.8.7（isDraft=false, publishedAt=2026-12-22T08:43:03Z）
+  - 添付アセット（9件）:
+  - Essential-0.8.7-FIRST-INSTALL-ANDROID.apk (83.63 MB)
+  - Essential-0.8.7-FIRST-INSTALL-XIAOMI.apk (83.63 MB)
+  - Essential-0.8.7-UPDATE-ANDROID-arm64-v8a.apk (83.63 MB)
+  - Essential-0.8.7-UPDATE-ANDROID-armeabi-v7a.apk (94.41 MB)
+  - Essential-0.8.7-UPDATE-ANDROID-x86.apk (105.36 MB)
+  - Essential-0.8.7-UPDATE-ANDROID-x86_64.apk (87.29 MB)
+  - Essential-0.8.7-UPDATE-XIAOMI-arm64-v8a.apk (83.63 MB)
+  - SHA256SUMS.txt (0 MB)
+  - SIZE_REPORT.json (0 MB)
+
+## 2026-12-22 JST (追補11) — Health Connect 重複排除集計への刷新・横スワイプ期間移動・平均線重なり修正・v0.8.8 公開準備
+- **変更内容**:
+  1. **Health Connect 歩数・距離・消費カロリー重複加算バグの根本修正**:
+     - [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt): 生レコード加算（eadRecords）を廃止し、公式重複排除集計 API（ggregateGroupByPeriod / ggregateGroupByDuration、StepsRecord.COUNT_TOTAL / DistanceRecord.DISTANCE_TOTAL / ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL）へ完全移行。複数アプリ連携で 3 倍になっていた歩数（例: 102,189 → 正値 34,329）を初回 1 回で自動上書き修復し（hc_dedup_v2_done）、ebuildJourneyFromHistory で日本横断マップ累積距離も正確に再計算。
+  2. **日・週・月・6か月・年の横スワイプ期間移動**:
+     - [HealthAnalytics.kt](app/src/main/java/jp/essential/app/feature/run/HealthAnalytics.kt): uildChartData に periodOffset（0以下）と canGoNext を追加し、日/週/月/6か月/年のすべてで前後の期間へ移動可能に。
+     - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt) / [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): 右スワイプ→過去、左スワイプ→未来（現在上限で弾性抵抗）、左右スライド AnimatedContent、控えめな < / > ボタンを追加。バー選択中は従来通りドラッグでバーをスクラブ移動。
+  3. **平均歩数カードの線と文字の重なり解消**:
+     - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt): HealthWeeklyAverageCard の「平均歩数」を平均線上側、数値を平均線下側へ分離配置し、不要な BoxWithConstraints を Box へ軽量化。
+  4. **リリースバージョン更新**:
+     - [app/build.gradle.kts](app/build.gradle.kts): ersionCode = 43 / ersionName = "0.8.8"。
+     - [.github/release-notes/v0.8.8.md](.github/release-notes/v0.8.8.md):  .8.8 リリースノートを作成。
+- **ローカル検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - :app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"・:app:assembleDebug・:app:assembleDebugAndroidTest・:app:lintDebug: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: 9213C4CCA10A367DD82969F105929D6617F9FF4AB69EC5AD8A36A8129DFAD6DC（MATCH=True）
+  - HealthVisualSnapshotTest: **OK (2 tests, 10.664s)**
+  - RunNavigationTest: **OK (3 tests, 7.631s)**

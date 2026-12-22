@@ -121,6 +121,8 @@ internal data class HealthChartData(
     val summaryValue: Double,
     val summarySubtitle: String,
     val trendStatus: HealthTrendStatus,
+    val periodOffset: Int = 0,
+    val canGoNext: Boolean = false,
 )
 
 /** トレンド欄の表示状態。 */
@@ -182,14 +184,23 @@ internal object HealthAnalytics {
 
     /**
      * 指定した指標と期間の棒グラフ・未選択サマリー・Y軸目盛り・トレンドを算出する。
-     * 週・月・6か月の期間範囲はすべて閲覧日（`today`）を基準点（右端）として計算し、未来日を含めない。
+     * 週・月・6か月の期間範囲はすべて閲覧日（`today`）＋ `periodOffset`（0以下）の基準点を右端として計算し、未来日を含めない。
      */
     fun buildChartData(
         records: List<RunRecord>,
         metric: HealthMetric,
         period: HealthPeriod,
         today: LocalDate = LocalDate.now(),
+        periodOffset: Int = 0,
     ): HealthChartData {
+        val safeOffset = periodOffset.coerceAtMost(0)
+        val anchorDate = when (period) {
+            HealthPeriod.Day -> today.plusDays(safeOffset.toLong())
+            HealthPeriod.Week -> today.plusDays(safeOffset.toLong() * 7L)
+            HealthPeriod.Month -> today.plusMonths(safeOffset.toLong())
+            HealthPeriod.SixMonths -> today.plusMonths(safeOffset.toLong() * 6L)
+            HealthPeriod.Year -> today.plusYears(safeOffset.toLong())
+        }
         val byDate = toDateMap(records)
         val entries: List<HealthBarEntry>
         val rangeLabel: String
@@ -201,7 +212,7 @@ internal object HealthAnalytics {
 
         when (period) {
             HealthPeriod.Day -> {
-                val targetDate = today
+                val targetDate = anchorDate
                 val record = byDate[targetDate]
                 entries = buildDayEntries(record, metric, targetDate)
                 val dayTotal = record?.let(metric::valueOf) ?: 0.0
@@ -215,31 +226,31 @@ internal object HealthAnalytics {
             }
 
             HealthPeriod.Week -> {
-                entries = buildWeekEntries(byDate, metric, today)
+                entries = buildWeekEntries(byDate, metric, anchorDate)
                 val positive = entries.filter { it.hasData && it.value > 0.0 }.map { it.value }
                 total = entries.sumOf { it.value }
                 avg = if (positive.isNotEmpty()) positive.average() else 0.0
-                val start = today.minusDays(6)
-                rangeLabel = formatJapaneseDateRange(start, today)
+                val start = anchorDate.minusDays(6)
+                rangeLabel = formatJapaneseDateRange(start, anchorDate)
                 summaryHeading = "平均"
                 summaryValue = avg
                 summarySubtitle = rangeLabel
             }
 
             HealthPeriod.Month -> {
-                entries = buildMonthEntries(byDate, metric, today)
+                entries = buildMonthEntries(byDate, metric, anchorDate)
                 val positive = entries.filter { it.hasData && it.value > 0.0 }.map { it.value }
                 total = entries.sumOf { it.value }
                 avg = if (positive.isNotEmpty()) positive.average() else 0.0
-                val start = today.minusDays(30)
-                rangeLabel = formatJapaneseDateRange(start, today)
+                val start = anchorDate.minusDays(30)
+                rangeLabel = formatJapaneseDateRange(start, anchorDate)
                 summaryHeading = "平均"
                 summaryValue = avg
                 summarySubtitle = rangeLabel
             }
 
             HealthPeriod.SixMonths -> {
-                val (weekEntries, start, end, overallAvg) = buildSixMonthEntries(byDate, metric, today)
+                val (weekEntries, start, end, overallAvg) = buildSixMonthEntries(byDate, metric, anchorDate)
                 entries = weekEntries
                 total = weekEntries.sumOf { it.value }
                 avg = overallAvg
@@ -250,11 +261,11 @@ internal object HealthAnalytics {
             }
 
             HealthPeriod.Year -> {
-                val (monthEntries, overallAvg) = buildYearEntries(byDate, metric, today)
+                val (monthEntries, overallAvg) = buildYearEntries(byDate, metric, anchorDate)
                 entries = monthEntries
                 total = monthEntries.sumOf { it.value }
                 avg = overallAvg
-                rangeLabel = "${today.year}年"
+                rangeLabel = "${anchorDate.year}年"
                 summaryHeading = "1日の平均"
                 summaryValue = overallAvg
                 summarySubtitle = rangeLabel
@@ -265,7 +276,7 @@ internal object HealthAnalytics {
         val (yMax, yTicks) = computeNiceAxisScale(maxVal, metric, period)
         val trend = when (period) {
             HealthPeriod.SixMonths -> computeSixMonthTrend(entries)
-            else -> computeTrend(byDate, metric, today)
+            else -> computeTrend(byDate, metric, anchorDate)
         }
 
         return HealthChartData(
@@ -281,6 +292,8 @@ internal object HealthAnalytics {
             summaryValue = summaryValue,
             summarySubtitle = summarySubtitle,
             trendStatus = trend,
+            periodOffset = safeOffset,
+            canGoNext = safeOffset < 0,
         )
     }
 

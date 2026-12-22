@@ -1,11 +1,14 @@
 package jp.essential.app.feature.run
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,8 +36,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +58,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -63,6 +70,8 @@ import jp.essential.app.ui.GlisseControlSize
 import jp.essential.app.ui.GlisseSegmentedControl
 import jp.essential.app.ui.LocalSystemMotionScale
 import jp.essential.app.ui.scaledSpringStiffness
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -214,15 +223,31 @@ internal fun HealthBarChart(
     dark: Boolean,
     modifier: Modifier = Modifier,
     initialSelectedIndex: Int? = null,
+    onPeriodOffsetChange: ((Int) -> Unit)? = null,
 ) {
     val entries = data.entries
-    var selectedIndex by remember(data.period, entries.size, initialSelectedIndex) {
+    var selectedIndex by remember(data.period, data.periodOffset, entries.size, initialSelectedIndex) {
         mutableStateOf(initialSelectedIndex?.takeIf { it in entries.indices })
     }
     val safeIndex = selectedIndex?.coerceIn(0, (entries.lastIndex).coerceAtLeast(0))
     val activeEntry = safeIndex?.let { entries.getOrNull(it) }
     val motionScale = LocalSystemMotionScale.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val currentOffset by rememberUpdatedState(data.periodOffset)
+    val currentCanGoNext by rememberUpdatedState(data.canGoNext)
+    val currentOnOffsetChange by rememberUpdatedState(onPeriodOffsetChange)
+    val swipeDragOffset = remember { Animatable(0f) }
+    val swipeThresholdPx = with(density) { 52.dp.toPx() }
+
+    fun triggerOffsetShift(delta: Int) {
+        val cb = currentOnOffsetChange ?: return
+        val next = (currentOffset + delta).coerceAtMost(0)
+        if (next != currentOffset) {
+            selectedIndex = null
+            cb(next)
+        }
+    }
 
     val primaryInk = HealthPalette.primaryInk(dark)
     val secondaryInk = HealthPalette.secondaryInk(dark)
@@ -232,8 +257,12 @@ internal fun HealthBarChart(
     val hairline = HealthPalette.hairline(dark)
     val yAxisWidth = 52.dp
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        // 上段：未選択サマリー ↔ 選択中フローティング数値吹き出し（同じ高さでレイアウト跳ねを防止）
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { translationX = swipeDragOffset.value },
+    ) {
+        // 上段：未選択サマリー ↔ 選択中フローティング数値吹き出し（横スワイプでも前後の期間へ移動可能）
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -243,7 +272,40 @@ internal fun HealthBarChart(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { selectedIndex = null },
-                ),
+                )
+                .pointerInput(Unit) {
+                    if (onPeriodOffsetChange == null) return@pointerInput
+                    var accumulated = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { accumulated = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            accumulated += dragAmount
+                            val resisted = if (dragAmount < 0 && !currentCanGoNext && accumulated < 0f) {
+                                accumulated * 0.22f
+                            } else {
+                                accumulated * 0.45f
+                            }
+                            scope.launch { swipeDragOffset.snapTo(resisted.coerceIn(-80f, 80f)) }
+                            change.consume()
+                        },
+                        onDragCancel = {
+                            accumulated = 0f
+                            scope.launch {
+                                swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                            }
+                        },
+                        onDragEnd = {
+                            when {
+                                accumulated >= swipeThresholdPx -> triggerOffsetShift(-1)
+                                accumulated <= -swipeThresholdPx && currentCanGoNext -> triggerOffsetShift(+1)
+                            }
+                            accumulated = 0f
+                            scope.launch {
+                                swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
+                            }
+                        },
+                    )
+                },
         ) {
             val chartWidthPx = with(density) { (maxWidth - yAxisWidth).toPx().coerceAtLeast(1f) }
             val calloutWidthDp = when (data.period) {
@@ -269,57 +331,108 @@ internal fun HealthBarChart(
                 .coerceIn(0f, (chartWidthPx - calloutWidthPx).coerceAtLeast(0f))
 
             AnimatedContent(
-                targetState = activeEntry != null,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                targetState = Triple(activeEntry != null, data.period, data.periodOffset),
+                transitionSpec = {
+                    val dir = if (targetState.third < initialState.third) -1 else 1
+                    if (targetState.second == initialState.second && targetState.third != initialState.third) {
+                        (slideInHorizontally(spring(dampingRatio = 0.90f, stiffness = 340f)) { w -> dir * (w / 4) } + fadeIn(tween(150))) togetherWith
+                            (slideOutHorizontally(spring(dampingRatio = 0.90f, stiffness = 340f)) { w -> -dir * (w / 4) } + fadeOut(tween(120)))
+                    } else {
+                        fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                    }
+                },
                 label = "ヘルスチャート見出し切替",
                 modifier = Modifier.fillMaxSize(),
-            ) { isSelected ->
+            ) { (isSelected, _, _) ->
                 if (!isSelected || activeEntry == null) {
-                    // 未選択状態：iOS ヘルスケア画像 1, 3, 5, 7 準拠の左寄せサマリー
-                    Column(
+                    // 未選択状態：iOS ヘルスケア準拠の左寄せサマリー＋控えめな前後期間切替ボタン
+                    Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 2.dp, vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = data.summaryHeading,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = secondaryInk,
-                            maxLines = 1,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = data.metric.formatValue(data.summaryValue),
-                                style = HealthPalette.tabularStyle,
-                                fontSize = 34.sp,
-                                lineHeight = 38.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.8).sp,
-                                color = primaryInk,
+                                text = data.summaryHeading,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = secondaryInk,
                                 maxLines = 1,
                             )
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = data.metric.formatValue(data.summaryValue),
+                                    style = HealthPalette.tabularStyle,
+                                    fontSize = 34.sp,
+                                    lineHeight = 38.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.8).sp,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = data.metric.unit,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = secondaryInk,
+                                    modifier = Modifier.padding(bottom = 5.dp),
+                                )
+                            }
                             Text(
-                                text = data.metric.unit,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = data.summarySubtitle,
+                                style = HealthPalette.tabularStyle,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = secondaryInk,
-                                modifier = Modifier.padding(bottom = 5.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = data.summarySubtitle,
-                            style = HealthPalette.tabularStyle,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = secondaryInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (onPeriodOffsetChange != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(17.dp))
+                                        .background(HealthPalette.cardBackground(dark), RoundedCornerShape(17.dp))
+                                        .border(0.7.dp, HealthPalette.softRim(dark), RoundedCornerShape(17.dp))
+                                        .clickable { triggerOffsetShift(-1) }
+                                        .testTag("health-period-prev"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    HealthChevronGlyph(direction = -1, color = primaryInk, modifier = Modifier.size(13.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(17.dp))
+                                        .background(
+                                            HealthPalette.cardBackground(dark).copy(alpha = if (data.canGoNext) 1f else 0.45f),
+                                            RoundedCornerShape(17.dp),
+                                        )
+                                        .border(0.7.dp, HealthPalette.softRim(dark), RoundedCornerShape(17.dp))
+                                        .clickable(enabled = data.canGoNext) { triggerOffsetShift(+1) }
+                                        .testTag("health-period-next"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    HealthChevronGlyph(
+                                        direction = 1,
+                                        color = if (data.canGoNext) primaryInk else secondaryInk.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
                     // 選択状態：iOS ヘルスケア画像 2, 4, 6, 8 準拠のフローティング吹き出し
@@ -426,15 +539,51 @@ internal fun HealthBarChart(
                             selectedIndex = if (selectedIndex == idx) null else idx
                         }
                     }
-                    .pointerInput(entries.size) {
+                    .pointerInput(entries.size, onPeriodOffsetChange != null) {
                         if (entries.isEmpty()) return@pointerInput
-                        detectHorizontalDragGestures { change, _ ->
-                            val idx = ((change.position.x / size.width.coerceAtLeast(1)) * entries.size)
-                                .toInt()
-                                .coerceIn(0, entries.lastIndex)
-                            selectedIndex = idx
-                            change.consume()
-                        }
+                        var accumulated = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { accumulated = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                if (selectedIndex != null || onPeriodOffsetChange == null) {
+                                    // バー選択中はドラッグでバーをスクラブ移動する。
+                                    val idx = ((change.position.x / size.width.coerceAtLeast(1)) * entries.size)
+                                        .toInt()
+                                        .coerceIn(0, entries.lastIndex)
+                                    selectedIndex = idx
+                                } else {
+                                    // バー未選択時は横スワイプで前後の日/週/月/6か月/年へ移動する。
+                                    accumulated += dragAmount
+                                    val resisted = if (dragAmount < 0 && !currentCanGoNext && accumulated < 0f) {
+                                        accumulated * 0.22f
+                                    } else {
+                                        accumulated * 0.45f
+                                    }
+                                    scope.launch { swipeDragOffset.snapTo(resisted.coerceIn(-80f, 80f)) }
+                                }
+                                change.consume()
+                            },
+                            onDragCancel = {
+                                if (selectedIndex == null) {
+                                    accumulated = 0f
+                                    scope.launch {
+                                        swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                if (selectedIndex == null && onPeriodOffsetChange != null) {
+                                    when {
+                                        accumulated >= swipeThresholdPx -> triggerOffsetShift(-1)
+                                        accumulated <= -swipeThresholdPx && currentCanGoNext -> triggerOffsetShift(+1)
+                                    }
+                                    accumulated = 0f
+                                    scope.launch {
+                                        swipeDragOffset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
+                                    }
+                                }
+                            },
+                        )
                     },
             ) {
                 val w = size.width
@@ -784,84 +933,89 @@ internal fun HealthWeeklyAverageCard(
                 .fillMaxWidth()
                 .height(148.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 20.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .width(128.dp)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = highlight.metric.averageLabel,
-                        fontSize = 11.sp,
-                        color = secondaryInk,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = highlight.metric.formatValue(highlight.averageValue),
-                            style = HealthPalette.tabularStyle,
-                            fontSize = 24.sp,
-                            lineHeight = 27.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryInk,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = highlight.metric.unit,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = secondaryInk,
-                            modifier = Modifier.padding(bottom = 3.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                Canvas(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                ) {
-                    val slotW = size.width / highlight.bars.size.coerceAtLeast(1).toFloat()
-                    val barW = (slotW * 0.52f).coerceAtLeast(4.dp.toPx())
-                    val corner = CornerRadius(3.dp.toPx())
-                    highlight.bars.forEachIndexed { idx, entry ->
-                        if (entry.value <= 0.0) return@forEachIndexed
-                        val ratio = (entry.value / yMax).toFloat().coerceIn(0f, 1f)
-                        val barH = (size.height * ratio).coerceAtLeast(3.dp.toPx())
-                        drawRoundRect(
-                            color = mutedBar,
-                            topLeft = Offset((idx + 0.5f) * slotW - barW / 2f, size.height - barH),
-                            size = Size(barW, barH),
-                            cornerRadius = corner,
-                        )
-                    }
-                }
-            }
-            // 横断する太いコーラル色の平均線（PDF 2ページ目準拠）
+            val density = LocalDensity.current
+            val chartHeightDp = 128.dp
+            val chartHeightPx = with(density) { chartHeightDp.toPx() }
+            // 上下ラベルが平均線やカード端と重ならないよう、表示上の線位置を安全域に収める。
+            val visualAvgFraction = avgFraction.coerceIn(0.26f, 0.72f)
+            val avgYPx = chartHeightPx * (1f - visualAvgFraction)
+            val labelGapPx = with(density) { 8.dp.toPx() }
+            val headingHeightPx = with(density) { 16.dp.toPx() }
+
+            // 右側ミニ棒グラフ
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight()
-                    .padding(bottom = 20.dp),
+                    .height(chartHeightDp)
+                    .padding(start = 136.dp),
             ) {
-                val avgY = size.height * (1f - avgFraction)
+                val slotW = size.width / highlight.bars.size.coerceAtLeast(1).toFloat()
+                val barW = (slotW * 0.52f).coerceAtLeast(4.dp.toPx())
+                val corner = CornerRadius(3.dp.toPx())
+                highlight.bars.forEachIndexed { idx, entry ->
+                    if (entry.value <= 0.0) return@forEachIndexed
+                    val ratio = (entry.value / yMax).toFloat().coerceIn(0f, 1f)
+                    val barH = (size.height * ratio).coerceAtLeast(3.dp.toPx())
+                    drawRoundRect(
+                        color = mutedBar,
+                        topLeft = Offset((idx + 0.5f) * slotW - barW / 2f, size.height - barH),
+                        size = Size(barW, barH),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+
+            // 横断するコーラル色の平均線（左ラベルは上下に完全分離して絶対に文字と重ならない）
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(chartHeightDp),
+            ) {
                 drawLine(
                     color = HealthPalette.activityCoral,
-                    start = Offset(0f, avgY),
-                    end = Offset(size.width, avgY),
-                    strokeWidth = 3.5.dp.toPx(),
+                    start = Offset(0f, avgYPx),
+                    end = Offset(size.width, avgYPx),
+                    strokeWidth = 3.2.dp.toPx(),
                     cap = StrokeCap.Round,
                 )
             }
+
+            // 平均線の上側：「平均歩数」ラベル
+            Text(
+                text = highlight.metric.averageLabel,
+                fontSize = 11.sp,
+                color = secondaryInk,
+                maxLines = 1,
+                modifier = Modifier
+                    .width(128.dp)
+                    .offset { IntOffset(0, (avgYPx - headingHeightPx - labelGapPx).roundToInt().coerceAtLeast(0)) },
+            )
+            // 平均線の下側：平均数値＋単位
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .width(128.dp)
+                    .offset { IntOffset(0, (avgYPx + labelGapPx).roundToInt()) },
+            ) {
+                Text(
+                    text = highlight.metric.formatValue(highlight.averageValue),
+                    style = HealthPalette.tabularStyle,
+                    fontSize = 24.sp,
+                    lineHeight = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk,
+                    maxLines = 1,
+                )
+                Text(
+                    text = highlight.metric.unit,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = secondaryInk,
+                    modifier = Modifier.padding(bottom = 3.dp),
+                )
+            }
+
             // 曜日ラベル
             Row(
                 modifier = Modifier

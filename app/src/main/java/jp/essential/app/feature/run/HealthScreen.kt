@@ -601,8 +601,9 @@ private fun HealthMetricDetailScreen(
     val primaryInk = HealthPalette.primaryInk(dark)
     val secondaryInk = HealthPalette.secondaryInk(dark)
     val linkBlue = HealthPalette.linkBlue(dark)
-    val chartData = remember(allRecords, metric, period, today) {
-        HealthAnalytics.buildChartData(allRecords, metric, period, today)
+    var periodOffset by remember(metric, period) { mutableStateOf(0) }
+    val chartData = remember(allRecords, metric, period, today, periodOffset) {
+        HealthAnalytics.buildChartData(allRecords, metric, period, today, periodOffset)
     }
     val highlights = remember(allRecords, metric, today) {
         HealthAnalytics.buildHighlights(allRecords, metric, today)
@@ -627,7 +628,11 @@ private fun HealthMetricDetailScreen(
                 )
             }
             item {
-                HealthBarChart(data = chartData, dark = dark)
+                HealthBarChart(
+                    data = chartData,
+                    dark = dark,
+                    onPeriodOffsetChange = { periodOffset = it.coerceAtMost(0) },
+                )
             }
             // トレンド ピルカード（ソフトガラス）
             item {
@@ -1198,7 +1203,7 @@ internal fun HealthGoalsDialog(
 }
 
 @Composable
-private fun HealthChevronGlyph(direction: Int, color: Color, modifier: Modifier = Modifier) {
+internal fun HealthChevronGlyph(direction: Int, color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height

@@ -159,7 +159,7 @@ class HealthAnalyticsTest {
         assertEquals(2_100.0, merged.distanceMeters, 0.001)
         assertEquals(165.0, merged.calories, 0.001)
         assertEquals(40 * 60_000L, merged.activeMillis)
-        assertEquals(1_200L, merged.hourlySteps[9])
+        assertEquals(900L, merged.hourlySteps[9])
         assertEquals(2_400L, merged.hourlySteps[18])
         assertEquals(1_500L, merged.hourlySteps[20])
     }
@@ -203,6 +203,76 @@ class HealthAnalyticsTest {
             prefectures = listOf(tokyo),
         )
         assertEquals(250.0, kept.distanceKm, 0.001)
+    }
+
+    @Test fun applyAuthoritativeHealthConnectRecordRepairsInflatedDuplicateSteps() {
+        // 旧方式（複数ソース生レコード加算）で 3 倍近くに膨張していた 2026-12-20 の記録
+        val inflated = RunRecord(
+            date = "2026-12-20",
+            steps = 102_189L,
+            distanceMeters = 71_500.0,
+            calories = 2_400.0,
+            activeMillis = 102_189L * 600L,
+            hourlySteps = mapOf(14 to 5_000L),
+        )
+        // Health Connect 公式重複排除集計値（34,329 歩）
+        val authoritative = HealthConnectDayAggregate(
+            date = LocalDate.of(2026, 12, 20),
+            steps = 34_329L,
+            distanceMeters = 24_030.0,
+            calories = 810.0,
+            activeMillis = 34_329L * 600L,
+            hourlySteps = mapOf(14 to 1_750L, 15 to 3_300L),
+        )
+        val repaired = HealthConnectSyncManager.applyAuthoritativeHealthConnectRecord(inflated, authoritative)
+        assertEquals(34_329L, repaired.steps)
+        assertEquals(24_030.0, repaired.distanceMeters, 0.001)
+        assertEquals(810.0, repaired.calories, 0.001)
+        assertEquals(1_750L, repaired.hourlySteps[14])
+        assertEquals(3_300L, repaired.hourlySteps[15])
+    }
+
+    @Test fun rebuildJourneyFromHistoryCorrectsInflatedDistanceAndCompletedState() {
+        val tokyo = RunPrefecture(id = 13, name = "東京都", areaKm2 = 2_182.0)
+        val polluted = RunJourney(distanceKm = 400.0, currentId = 13, completed = setOf(13))
+        val repairedHistory = listOf(RunRecord("2026-12-20", steps = 34_329L, distanceMeters = 24_000.0))
+        val rebuilt = HealthConnectSyncManager.rebuildJourneyFromHistory(polluted, repairedHistory, listOf(tokyo))
+        assertEquals(24.0, rebuilt.distanceKm, 0.001)
+        assertTrue(rebuilt.completed.isEmpty())
+    }
+
+    @Test fun periodOffsetMovesAcrossAllPeriodsWithoutEnteringFuture() {
+        val records = listOf(
+            RunRecord("2025-05-10", steps = 7_000),
+            RunRecord("2026-12-20", steps = 34_329),
+        )
+        // 日：offset -1 で昨日
+        val yesterday = HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.Day, today, periodOffset = -1)
+        assertEquals("2026/12/20", yesterday.rangeLabel)
+        assertEquals("昨日", yesterday.summarySubtitle)
+        assertEquals(true, yesterday.canGoNext)
+
+        // 週：offset -1 で前の7日間
+        val prevWeek = HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.Week, today, periodOffset = -1)
+        assertEquals("2026年12月8日〜14日", prevWeek.summarySubtitle)
+
+        // 月：offset -1 で1か月前の31日間
+        val prevMonth = HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.Month, today, periodOffset = -1)
+        assertEquals("2026年10月22日〜11月21日", prevMonth.summarySubtitle)
+
+        // 6か月：offset -1 で前の6か月（2026-06-21 終端の 182 日間）
+        val prevSix = HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.SixMonths, today, periodOffset = -1)
+        assertEquals("2025年12月22日〜2026年6月21日", prevSix.summarySubtitle)
+
+        // 年：今年(2026) → 右スワイプ(-1) → 去年(2025)
+        val lastYear = HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.Year, today, periodOffset = -1)
+        assertEquals("2025年", lastYear.summarySubtitle)
+        assertEquals(7_000.0, lastYear.entries[4].value, 0.001)
+
+        // 未来方向(+1)は 0 にクランプされる
+        val clamped = HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.Year, today, periodOffset = +1)
+        assertEquals("2026年", clamped.summarySubtitle)
+        assertEquals(false, clamped.canGoNext)
     }
 
     @Test fun buildsShareSummaryWithGoalAndWeeklyAverage() {
