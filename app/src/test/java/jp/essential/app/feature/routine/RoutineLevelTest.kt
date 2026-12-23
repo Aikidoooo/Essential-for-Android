@@ -16,8 +16,10 @@ class RoutineLevelTest {
         assertEquals(3520, requiredRoutineXp(50))
         assertEquals(30980, requiredRoutineXp(55))
         assertEquals(45342, requiredRoutineXp(59))
-        assertEquals(0, requiredRoutineXp(60))
-        assertEquals(0, requiredRoutineXp(61))
+        assertEquals(49006, requiredRoutineXp(60))
+        assertEquals(83302, requiredRoutineXp(69))
+        assertEquals(0, requiredRoutineXp(70))
+        assertEquals(0, requiredRoutineXp(71))
     }
 
     @Test
@@ -29,9 +31,9 @@ class RoutineLevelTest {
     }
 
     @Test
-    fun `レベルは60を超えない`() {
+    fun `レベルは70を超えない`() {
         val result = calculateRoutineLevel(Int.MAX_VALUE)
-        assertEquals(60, result.level)
+        assertEquals(70, result.level)
         assertEquals(1f, result.progress)
     }
 
