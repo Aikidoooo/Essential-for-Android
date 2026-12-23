@@ -20,6 +20,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.essential.app.ui.theme.EssentialTheme
@@ -92,5 +94,45 @@ class HealthBarChartNavigationTest {
             bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
         bmp.recycle()
+    }
+
+    @Test
+    fun summarySwipeSwitchesPeriodAndDismissRestoresAverageCleanly() {
+        val today = LocalDate.of(2026, 12, 22)
+        val records = listOf(
+            RunRecord("2026-12-12", steps = 12_345, distanceMeters = 8_600.0, calories = 300.0),
+            RunRecord("2026-12-20", steps = 34_329, distanceMeters = 24_030.0, calories = 810.0),
+        )
+
+        composeRule.setContent {
+            EssentialTheme(darkTheme = true) {
+                var offset by remember { mutableIntStateOf(0) }
+                val chartData = remember(offset) {
+                    HealthAnalytics.buildChartData(records, HealthMetric.Steps, HealthPeriod.Week, today, offset)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .padding(horizontal = 16.dp, vertical = 48.dp),
+                ) {
+                    HealthBarChart(
+                        data = chartData,
+                        dark = true,
+                        onPeriodOffsetChange = { offset = it.coerceAtMost(0) },
+                    )
+                }
+            }
+        }
+
+        // 平均サマリー欄を右スワイプして先週へ移動
+        composeRule.onNodeWithTag("health-summary-swipe-area").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月9日〜15日").assertIsDisplayed()
+
+        // 平均サマリー欄を左スワイプして今週へ戻る
+        composeRule.onNodeWithTag("health-summary-swipe-area").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月16日〜22日").assertIsDisplayed()
     }
 }

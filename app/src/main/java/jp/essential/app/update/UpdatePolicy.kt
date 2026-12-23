@@ -2,17 +2,92 @@ package jp.essential.app.update
 
 import java.net.URI
 
-/** 配信は安定版のv数字.数字.数字に限定し、文字列の辞書順で比較しない。 */
+/** 解析済みのバージョン（安定版とベータ版 `0.9.0.β1` / `0.9.0-beta.1` の双方に対応）。 */
+internal data class ParsedAppVersion(
+    val major: Int,
+    val minor: Int,
+    val patch: Int,
+    val beta: Int? = null,
+) : Comparable<ParsedAppVersion> {
+    val isBeta: Boolean get() = beta != null
+
+    /** 表示用の正規化文字列（ベータ版は常に `X.Y.Z.βN` 表記）。 */
+    fun toDisplayString(): String = if (beta != null) {
+        "$major.$minor.$patch.β$beta"
+    } else {
+        "$major.$minor.$patch"
+    }
+
+    override fun compareTo(other: ParsedAppVersion): Int {
+        if (major != other.major) return major.compareTo(other.major)
+        if (minor != other.minor) return minor.compareTo(other.minor)
+        if (patch != other.patch) return patch.compareTo(other.patch)
+        // 要件: 0.9.0 → 0.9.0.β1 → 0.9.0.β2 → 0.9.1 の順で新旧を判定する。
+        return (beta ?: 0).compareTo(other.beta ?: 0)
+    }
+}
+
+/** 配信バージョンの検証・比較・APK選定ポリシー。 */
 internal object UpdatePolicy {
+    private val stableRegex = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
+    private val betaRegex = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:\\.β|-beta\\.?)(\\d+)$", RegexOption.IGNORE_CASE)
+
+    /** 安定版のみを厳密に解析する（不正な形式・プレリリースを拒否）。 */
     fun version(value: String): List<Int> {
-        require(value.matches(Regex("v?\\d+\\.\\d+\\.\\d+"))) { "安定版のバージョン形式ではありません" }
-        return value.removePrefix("v").split('.').map { it.toInt() }
+        val match = stableRegex.matchEntire(value)
+            ?: throw IllegalArgumentException("安定版のバージョン形式ではありません")
+        return listOf(
+            match.groupValues[1].toInt(),
+            match.groupValues[2].toInt(),
+            match.groupValues[3].toInt(),
+        )
     }
-    fun isNewer(remote: String, current: String): Boolean {
-        val a = version(remote)
-        val b = version(current)
-        return a.indices.firstOrNull { a[it] != b[it] }?.let { a[it] > b[it] } ?: false
+
+    /** 安定版・ベータ版の両方を解析する。 */
+    fun parseVersion(value: String, allowBeta: Boolean = true): ParsedAppVersion {
+        val cleaned = value.trim().removeSuffix("-debug")
+        stableRegex.matchEntire(cleaned)?.let { match ->
+            return ParsedAppVersion(
+                major = match.groupValues[1].toInt(),
+                minor = match.groupValues[2].toInt(),
+                patch = match.groupValues[3].toInt(),
+                beta = null,
+            )
+        }
+        if (allowBeta) {
+            betaRegex.matchEntire(cleaned)?.let { match ->
+                val betaNum = match.groupValues[4].toInt()
+                require(betaNum >= 1) { "ベータ番号は1以上である必要があります" }
+                return ParsedAppVersion(
+                    major = match.groupValues[1].toInt(),
+                    minor = match.groupValues[2].toInt(),
+                    patch = match.groupValues[3].toInt(),
+                    beta = betaNum,
+                )
+            }
+        }
+        throw IllegalArgumentException("対応していないバージョン形式です: $value")
     }
+
+    /** バージョン文字列がベータ版表記かどうかを返す。 */
+    fun isBetaVersion(value: String): Boolean =
+        runCatching { parseVersion(value, allowBeta = true).isBeta }.getOrDefault(false)
+
+    /** 表示用バージョン文字列（ベータ版は `0.9.0.β1` 形式）へ整形する。 */
+    fun displayVersion(value: String): String =
+        runCatching { parseVersion(value, allowBeta = true).toDisplayString() }
+            .getOrElse { value.removePrefix("v").removeSuffix("-debug") }
+
+    /** `remote` が `current` より新しいか判定する（`allowBeta=false` のときは安定版限定）。 */
+    fun isNewer(remote: String, current: String, allowBeta: Boolean = false): Boolean {
+        val a = if (allowBeta) parseVersion(remote, allowBeta = true) else {
+            val parts = version(remote)
+            ParsedAppVersion(parts[0], parts[1], parts[2], null)
+        }
+        val b = parseVersion(current, allowBeta = true)
+        return a > b
+    }
+
     fun chooseAsset(
         names: List<String>,
         abis: List<String>,
@@ -53,11 +128,13 @@ internal object UpdatePolicy {
                 .filter(String::isNotBlank)
             deviceNames.any { it == "xiaomi" || it == "redmi" || it == "poco" }
         }
+
     fun validateAssetUrl(url: String, repository: String) {
         val uri = URI(url)
         require(uri.scheme == "https" && uri.host == "github.com" && uri.userInfo == null &&
             uri.path.startsWith("/$repository/releases/download/")) { "配信元と異なるAPK URLです" }
     }
+
     fun verifyDigest(actual: String, expected: String?) {
         require(expected == null || actual.equals(expected, true)) { "SHA-256が一致しません" }
     }

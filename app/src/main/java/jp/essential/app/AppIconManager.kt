@@ -103,6 +103,7 @@ internal object AppIconManager {
         rewardOption("sky", "Lunar Essential", "LV50報酬・ルナ", 50, 0xFF858DDD.toInt(), 0xFFDCE6FC.toInt()),
         rewardOption("rose", "Cryo Essential", "LV55報酬・クライオ", 55, 0xFFE3F8FF.toInt(), 0xFF009DFF.toInt()),
         rewardOption("reference", "Ruler of Death", "LV60報酬・死の執政", 60, 0xFFFFF0F7.toInt(), 0xFFFF28AB.toInt()),
+        rewardOption("custom_media", "カスタム背景", "LV70報酬・画像 / GIF / 動画", 70, 0xFF282E3D.toInt(), 0xFF0E1017.toInt()),
     )
 
     val defaultBackground: AppIconOption = options.first()

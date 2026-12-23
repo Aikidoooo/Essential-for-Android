@@ -99,15 +99,33 @@ internal class TabMotionState(initialPage: Int) {
         targetPage = page
         progressivePage = if (playProgressive && page >= 0) page else null
         commit(page.coerceAtLeast(0), playProgressive)
+        val startPos = position
+        val targetPos = page.toFloat()
+        val delta = targetPos - startPos
+        if (abs(delta) < 0.001f) {
+            position = targetPos
+            velocity = 0f
+            animating = false
+            return
+        }
         animating = true
         animation = scope.launch {
             try {
-                AnimationState(position, initialVelocity).animateTo(page.toFloat(),
-                    spring(dampingRatio = TabMotionParameters.dampingRatio, stiffness = TabMotionParameters.stiffness)) {
-                    position = value.coerceIn(-1f, 2f)
-                    this@TabMotionState.velocity = this.velocity
+                // 距離（1タブ／2タブ）に関わらず正規化進行度 0→1 を同一のスプリングで補間し、
+                // Health→ホーム と プロフィール→ホーム の所要時間・減速感を完全に一致させる。
+                val initialNormVelocity = (initialVelocity / delta).coerceIn(-12f, 12f)
+                AnimationState(0f, initialNormVelocity).animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = TabMotionParameters.dampingRatio,
+                        stiffness = TabMotionParameters.stiffness,
+                        visibilityThreshold = 0.01f,
+                    ),
+                ) {
+                    position = (startPos + delta * value).coerceIn(-1f, 2f)
+                    this@TabMotionState.velocity = this.velocity * delta
                 }
-                position = page.toFloat()
+                position = targetPos
                 velocity = 0f
             } finally {
                 if (generation == currentGeneration) animating = false

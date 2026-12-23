@@ -52,6 +52,12 @@ internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, positi
     val shader = remember {
         if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(WATER_LENS_SHADER) }.getOrNull() else null
     }
+    val blurOnlyEffect = remember(density) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val radius = with(density) { LiquidGlassStyle.blurRadius.toPx() }
+            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP).asComposeRenderEffect()
+        } else null
+    }
     // ぼかしと屈折の効果を先に用意し、指の移動や拡大の各フレームで作り直さない。
     val effects = remember(density, shader) {
         List(21) { step ->
@@ -88,6 +94,13 @@ internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, positi
     }.graphicsLayer {
         val expansion = expansion()
         val position = position()
+        val motionValue = motion()
+        // 静止中は重い AGSL 屈折シェーダーをバイパスし、操作・遷移中だけ光学屈折を動かす。
+        val isMoving = expansion > 0.005f || motionValue > 0.005f
+        if (!isMoving) {
+            renderEffect = blurOnlyEffect
+            return@graphicsLayer
+        }
         renderEffect = effects[kotlin.math.round(expansion * 20).toInt().coerceIn(0, 20)]
         if (Build.VERSION.SDK_INT >= 33 && shader != null) {
             val margin = 20.dp.toPx()
@@ -96,7 +109,7 @@ internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, positi
             val height = (size.height - margin * 2 - 10.dp.toPx()) * (1f + .2f * expansion)
             shader.setFloatUniform("center", margin + cellWidth * (position + .5f), size.height / 2)
             shader.setFloatUniform("extent", width / 2, height / 2)
-            shader.setFloatUniform("motion", motion())
+            shader.setFloatUniform("motion", motionValue)
             shader.setFloatUniform("grip", expansion)
         }
     }) {

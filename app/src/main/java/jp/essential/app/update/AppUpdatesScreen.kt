@@ -52,9 +52,23 @@ internal fun AppUpdatesScreen(onBack: () -> Unit, bottomPadding: Dp, model: AppU
                 Column(Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 50.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     Text(title, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text(release?.let { "${it.version}  |  ${String.format(java.util.Locale.JAPAN, "%.1f MB", it.size / 1_000_000.0)}" } ?: BuildConfig.VERSION_NAME, style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(if (release != null) "新しいアップデート" else "現在のバージョン", color = MaterialTheme.colorScheme.primary)
+                    val shownVersion = release?.let {
+                        "${UpdatePolicy.displayVersion(it.version)}  |  ${String.format(java.util.Locale.JAPAN, "%.1f MB", it.size / 1_000_000.0)}"
+                    } ?: UpdatePolicy.displayVersion(BuildConfig.VERSION_NAME)
+                    Text(
+                        shownVersion,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        when {
+                            release?.isBeta == true -> "新しいベータアップデート"
+                            release != null -> "新しいアップデート"
+                            UpdatePolicy.isBetaVersion(BuildConfig.VERSION_NAME) -> "現在のバージョン（ベータ）"
+                            else -> "現在のバージョン"
+                        },
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
             item {
@@ -68,13 +82,23 @@ internal fun AppUpdatesScreen(onBack: () -> Unit, bottomPadding: Dp, model: AppU
                 }
             }
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("起動時に更新を確認", Modifier.weight(1f))
-                    GlassSwitch(model.startupCheck, model::changeStartupCheck)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("起動時に更新を確認", Modifier.weight(1f))
+                        GlassSwitch(model.startupCheck, model::changeStartupCheck)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("ベータ版を検知", Modifier.weight(1f))
+                        GlassSwitch(
+                            checked = model.betaUpdatesEnabled,
+                            onCheckedChange = model::changeBetaUpdatesEnabled,
+                            modifier = Modifier.testTag("beta-updates-switch"),
+                        )
+                    }
+                    TextButton(onClick = { model.check(showPrompt = false) }, enabled = !model.busy) { Text("アップデートを再確認") }
+                    if (model.message.isNotBlank()) Text(model.message, style = MaterialTheme.typography.bodyMedium)
+                    if (model.busy && !model.downloading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                TextButton(onClick = { model.check(showPrompt = false) }, enabled = !model.busy) { Text("アップデートを再確認") }
-                if (model.message.isNotBlank()) Text(model.message, style = MaterialTheme.typography.bodyMedium)
-                if (model.busy && !model.downloading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             item {
                 Text("使用ソフトのアップデート", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -114,30 +138,12 @@ internal fun AppUpdatesScreen(onBack: () -> Unit, bottomPadding: Dp, model: AppU
     }
 }
 
-/** Releaseの見出しと段落を、読みやすい余白で表示する。 */
+/** Releaseの Markdown を安全・読みやすい余白で表示する。 */
 @Composable
 private fun ReleaseNotes(notes: String) {
-    val paragraphs = remember(notes) {
-        val sections = notes.trim().split(Regex("(?m)(?=^#{1,6} )")).filter(String::isNotBlank)
-        // 配布説明より機能の変更点を先に読み、公開された説明はすべて残す。
-        val (changes, other) = sections.partition { section ->
-            val heading = section.lineSequence().first()
-            listOf("変更", "新機能", "改善", "Changelog", "What's new").any { heading.contains(it, ignoreCase = true) }
-        }
-        (changes + other).flatMap { it.trim().split(Regex("\n\\s*\n")) }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        paragraphs.forEach { paragraph ->
-            val lines = paragraph.lines()
-            val heading = lines.firstOrNull()?.takeIf { it.startsWith("#") }
-            if (heading != null) {
-                Text(heading.trimStart('#', ' '), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            val body = (if (heading != null) lines.drop(1) else lines).joinToString("\n") {
-                if (it.startsWith("- ")) "• ${it.removePrefix("- ")}" else it
-            }.trim()
-            if (body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    UpdateMarkdownText(
+        markdown = notes,
+        modifier = Modifier.fillMaxWidth(),
+        prioritizeChanges = true,
+    )
 }

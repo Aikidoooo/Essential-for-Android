@@ -13,8 +13,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +60,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -68,6 +77,13 @@ import jp.essential.app.ui.GlisseSegmentedControl
 import jp.essential.app.ui.LocalSystemMotionScale
 import jp.essential.app.ui.scaledSpringStiffness
 import kotlin.math.roundToInt
+
+/** チャート見出し（未選択サマリー ↔ 選択中吹き出し）の遷移で直前エントリを保持し点滅を防ぐ状態。 */
+private data class HealthChartHeaderState(
+    val selectedEntry: HealthBarEntry?,
+    val period: HealthPeriod,
+    val periodOffset: Int,
+)
 
 /**
  * iOS Liquid Glass の流体モーション × Xiaomi HyperOS ソフトガラスの色・透明度を融合したパレット。
@@ -254,11 +270,16 @@ internal fun HealthBarChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(94.dp)
-                .clickable(
-                    enabled = activeEntry != null,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { selectedIndex = null },
+                .then(
+                    if (activeEntry != null) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { selectedIndex = null },
+                        )
+                    } else {
+                        Modifier
+                    },
                 ),
         ) {
             val chartWidthPx = with(density) { (maxWidth - yAxisWidth).toPx().coerceAtLeast(1f) }
@@ -283,23 +304,32 @@ internal fun HealthBarChart(
             )
             val clampedLeftPx = (centerX - calloutWidthPx / 2f)
                 .coerceIn(0f, (chartWidthPx - calloutWidthPx).coerceAtLeast(0f))
+            val currentOffsetShift by rememberUpdatedState(onPeriodOffsetChange)
+            val currentCanGoNext by rememberUpdatedState(data.canGoNext)
+            val swipeThresholdPx = with(density) { 34.dp.toPx() }
 
             AnimatedContent(
-                targetState = Triple(activeEntry != null, data.period, data.periodOffset),
+                targetState = HealthChartHeaderState(
+                    selectedEntry = activeEntry,
+                    period = data.period,
+                    periodOffset = data.periodOffset,
+                ),
+                contentKey = { state -> Triple(state.selectedEntry != null, state.period, state.periodOffset) },
                 transitionSpec = {
-                    val dir = if (targetState.third < initialState.third) -1 else 1
-                    if (targetState.second == initialState.second && targetState.third != initialState.third) {
+                    val dir = if (targetState.periodOffset < initialState.periodOffset) -1 else 1
+                    if (targetState.period == initialState.period && targetState.periodOffset != initialState.periodOffset) {
                         (slideInHorizontally(spring(dampingRatio = 0.90f, stiffness = 340f)) { w -> dir * (w / 4) } + fadeIn(tween(150))) togetherWith
                             (slideOutHorizontally(spring(dampingRatio = 0.90f, stiffness = 340f)) { w -> -dir * (w / 4) } + fadeOut(tween(120)))
                     } else {
-                        fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(100))
                     }
                 },
                 label = "ヘルスチャート見出し切替",
                 modifier = Modifier.fillMaxSize(),
-            ) { (isSelected, _, _) ->
-                if (!isSelected || activeEntry == null) {
-                    // 未選択状態：iOS ヘルスケア準拠の左寄せサマリー＋控えめな前後期間切替ボタン
+            ) { headerState ->
+                val shownEntry = headerState.selectedEntry
+                if (shownEntry == null) {
+                    // 未選択状態：左の平均サマリー欄は左右スワイプでも期間移動可能、右の矢印は十分な間隔と押しやすさを確保
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
@@ -307,8 +337,52 @@ internal fun HealthBarChart(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .then(
+                                    if (onPeriodOffsetChange != null) {
+                                        Modifier.pointerInput(data.period, data.periodOffset, swipeThresholdPx) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                var totalDx = 0f
+                                                var totalDy = 0f
+                                                var lockedHorizontal = false
+                                                var triggered = false
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) break
+                                                    val delta = change.position - change.previousPosition
+                                                    totalDx += delta.x
+                                                    totalDy += delta.y
+                                                    if (!lockedHorizontal && kotlin.math.abs(totalDx) > viewConfiguration.touchSlop) {
+                                                        if (kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy) * 1.15f) {
+                                                            lockedHorizontal = true
+                                                        } else if (kotlin.math.abs(totalDy) > viewConfiguration.touchSlop) {
+                                                            break
+                                                        }
+                                                    }
+                                                    if (lockedHorizontal) {
+                                                        change.consume()
+                                                        if (!triggered && kotlin.math.abs(totalDx) >= swipeThresholdPx) {
+                                                            triggered = true
+                                                            if (totalDx > 0f) {
+                                                                triggerOffsetShift(-1)
+                                                            } else if (currentCanGoNext && currentOffsetShift != null) {
+                                                                triggerOffsetShift(+1)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .testTag("health-summary-swipe-area"),
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
                                 text = data.summaryHeading,
@@ -350,46 +424,83 @@ internal fun HealthBarChart(
                             )
                         }
                         if (onPeriodOffsetChange != null) {
+                            Spacer(Modifier.width(8.dp))
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(17.dp))
-                                        .background(HealthPalette.cardBackground(dark), RoundedCornerShape(17.dp))
-                                        .border(0.7.dp, HealthPalette.softRim(dark), RoundedCornerShape(17.dp))
-                                        .clickable { triggerOffsetShift(-1) }
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(HealthPalette.cardBackground(dark), RoundedCornerShape(20.dp))
+                                        .border(0.7.dp, HealthPalette.softRim(dark), RoundedCornerShape(20.dp))
+                                        .pointerInput(Unit) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                down.consume()
+                                                val up = waitForUpOrCancellation()
+                                                if (up != null) {
+                                                    up.consume()
+                                                    triggerOffsetShift(-1)
+                                                }
+                                            }
+                                        }
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Button
+                                            contentDescription = "前の期間"
+                                            onClick {
+                                                triggerOffsetShift(-1)
+                                                true
+                                            }
+                                        }
                                         .testTag("health-period-prev"),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    HealthChevronGlyph(direction = -1, color = primaryInk, modifier = Modifier.size(13.dp))
+                                    HealthChevronGlyph(direction = -1, color = primaryInk, modifier = Modifier.size(14.dp))
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(17.dp))
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(20.dp))
                                         .background(
                                             HealthPalette.cardBackground(dark).copy(alpha = if (data.canGoNext) 1f else 0.45f),
-                                            RoundedCornerShape(17.dp),
+                                            RoundedCornerShape(20.dp),
                                         )
-                                        .border(0.7.dp, HealthPalette.softRim(dark), RoundedCornerShape(17.dp))
-                                        .clickable(enabled = data.canGoNext) { triggerOffsetShift(+1) }
+                                        .border(0.7.dp, HealthPalette.softRim(dark), RoundedCornerShape(20.dp))
+                                        .pointerInput(data.canGoNext) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                down.consume()
+                                                val up = waitForUpOrCancellation()
+                                                if (up != null && currentCanGoNext) {
+                                                    up.consume()
+                                                    triggerOffsetShift(+1)
+                                                }
+                                            }
+                                        }
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Button
+                                            contentDescription = "次の期間"
+                                            onClick {
+                                                if (currentCanGoNext) triggerOffsetShift(+1)
+                                                true
+                                            }
+                                        }
                                         .testTag("health-period-next"),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     HealthChevronGlyph(
                                         direction = 1,
                                         color = if (data.canGoNext) primaryInk else secondaryInk.copy(alpha = 0.35f),
-                                        modifier = Modifier.size(13.dp),
+                                        modifier = Modifier.size(14.dp),
                                     )
                                 }
                             }
                         }
                     }
                 } else {
-                    // 選択状態：iOS ヘルスケア画像 2, 4, 6, 8 準拠のフローティング吹き出し
+                    // 選択状態：フローティング吹き出し（閉じた瞬間も直前の shownEntry で滑らかにフェードアウトし点滅しない）
                     Box(modifier = Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier
@@ -412,7 +523,7 @@ internal fun HealthBarChart(
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             Text(
-                                text = activeEntry.summaryLabel,
+                                text = shownEntry.summaryLabel,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = secondaryInk,
@@ -420,7 +531,7 @@ internal fun HealthBarChart(
                             )
                             if (data.metric == HealthMetric.ActiveTime) {
                                 Text(
-                                    text = HealthMetric.formatDurationHourMinute(activeEntry.value),
+                                    text = HealthMetric.formatDurationHourMinute(shownEntry.value),
                                     style = HealthPalette.tabularStyle,
                                     fontSize = 30.sp,
                                     lineHeight = 33.sp,
@@ -435,7 +546,7 @@ internal fun HealthBarChart(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
-                                        text = data.metric.formatValue(activeEntry.value),
+                                        text = data.metric.formatValue(shownEntry.value),
                                         style = HealthPalette.tabularStyle,
                                         fontSize = 30.sp,
                                         lineHeight = 33.sp,
@@ -454,7 +565,7 @@ internal fun HealthBarChart(
                                 }
                             }
                             Text(
-                                text = activeEntry.detailDateLabel,
+                                text = shownEntry.detailDateLabel,
                                 style = HealthPalette.tabularStyle,
                                 fontSize = 12.sp,
                                 color = secondaryInk,

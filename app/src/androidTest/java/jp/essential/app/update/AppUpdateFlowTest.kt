@@ -34,7 +34,7 @@ class AppUpdateFlowTest {
         "https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/v99.0.0/test.apk", 100_000_000, null)
     private class Source(override val apk: File, val release: AppRelease) : AppUpdateRepository {
         val finish = CompletableDeferred<Unit>()
-        override suspend fun latest() = release
+        override suspend fun latest(includeBeta: Boolean) = release
         override suspend fun installedReleaseNotes() = release.notes
         override suspend fun download(release: AppRelease, progress: (Float) -> Unit): File {
             progress(.71f)

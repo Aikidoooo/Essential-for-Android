@@ -9,17 +9,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-internal data class AppRelease(val version: String, val notes: String, val url: String, val size: Long, val digest: String?)
+internal data class AppRelease(
+    val version: String,
+    val notes: String,
+    val url: String,
+    val size: Long,
+    val digest: String?,
+    val isBeta: Boolean = false,
+)
 
 internal interface AppUpdateRepository {
     val apk: File
-    suspend fun latest(): AppRelease?
+    suspend fun latest(includeBeta: Boolean = false): AppRelease?
     suspend fun installedReleaseNotes(): String
     suspend fun download(release: AppRelease, progress: (Float) -> Unit): File
 }
@@ -72,9 +80,45 @@ internal class GitHubUpdateRepository(private val context: Context) : AppUpdateR
         return bytes
     }
 
-    override suspend fun latest(): AppRelease? = withContext(Dispatchers.IO) {
+    override suspend fun latest(includeBeta: Boolean): AppRelease? = withContext(Dispatchers.IO) {
         val repository = BuildConfig.UPDATE_REPOSITORY
         require(repository.isNotBlank()) { "配信リポジトリが未設定です" }
+        val currentVersion = BuildConfig.VERSION_NAME.removeSuffix("-debug")
+
+        if (includeBeta) {
+            // ベータ検知オン時は常に最新のベータ版（prerelease / βタグ）のみを対象に読み込む。
+            val connection = connection("https://api.github.com/repos/$repository/releases?per_page=25")
+            val array = try {
+                require(connection.responseCode == 200) { "ベータ版の更新確認に失敗しました（HTTP ${connection.responseCode}）" }
+                val bytes = connection.inputStream.use { it.readBytesLimited(4 * 1024 * 1024) }
+                JSONArray(String(bytes, Charsets.UTF_8))
+            } finally { connection.disconnect() }
+
+            val bestBeta = (0 until array.length())
+                .map { array.getJSONObject(it) }
+                .filter { !it.optBoolean("draft") }
+                .mapNotNull { json ->
+                    val tag = json.optString("tag_name")
+                    val parsed = runCatching { UpdatePolicy.parseVersion(tag, allowBeta = true) }.getOrNull()
+                        ?: return@mapNotNull null
+                    if (!parsed.isBeta && !json.optBoolean("prerelease")) return@mapNotNull null
+                    parsed to json
+                }
+                .maxByOrNull { it.first }
+                ?: return@withContext null
+
+            val (parsedVersion, json) = bestBeta
+            val currentParsed = runCatching { UpdatePolicy.parseVersion(currentVersion, allowBeta = true) }.getOrNull()
+            if (currentParsed != null && parsedVersion <= currentParsed) return@withContext null
+            return@withContext releaseFromJson(
+                json = json,
+                repository = repository,
+                displayVersion = parsedVersion.toDisplayString(),
+                isBeta = true,
+            )
+        }
+
+        // 通常チャンネルはこれまで通り安定版（/releases/latest）のみを対象にする。
         val connection = connection("https://api.github.com/repos/$repository/releases/latest")
         val json = try {
             require(connection.responseCode == 200) { "更新確認に失敗しました（HTTP ${connection.responseCode}）。公開Releaseと通信状態を確認してください" }
@@ -83,7 +127,16 @@ internal class GitHubUpdateRepository(private val context: Context) : AppUpdateR
         } finally { connection.disconnect() }
         if (json.optBoolean("draft") || json.optBoolean("prerelease")) return@withContext null
         val version = json.getString("tag_name").removePrefix("v")
-        if (!UpdatePolicy.isNewer(version, BuildConfig.VERSION_NAME.removeSuffix("-debug"))) return@withContext null
+        if (!UpdatePolicy.isNewer(version, currentVersion, allowBeta = false)) return@withContext null
+        releaseFromJson(json = json, repository = repository, displayVersion = version, isBeta = false)
+    }
+
+    private fun releaseFromJson(
+        json: JSONObject,
+        repository: String,
+        displayVersion: String,
+        isBeta: Boolean,
+    ): AppRelease {
         val assets = json.getJSONArray("assets")
         val entries = (0 until assets.length()).map { assets.getJSONObject(it) }
         val selected = UpdatePolicy.chooseAsset(
@@ -100,18 +153,32 @@ internal class GitHubUpdateRepository(private val context: Context) : AppUpdateR
         require(size in 1..1_073_741_824L) { "APKのサイズが不正です" }
         val digest = asset.optString("digest").takeIf { it.isNotBlank() && it != "null" }
         require(digest == null || digest.matches(Regex("sha256:[a-fA-F0-9]{64}"))) { "ハッシュ形式が不正です" }
-        AppRelease(version, json.optString("body").take(40_000), url, size, digest?.substringAfter(':'))
+        return AppRelease(displayVersion, json.optString("body").take(40_000), url, size, digest?.substringAfter(':'), isBeta = isBeta)
     }
 
     /** 使用中のバージョンに対応する公開Releaseの詳細を取得する。 */
     override suspend fun installedReleaseNotes(): String = withContext(Dispatchers.IO) {
         val version = BuildConfig.VERSION_NAME.removeSuffix("-debug")
-        val connection = connection("https://api.github.com/repos/${BuildConfig.UPDATE_REPOSITORY}/releases/tags/v$version")
-        try {
-            require(connection.responseCode == 200) { "使用中バージョンの更新詳細を取得できませんでした（HTTP ${connection.responseCode}）" }
-            val bytes = connection.inputStream.use { it.readBytesLimited(2 * 1024 * 1024) }
-            JSONObject(String(bytes, Charsets.UTF_8)).optString("body").take(40_000)
-        } finally { connection.disconnect() }
+        val candidates = buildList {
+            add("v$version")
+            val parsed = runCatching { UpdatePolicy.parseVersion(version, allowBeta = true) }.getOrNull()
+            if (parsed?.isBeta == true) {
+                add("v${parsed.major}.${parsed.minor}.${parsed.patch}-beta.${parsed.beta}")
+                add("v${parsed.major}.${parsed.minor}.${parsed.patch}.β${parsed.beta}")
+            }
+        }.distinct()
+        var lastStatus = 404
+        for (tag in candidates) {
+            val connection = connection("https://api.github.com/repos/${BuildConfig.UPDATE_REPOSITORY}/releases/tags/$tag")
+            try {
+                lastStatus = connection.responseCode
+                if (lastStatus == 200) {
+                    val bytes = connection.inputStream.use { it.readBytesLimited(2 * 1024 * 1024) }
+                    return@withContext JSONObject(String(bytes, Charsets.UTF_8)).optString("body").take(40_000)
+                }
+            } finally { connection.disconnect() }
+        }
+        error("使用中バージョンの更新詳細を取得できませんでした（HTTP $lastStatus）")
     }
 
     override suspend fun download(release: AppRelease, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
@@ -165,7 +232,11 @@ internal class GitHubUpdateRepository(private val context: Context) : AppUpdateR
         val installed = manager.getPackageInfo(context.packageName, flags)
         require(incoming.packageName == context.packageName) { "applicationIdが一致しません" }
         require(PackageInfoCompat.getLongVersionCode(incoming) > PackageInfoCompat.getLongVersionCode(installed)) { "versionCodeが新しくありません" }
-        require(version == null || incoming.versionName == version) { "ReleaseとAPKのバージョンが一致しません" }
+        if (version != null) {
+            val expectedDisplay = UpdatePolicy.displayVersion(version)
+            val incomingDisplay = UpdatePolicy.displayVersion(incoming.versionName.orEmpty())
+            require(incomingDisplay == expectedDisplay) { "ReleaseとAPKのバージョンが一致しません" }
+        }
         require((incoming.applicationInfo?.minSdkVersion ?: Int.MAX_VALUE) <= Build.VERSION.SDK_INT) { "このAndroidバージョンには対応していません" }
         fun certificates(info: android.content.pm.PackageInfo): Set<String> =
             (if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures)

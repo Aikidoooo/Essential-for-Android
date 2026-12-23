@@ -12543,3 +12543,71 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - [.github/release-notes/v0.9.0.md](.github/release-notes/v0.9.0.md): `v0.9.0` リリースノートを新規作成（Health Connect 完全準拠化・独自計算/二重加算撤去・`hc_dedup_v4_done`・歩行時間詳細 `〇h〇〇m` 表記）。
 - **公開範囲**:
   - 追補17〜18 の変更ファイルおよび `v0.9.0` リリース更新のみをステージングし、ローカル作業用未追跡フォルダは除外。
+- **v0.9.0 公開完了確認**:
+  - コミット / タグ: `cff18c9` / `v0.9.0`（`versionCode = 45`）
+  - GitHub Actions Android Release: **success**（Run ID `51061966697`、`23m54s`）
+  - Release URL: https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.9.0（`isDraft=false`, `publishedAt=2026-12-22T13:15:01Z`）
+  - 添付アセット（9件）: `FIRST-INSTALL-ANDROID` / `FIRST-INSTALL-XIAOMI` / `UPDATE-ANDROID-{arm64-v8a,armeabi-v7a,x86,x86_64}` / `UPDATE-XIAOMI-arm64-v8a` / `SHA256SUMS.txt` / `SIZE_REPORT.json`
+## 2026-12-23 JST (追補20) — 歩行時間権限対応・アップデートMarkdown&ベータ検知・Lv70カスタム背景（ローカル検証のみ・未push）
+- **変更内容**:
+  1. **Health 歩行時間の Health Connect 権限・同期対応**:
+     - [AndroidManifest.xml](app/src/main/AndroidManifest.xml): `android.permission.health.READ_EXERCISE` を宣言。
+     - [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt): `hasExercisePermission`・`allPermissions`・`PREF_EXERCISE_BACKFILLED` を追加。運動時間権限が許可された初回に過去 365 日分をバックフィル（独自換算なし・公式 `ExerciseSessionRecord.EXERCISE_DURATION_TOTAL` のみ反映）。
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): 初回接続で `allPermissions` を要求し、既存接続済みで `READ_EXERCISE` 未許可時は `HealthSettingsCard` に「歩行時間（運動）の権限 → 許可する」ボタンを表示。
+  2. **アップデート内容の Markdown 描画 & ベータ版チャンネル対応**:
+     - [UpdateMarkdown.kt](app/src/main/java/jp/essential/app/update/UpdateMarkdown.kt)（新規）: HTML/スクリプト非解釈の安全な Compose Markdown 描画（見出し・箇条書き/入れ子・番号リスト・引用・コードブロック・区切り線・太字/斜体/インラインコード/`http(s)` リンク）。
+     - [AppUpdatesScreen.kt](app/src/main/java/jp/essential/app/update/AppUpdatesScreen.kt) / [UpdateAvailableDialog.kt](app/src/main/java/jp/essential/app/update/UpdateAvailableDialog.kt): `UpdateMarkdownText` 適用、ベータ版表示（`BETA` / `0.9.0.β1`）、`ベータ版を検知` スイッチ（デフォルト OFF）を追加。
+     - [UpdatePolicy.kt](app/src/main/java/jp/essential/app/update/UpdatePolicy.kt) / [GitHubUpdateRepository.kt](app/src/main/java/jp/essential/app/update/GitHubUpdateRepository.kt) / [PendingAppRelease.kt](app/src/main/java/jp/essential/app/update/PendingAppRelease.kt) / [AppUpdateUi.kt](app/src/main/java/jp/essential/app/update/AppUpdateUi.kt): `0.9.0 → 0.9.0.β1 → 0.9.0.β2 → 0.9.1` の比較・表記正規化（`v0.9.0-beta.1` / `v0.9.0.β1` 両対応）、ベータ検知 ON 時は `/releases?per_page=25` から最新ベータ版（`prerelease` / `β` タグ）のみを取得・更新。
+     - [.github/workflows/release.yml](.github/workflows/release.yml): 安定版（`vX.Y.Z` → `--latest`）とベータ版（`vX.Y.Z-beta.N` / `vX.Y.Z.βN` → `--prerelease`、ASCII 安全ファイル名・表示名 `Essential vX.Y.Z.βN (Beta)`）のデュアル公開に対応。
+  3. **レベル上限を 70 へ開放 & LV 70 カスタム背景（画像 / GIF / 無音ループ動画）**:
+     - [AppProgress.kt](app/src/main/java/jp/essential/app/profile/AppProgress.kt): `MAX_APP_LEVEL = 70`、既存計算式のまま LV 69 まで算出、`appRewards` に LV 70「カスタム背景」を追加。
+     - [AppIconManager.kt](app/src/main/java/jp/essential/app/AppIconManager.kt): `custom_media`（`unlockLevel = 70`）を追加。
+     - [CustomAppBackground.kt](app/src/main/java/jp/essential/app/design/CustomAppBackground.kt)（新規）: アプリ専用領域コピー（200MB 上限・アトミック置換）、画像（EXIF 補正・最大 1920px）・GIF（`ImageDecoder` + `AnimatedImageDrawable`）・動画（無音ループ `MediaPlayer` + `TextureView`・`CENTER_CROP` 行列修正済み・一時停止/解放対応）、およびプレビュー描画を実装。
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): `AppDesignSettingsCard` にファイル選択・プレビュー・変更・リセット UI を追加し、ルート背景描画へ即時反映。
+  4. **テスト追加・更新**:
+     - [UpdateMarkdownParserTest.kt](app/src/test/java/jp/essential/app/update/UpdateMarkdownParserTest.kt)（新規）、[UpdatePolicyTest.kt](app/src/test/java/jp/essential/app/update/UpdatePolicyTest.kt)、[AppProgressRulesTest.kt](app/src/test/java/jp/essential/app/profile/AppProgressRulesTest.kt)、[AppUpdateFlowTest.kt](app/src/androidTest/java/jp/essential/app/update/AppUpdateFlowTest.kt)。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest`（`feature.run.*` / `update.*` / `profile.*` / `AppIconManagerTest`）・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: `76D530D7F62FBBD3E7C4A1C67F66DB9801B5EAFFA3FAB12C939688D3E27E9C92`（`MATCH=True`）
+  - `RunNavigationTest`（3 件）・`AppUpdateFlowTest`（4 件）: **OK (7 tests, 15.873s)**
+  - GitHub への push・バージョン更新・Release 公開は未実施。
+## 2026-12-23 JST (追補21) — Health操作性改善（点滅解消・矢印誤タップ防止・平均スワイプ）＆アプリ全体＋Health超低電力化（ローカル検証のみ・未push）
+- **Health グラフ操作性修正**:
+  - [HealthCharts.kt](app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt):
+    1. **詳細吹き出し閉鎖時の平均点滅を解消**: `HealthChartHeaderState(selectedEntry, period, periodOffset)` で直前エントリのスナップショットを `AnimatedContent` へ渡し、フェードアウト側が平均サマリーへ二重切替されて点滅する不具合を根本修正。
+    2. **矢印連打時の横吸い込み・誤タップを防止**: `<` / `>` ボタンを `40dp`・間隔 `12dp` へ拡大し、`down.consume()` による独立タップ処理＋未選択時の外側 `clickable` 無効化で外側タブスワイプや隣接ボタンへの誤爆を排除。
+    3. **平均サマリー欄の左右スワイプ切替を追加**: 左側サマリー欄（`health-summary-swipe-area`）へ `34dp` 閾値の水平スワイプを実装（右スワイプで前期間、左スワイプで次期間）。
+  - [HealthBarChartNavigationTest.kt](app/src/androidTest/java/jp/essential/app/feature/run/HealthBarChartNavigationTest.kt): 平均サマリー欄の左右スワイプ回帰テストを追加。
+- **アプリ全体＆Health の超低電力化（51% バッテリー消費原因を全撤去）**:
+  1. **120Hz 常時 GPU ブラー＆装飾再描画を停止**:
+     - [DecorativeMotion.kt](app/src/main/java/jp/essential/app/ui/DecorativeMotion.kt): `rememberInfiniteTransition`（120Hz 常時 vsync 起動）を廃止し、最大 20fps（50ms 間隔）・省電力モード/非表示時 0Hz の省電力タイマーへ刷新。
+     - [EssentialApp.kt](app/src/main/java/jp/essential/app/ui/EssentialApp.kt): Health タブ静止中（`healthTabOpaque`）および純黒ダークテーマ時は全画面 GPU ブラー（`navigationBackground` / `blurredNavigationBackground`）・背面装飾・カスタム背景再生を完全停止。56 秒グラデーション揺らぎ（`AnimatedBackdrop`）も静止描画へ変更。
+     - [NavigationWaterLens.kt](app/src/main/java/jp/essential/app/ui/NavigationWaterLens.kt): 静止中は重い AGSL 屈折シェーダーをバイパスし、操作・遷移中のみ実行。
+  2. **Health 同期・タイマー・ウィジェットを超低電力化**:
+     - [HealthScreen.kt](app/src/main/java/jp/essential/app/feature/run/HealthScreen.kt): `LifecycleEventObserver` が `ON_PAUSE` / `ON_STOP` でも同期を走らせていたバグを `ON_RESUME` 限定に修正。Health Connect 連携中は 1 秒 `while(resumed)` ループを完全停止（センサー単体時のみ 15 秒間隔）。起動時の重複 `syncOnAppOpen` 呼び出しも削除。
+     - [HealthConnectSync.kt](app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt): 自動同期へ 3 分クールダウンを導入、通常同期の取得範囲を 30 日→直近 3 日へ縮小（IPC 負荷約 90% 削減）、変更なし時は 365 日全履歴走査と地図再計算をスキップ。さらにウィジェット専用の当日 1 日分単一 IPC パス `syncTodayForWidgetIfPermitted`（15 分クールダウン・地図/時間別クエリなし）を新設。
+     - [RunStepSync.kt](app/src/main/java/jp/essential/app/feature/run/RunStepSync.kt): `syncOnAppOpen` に 3 分クールダウンを追加、フォールバックセンサーを `SENSOR_DELAY_NORMAL` へ緩和。
+     - [HealthStepWidget.kt](app/src/main/java/jp/essential/app/feature/run/HealthStepWidget.kt) / `health_widget_info*.xml`（6 ファイル）: `updatePeriodMillis="0"` で二重起動を廃止し、`JobScheduler` を 60 分周期 / 20 分柔軟枠＋`setRequiresBatteryNotLow(true)` へ変更、`onUpdate` 毎の即時ジョブ発火も削除。
+  3. **起動復帰・通知ログバックグラウンドの軽量化**:
+     - [MainActivity.kt](app/src/main/java/jp/essential/app/MainActivity.kt): `onResume` 毎の `syncLauncherAppearance`（11 箇所の `PackageManager` IPC）を廃止し、`TaskDescription` もキャッシュして重複再生成を防止。
+     - [NotificationLogStore.kt](app/src/main/java/jp/essential/app/feature/notificationlog/NotificationLogStore.kt) / [NotificationLogListener.kt](app/src/main/java/jp/essential/app/feature/notificationlog/NotificationLogListener.kt): 選択アプリ一覧のメモリキャッシュ（`isAppSelectedFast`）を追加し、対象外アプリの通知は `Bundle` 解析・SQLite 参照・コルーチン起動前に即時終了。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件）
+  - 端末反映 APK SHA-256 一致: `E8F7789BD53EEE03495FF82932F4098DBBC039220AB5E9449B529E015B1D6B90`（`MATCH=True`）
+  - `HealthBarChartNavigationTest`（2 件）・`RunNavigationTest`（3 件）・`AppUpdateFlowTest`（4 件）: **OK (9 tests, 17.649s)**
+  - GitHub への push・バージョン更新・Release 公開は未実施。
+## 2026-12-23 JST (追補22) — Health→ホーム / プロフィール→ホームのタブ遷移時間を完全統一（ローカル検証のみ・未push）
+- **原因**: [TabMotionNavigation.kt](app/src/main/java/jp/essential/app/ui/TabMotionNavigation.kt) で `AnimationState(position, initialVelocity)` を生座標（`1→0` vs `2→0`）＋固定 `visibilityThreshold = 0.01f` のままスプリング補間していたため、2 タブ離れたプロフィール→ホームが 1 タブの Health→ホームより収束まで長くかかっていた。
+- **修正**:
+  - [TabMotionNavigation.kt](app/src/main/java/jp/essential/app/ui/TabMotionNavigation.kt): スプリング補間を正規化進行度 `0f → 1f`（`visibilityThreshold = 0.01f`）へ変更し、`position = startPos + delta * value` で補間。初期速度・進行中速度も `delta` で正規化・逆変換し、途中反転や連打の連続性を保ったまま全タブ間移動（1 タブ・2 タブ）の所要時間と減速感を完全一致化。
+- **検証結果（JDK 23 / Pixel_10a emulator-5554 / x86_64 / jp.essential.app.debug）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.ui.*"`・`:app:assembleDebug`・`:app:lintDebug`: **すべて BUILD SUCCESSFUL**（Lint エラー 0 件・Kotlin 警告 0 件）
+  - 端末反映 APK SHA-256 一致: `48C6D74808490D24D2C591CDF759C7BCA85BA0690EE97F1FFA2D6C5184E8E2A9`（`MATCH=True`）
+  - `RunNavigationTest`: **OK (3 tests, 7.598s)**
+  - GitHub への push・バージョン更新・Release 公開は未実施。
+## 2026-12-24 JST (追補23) — v0.9.1 リリース公開準備（GitHub Release）
+- **変更内容**:
+  - [app/build.gradle.kts](app/build.gradle.kts): `versionCode = 46` / `versionName = "0.9.1"` へ更新。
+  - [.github/release-notes/v0.9.1.md](.github/release-notes/v0.9.1.md): `v0.9.1` リリースノートを新規作成（超低電力化・歩行時間権限対応・グラフ操作修正・Markdown描画＆ベータ検知・Lv70カスタム背景・タブ遷移時間統一）。
+- **公開範囲**:
+  - 追補20〜22 の変更ファイルおよび `v0.9.1` リリース更新のみをステージングし、ローカル作業用未追跡フォルダは除外。

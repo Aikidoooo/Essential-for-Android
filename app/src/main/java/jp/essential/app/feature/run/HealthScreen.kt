@@ -148,7 +148,6 @@ fun HealthScreen(
     LaunchedEffect(Unit) {
         RunStepSyncCoordinator.refreshFromStore(appContext)
         HealthConnectSyncManager.refreshStatus(appContext)
-        RunStepSyncCoordinator.syncOnAppOpen(appContext)
     }
 
     val hcPermissionLauncher = rememberLauncherForActivityResult(
@@ -210,8 +209,10 @@ fun HealthScreen(
     BackHandler(onBack = ::navigateBack)
 
     DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, _ ->
+        val observer = LifecycleEventObserver { _, event ->
             resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            // ON_PAUSE / ON_STOP で無駄な同期を走らせず、復帰時（ON_RESUME）のみ処理する。
+            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
             // アプリ設定画面で変更された目標歩数を復帰時に反映する。
             dailyGoal = store.dailyStepGoal
             val nowPermitted = RunStepSyncCoordinator.hasActivityPermission(context)
@@ -221,30 +222,32 @@ fun HealthScreen(
                 statusNotice = null
                 RunStepSyncCoordinator.syncOnAppOpen(appContext)
             } else if (HealthConnectSyncManager.isAuthoritativeSource(appContext)) {
-                RunStepSyncCoordinator.syncHealthConnect(appContext, forceFullHistory = false)
+                RunStepSyncCoordinator.syncHealthConnect(appContext, forceFullHistory = false, manual = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(resumed, hasPermission, stepSensor) {
+    // Health Connect 連携中はポーリングループ自体を起動せず電力消費 0 にする。
+    // 端末センサー単体運用時のみ 15 秒間隔で低電力更新する（旧 1 秒ポーリングを廃止）。
+    val hcAuthoritative = HealthConnectSyncManager.isAuthoritativeSource(appContext)
+    LaunchedEffect(resumed, hasPermission, stepSensor, hcAuthoritative) {
+        if (!resumed || hcAuthoritative || !hasPermission || stepSensor == null) return@LaunchedEffect
         var last = SystemClock.elapsedRealtime()
-        var ticks = 0
         while (resumed) {
-            delay(1000)
+            delay(15_000L)
             val now = SystemClock.elapsedRealtime()
             val today = LocalDate.now().toString()
             if (snapshot.date != today) {
                 RunStepSyncCoordinator.persistCurrentRecord(appContext)
                 RunStepSyncCoordinator.refreshFromStore(appContext, today)
-            } else if (hasPermission && stepSensor != null && !HealthConnectSyncManager.isAuthoritativeSource(appContext)) {
-                ticks++
+            } else {
                 RunStepSyncCoordinator.tickLiveDuration(
                     context = appContext,
                     date = today,
                     deltaMillis = (now - last).coerceAtLeast(0L),
-                    persist = ticks % 15 == 0,
+                    persist = true,
                 )
             }
             last = now

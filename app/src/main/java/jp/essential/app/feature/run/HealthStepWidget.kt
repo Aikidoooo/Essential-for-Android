@@ -78,7 +78,6 @@ abstract class BaseHealthStepWidgetProvider : AppWidgetProvider() {
         val mode = fixedThemeMode ?: HealthStepWidgetUpdater.readThemeMode(context)
         HealthStepWidgetUpdater.renderAll(context, appWidgetManager, appWidgetIds, mode, widgetSize)
         HealthStepWidgetUpdater.scheduleLowPowerSync(context)
-        HealthStepWidgetUpdater.triggerImmediateSync(context)
     }
 
     override fun onDisabled(context: Context) {
@@ -160,10 +159,8 @@ class HealthWidgetSyncJobService : JobService() {
         runningJob = serviceScope.launch {
             try {
                 val store = RunStore(appContext)
-                val prefectures = runCatching { loadRunMap(appContext).map { it.prefecture } }
-                    .getOrDefault(emptyList())
-                // バックグラウンド読み取り権限が未許可・非対応でも例外を起こさずローカル最新値を描画する。
-                HealthConnectSyncManager.syncIfPermitted(appContext, store, prefectures)
+                // 当日1日分だけの超軽量 Health Connect 同期を実行（地図読込・365日走査・時間別クエリなし）。
+                HealthConnectSyncManager.syncTodayForWidgetIfPermitted(appContext, store)
                 HealthStepWidgetUpdater.updateAllIfPresent(appContext)
             } finally {
                 jobFinished(params, false)
@@ -184,8 +181,8 @@ class HealthWidgetSyncJobService : JobService() {
  */
 internal object HealthStepWidgetUpdater {
     private const val SYNC_JOB_ID = 4208
-    private const val SYNC_INTERVAL_MILLIS = 30L * 60L * 1000L // OS 標準の最小省電力周期（30分）
-    private const val SYNC_FLEX_MILLIS = 10L * 60L * 1000L     // 10分の柔軟枠で OS バッチ実行へ合流させる
+    private const val SYNC_INTERVAL_MILLIS = 60L * 60L * 1000L // 超低電力の 60 分周期（バッテリー低下時は OS が自動延期）
+    private const val SYNC_FLEX_MILLIS = 20L * 60L * 1000L     // 20 分の柔軟枠で OS バッチ実行へ合流させる
     private const val ONE_SHOT_JOB_ID = 4209
     private const val PREFS_NAME = "run_records"
     private const val KEY_THEME_MODE = "health_widget_theme_mode"
@@ -255,14 +252,15 @@ internal object HealthStepWidgetUpdater {
             return
         }
         val scheduler = appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
-        val existing = scheduler.allPendingJobs.any { it.id == SYNC_JOB_ID }
-        if (existing) return
+        val existing = scheduler.allPendingJobs.firstOrNull { it.id == SYNC_JOB_ID }
+        if (existing != null && existing.intervalMillis == SYNC_INTERVAL_MILLIS) return
         val info = JobInfo.Builder(
             SYNC_JOB_ID,
             ComponentName(appContext, HealthWidgetSyncJobService::class.java),
         )
             .setPeriodic(SYNC_INTERVAL_MILLIS, SYNC_FLEX_MILLIS)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_NONE)
+            .setRequiresBatteryNotLow(true)
             .setPersisted(true)
             .build()
         runCatching { scheduler.schedule(info) }

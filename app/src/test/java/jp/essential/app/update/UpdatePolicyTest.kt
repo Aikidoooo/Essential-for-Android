@@ -20,6 +20,21 @@ class UpdatePolicyTest {
             assertTrue(runCatching { UpdatePolicy.version(it) }.isFailure)
         }
     }
+    @Test fun ベータ版の比較と表記変換が仕様通り動作する() {
+        assertEquals("0.9.0.β1", UpdatePolicy.displayVersion("v0.9.0-beta.1"))
+        assertEquals("0.9.0.β2", UpdatePolicy.displayVersion("0.9.0.β2"))
+        assertTrue(UpdatePolicy.isBetaVersion("0.9.0.β1"))
+        assertTrue(UpdatePolicy.isBetaVersion("v0.9.0-beta.2"))
+        assertFalse(UpdatePolicy.isBetaVersion("0.9.0"))
+        assertTrue(UpdatePolicy.isNewer("0.9.0.β1", "0.9.0", allowBeta = true))
+        assertTrue(UpdatePolicy.isNewer("0.9.0.β2", "0.9.0.β1", allowBeta = true))
+        assertTrue(UpdatePolicy.isNewer("0.9.1", "0.9.0.β2", allowBeta = true))
+        assertTrue(UpdatePolicy.isNewer("0.9.1.β1", "0.9.1", allowBeta = true))
+        assertFalse(UpdatePolicy.isNewer("0.9.0.β1", "0.9.0.β1", allowBeta = true))
+        assertFalse(UpdatePolicy.isNewer("0.9.0.β1", "0.9.0.β2", allowBeta = true))
+        assertTrue(runCatching { UpdatePolicy.isNewer("0.9.0.β1", "0.9.0", allowBeta = false) }.isFailure)
+        assertTrue(runCatching { UpdatePolicy.parseVersion("0.9.0.β0", allowBeta = true) }.isFailure)
+    }
     @Test fun Android端末は旧配布でも小さい対応CPUの更新を選ぶ() {
         val names = fourDistributionModels()
         assertEquals(

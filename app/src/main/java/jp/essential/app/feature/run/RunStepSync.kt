@@ -135,6 +135,9 @@ internal object RunStepSyncCoordinator {
     private var liveSessionCount: Int = 0
     private var liveListener: SensorEventListener? = null
     private var initialLiveEventPending: Boolean = false
+    private var lastAutoOpenSyncMillis: Long = 0L
+    private var lastAutoOpenSyncDate: String = ""
+    private const val AUTO_OPEN_SYNC_COOLDOWN_MILLIS = 3L * 60L * 1000L
 
     private val _snapshot = MutableStateFlow(RunSyncSnapshot())
     val snapshot: StateFlow<RunSyncSnapshot> = _snapshot.asStateFlow()
@@ -203,10 +206,18 @@ internal object RunStepSyncCoordinator {
      */
     fun syncOnAppOpen(context: Context) {
         val appContext = context.applicationContext
+        val today = LocalDate.now().toString()
+        val nowMillis = System.currentTimeMillis()
+        synchronized(stateLock) {
+            if (lastAutoOpenSyncDate == today && (nowMillis - lastAutoOpenSyncMillis) < AUTO_OPEN_SYNC_COOLDOWN_MILLIS) {
+                return
+            }
+            lastAutoOpenSyncMillis = nowMillis
+            lastAutoOpenSyncDate = today
+        }
         val manager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val sensor = manager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
         val permitted = hasActivityPermission(appContext)
-        val today = LocalDate.now().toString()
 
         scope.launch {
             val prefectures = resolvePrefectures(appContext)
@@ -272,7 +283,7 @@ internal object RunStepSyncCoordinator {
                 }
 
                 val registered = runCatching {
-                    manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_FASTEST, 0)
+                    manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL, 0)
                 }.getOrDefault(false)
                 if (registered) {
                     oneShotListener = listener
@@ -400,7 +411,11 @@ internal object RunStepSyncCoordinator {
     }
 
     /** Health Connect からの手動・初回同期を実行し、UI スナップショットを更新する。 */
-    fun syncHealthConnect(context: Context, forceFullHistory: Boolean = false) {
+    fun syncHealthConnect(
+        context: Context,
+        forceFullHistory: Boolean = false,
+        manual: Boolean = true,
+    ) {
         val appContext = context.applicationContext
         val today = LocalDate.now().toString()
         scope.launch {
@@ -411,6 +426,7 @@ internal object RunStepSyncCoordinator {
                 store = store,
                 prefectures = prefectures,
                 forceFullHistory = forceFullHistory,
+                manual = manual,
             )
             if (updated) {
                 refreshFromStore(appContext, today, prefectures)

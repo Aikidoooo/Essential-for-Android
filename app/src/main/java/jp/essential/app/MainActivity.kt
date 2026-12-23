@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
     private val motionFps = mutableStateOf(120)
     private val homeShortcut = mutableStateOf(FEATURE_DOWNLOADER)
     private var appIconOption: AppIconOption = AppIconManager.defaultBackground
+    private var lastAppliedTaskIcon: AppLauncherIcon? = null
 
     private val powerReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) { applyAutomaticMotionRate() }
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
         AppIconManager.saveLauncherIcon(this, icon)
         AppIconManager.syncLauncherAppearance(this, icon)
         AppIconManager.applyTaskDescription(this, icon)
+        lastAppliedTaskIcon = icon
     }
 
     /** 保存設定を書き換えずに、ウィンドウ配色・ステータスバーのみを同期する（アイコンは変更しない）。 */
@@ -123,6 +125,7 @@ class MainActivity : ComponentActivity() {
         // 初回Compose描画とクロスフェードの下地を、現在の表示モードに合わせる。
         appIconOption = AppIconManager.load(this)
         AppIconManager.applyTaskDescription(this, initialLauncherIcon)
+        lastAppliedTaskIcon = initialLauncherIcon
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !initialDark
             isAppearanceLightNavigationBars = !initialDark
@@ -181,18 +184,22 @@ class MainActivity : ComponentActivity() {
         // HyperOSの省電力・画面復帰後も、実際の対応モードから描画設定を再適用する。
         applyAutomaticMotionRate()
         val launcherIcon = AppIconManager.loadLauncherIcon(this)
-        AppIconManager.applyTaskDescription(this, launcherIcon)
-        lifecycleScope.launch(Dispatchers.IO) {
-            AppIconManager.syncLauncherAppearance(applicationContext, launcherIcon)
+        if (lastAppliedTaskIcon != launcherIcon) {
+            AppIconManager.applyTaskDescription(this, launcherIcon)
+            lastAppliedTaskIcon = launcherIcon
         }
-        // アプリを開くたびに端末標準の歩数計から最新歩数を自動取得してRun記録へ反映する。
+        // 省電力のためクールダウン付きで最新歩数を自動同期する。
         RunStepSyncCoordinator.syncOnAppOpen(applicationContext)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            AppIconManager.applyTaskDescription(this, AppIconManager.loadLauncherIcon(this))
+            val launcherIcon = AppIconManager.loadLauncherIcon(this)
+            if (lastAppliedTaskIcon != launcherIcon) {
+                AppIconManager.applyTaskDescription(this, launcherIcon)
+                lastAppliedTaskIcon = launcherIcon
+            }
         }
     }
 

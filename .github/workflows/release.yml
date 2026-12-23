@@ -20,14 +20,32 @@ jobs:
       - uses: android-actions/setup-android@v4
       - uses: gradle/actions/setup-gradle@v4
       - name: バージョンとタグの一致を確認
+        id: version
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
-          test "$RELEASE_TAG" = "v$version"
+          if [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            is_beta="false"
+            display_version="${BASH_REMATCH[1]}"
+            expected_norm="$display_version"
+          elif [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-beta\.?|\.β)([1-9][0-9]*)$ ]]; then
+            is_beta="true"
+            base="${BASH_REMATCH[1]}"
+            num="${BASH_REMATCH[3]}"
+            display_version="$base.β$num"
+            expected_norm="$base-beta.$num"
+          else
+            echo "不正なリリースタグ形式です: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          gradle_version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          gradle_norm=$(printf '%s' "$gradle_version" | sed -E 's/\.β([0-9]+)$/-beta.\1/')
+          test "$gradle_norm" = "$expected_norm"
+          echo "is_beta=$is_beta" >> "$GITHUB_OUTPUT"
+          echo "display_version=$display_version" >> "$GITHUB_OUTPUT"
+          echo "asset_version=$expected_norm" >> "$GITHUB_OUTPUT"
       - name: AndroidとRustを準備
         run: |
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973'
@@ -74,6 +92,7 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          ASSET_VERSION: ${{ steps.version.outputs.asset_version }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
@@ -84,7 +103,7 @@ jobs:
             "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
           done
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$xiaomi_apk" | grep -Fq "native-code: 'arm64-v8a'"
-          version="${RELEASE_TAG#v}"
+          version="$ASSET_VERSION"
           cp "$android_apk" "release-assets/Essential-$version-FIRST-INSTALL-ANDROID.apk"
           cp "$xiaomi_apk" "release-assets/Essential-$version-FIRST-INSTALL-XIAOMI.apk"
           cp "$xiaomi_apk" "release-assets/Essential-$version-UPDATE-XIAOMI-arm64-v8a.apk"
@@ -102,6 +121,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
+          IS_BETA: ${{ steps.version.outputs.is_beta }}
+          DISPLAY_VERSION: ${{ steps.version.outputs.display_version }}
         run: |
           set -euo pipefail
           # 初回用と更新用は完全APK。差分配布という誤解を避け、CPU別を案内する。
@@ -117,6 +138,14 @@ jobs:
           if [ -f ".github/release-notes/$RELEASE_TAG.md" ]; then
             cat ".github/release-notes/$RELEASE_TAG.md" >> "$RUNNER_TEMP/distribution-notes.md"
             notes=(--notes-file "$RUNNER_TEMP/distribution-notes.md")
+          elif [ -f ".github/release-notes/v$DISPLAY_VERSION.md" ]; then
+            cat ".github/release-notes/v$DISPLAY_VERSION.md" >> "$RUNNER_TEMP/distribution-notes.md"
+            notes=(--notes-file "$RUNNER_TEMP/distribution-notes.md")
           fi
-          gh release create "$RELEASE_TAG" release-assets/* --draft --verify-tag "${notes[@]}" --title "Essential $RELEASE_TAG"
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          if [ "$IS_BETA" = "true" ]; then
+            gh release create "$RELEASE_TAG" release-assets/* --draft --prerelease --verify-tag "${notes[@]}" --title "Essential v$DISPLAY_VERSION (Beta)"
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease
+          else
+            gh release create "$RELEASE_TAG" release-assets/* --draft --verify-tag "${notes[@]}" --title "Essential $RELEASE_TAG"
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi

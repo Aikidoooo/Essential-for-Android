@@ -44,6 +44,12 @@ class NotificationLogListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(notification: StatusBarNotification) {
+        val packageName = notification.packageName
+        // 対象外アプリの通知は Bundle 解析・コルーチン起動前にメモリキャッシュで即時スキップし省電力化する。
+        val store = NotificationLogStore.get(this)
+        if (!store.isAppSelectedFast(packageName)) {
+            return
+        }
         val extras = notification.notification.extras
         val title = (extras.getCharSequence(Notification.EXTRA_TITLE_BIG)
             ?: extras.getCharSequence(Notification.EXTRA_TITLE))?.toString().orEmpty().take(4096)
@@ -58,11 +64,9 @@ class NotificationLogListener : NotificationListenerService() {
             ?: lines ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()).orEmpty().take(16384)
         val receivedAt = System.currentTimeMillis()
         val sourceKey = notification.key
-        val packageName = notification.packageName
         val postedAt = notification.notification.`when`
         scope.launch {
             runCatching {
-                val store = NotificationLogStore.get(this@NotificationLogListener)
                 if (!store.isAppSelected(packageName)) {
                     recent.remove(sourceKey)
                     return@runCatching

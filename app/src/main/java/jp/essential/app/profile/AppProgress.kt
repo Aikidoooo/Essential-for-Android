@@ -9,7 +9,7 @@ import kotlin.math.floor
 import kotlin.math.round
 
 /** アプリの最大レベル。 */
-const val MAX_APP_LEVEL: Int = 60
+const val MAX_APP_LEVEL: Int = 70
 
 /** アプリ全体で共有するレベル情報。 */
 data class AppLevel(
@@ -50,6 +50,7 @@ val appRewards = listOf(
     AppReward(50, "Lunar Essential", "月夜と青空の背景"),
     AppReward(55, "Cryo Essential", "クライオカラーの背景"),
     AppReward(60, "Ruler of Death", "死の執政の背景"),
+    AppReward(70, "カスタム背景", "画像・GIF・動画をアプリ背景に設定"),
 )
 
 /** Block Blastの最終スコアをアプリXPへ変換する。小数点以下は四捨五入する。 */
@@ -66,7 +67,7 @@ fun minesweeperXp(columns: Int, rows: Int): Int = when {
 
 /** 指定レベルから次のレベルへ進むために必要なXPを返す。最大レベルでは0を返す。 */
 fun requiredAppXp(level: Int): Int {
-    if (level < 1 || level >= 60) return 0
+    if (level < 1 || level >= MAX_APP_LEVEL) return 0
     val raw = when {
         level < 16 -> 375 + 118 * (level - 1)
         level < 40 -> 2375 + 290 * (level - 16)
@@ -81,7 +82,7 @@ fun requiredAppXp(level: Int): Int {
     return round(raw / 15.0).toInt() * 2
 }
 
-/** 合計XPから、最大60のアプリレベルと次のレベルまでの進捗を求める。 */
+/** 合計XPから、最大70のアプリレベルと次のレベルまでの進捗を求める。 */
 fun calculateAppLevel(totalXp: Int): AppLevel {
     var level = 1
     var remaining = totalXp.coerceAtLeast(0)
@@ -96,7 +97,7 @@ fun calculateAppLevel(totalXp: Int): AppLevel {
     return AppLevel(MAX_APP_LEVEL, remaining, 0, 1f)
 }
 
-/** 最大レベル（LV 60）に到達するために必要な累計 XP。 */
+/** 最大レベル（LV 70）に到達するために必要な累計 XP。 */
 val maxAppLevelMinXp: Int by lazy { (1 until MAX_APP_LEVEL).sumOf(::requiredAppXp) }
 
 /** アプリレベルXP、報酬の受取状態、プロフィールをSharedPreferencesへ保存する。 */

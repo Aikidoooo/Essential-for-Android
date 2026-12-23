@@ -109,24 +109,34 @@ internal fun UpdateAvailableCard(
                         contentDescription = null, modifier = Modifier.size(64.dp),
                     )
                     Column(Modifier.weight(1f)) {
-                        Text("ESSENTIAL", style = MaterialTheme.typography.labelLarge, color = colors.primary)
-                        Text("アップデート", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+                        Text(if (release.isBeta) "ESSENTIAL BETA" else "ESSENTIAL", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                        Text(if (release.isBeta) "ベータアップデート" else "アップデート", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
                     }
                 }
                 Text(
-                    when { downloaded -> "新しいEssentialの準備ができました"; failed -> "もう一度お試しください"; busy -> "新しいEssentialを準備しています"; else -> "新しいバージョンが届きました" },
+                    when {
+                        downloaded -> "新しいEssentialの準備ができました"
+                        failed -> "もう一度お試しください"
+                        busy -> "新しいEssentialを準備しています"
+                        release.isBeta -> "新しいベータバージョンが届きました"
+                        else -> "新しいバージョンが届きました"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Surface(shape = RoundedCornerShape(20.dp), color = colors.surface.copy(alpha = 0.65f), contentColor = colors.onSurface) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("現在  $currentVersion", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                        Text("最新  ${release.version}", style = MaterialTheme.typography.headlineMedium, color = colors.primary)
+                        Text("現在  ${UpdatePolicy.displayVersion(currentVersion)}", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        Text("最新  ${UpdatePolicy.displayVersion(release.version)}", style = MaterialTheme.typography.headlineMedium, color = colors.primary)
                         Text(String.format(Locale.JAPAN, "ダウンロードサイズ  %.1f MB", release.size / 1_000_000.0), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Text("更新内容", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                // Release由来の文章は実行・HTML解釈せず、そのまま表示する。
-                Text(release.notes.ifBlank { "このバージョンのリリースノートはありません。" }, style = MaterialTheme.typography.bodyMedium)
+                // Release由来の文章は HTML/スクリプト解釈なしの安全な Markdown として描画する。
+                UpdateMarkdownText(
+                    markdown = release.notes.ifBlank { "このバージョンのリリースノートはありません。" },
+                    modifier = Modifier.fillMaxWidth(),
+                    prioritizeChanges = true,
+                )
                 Text(
                     if (release.digest != null) "インストール前にSHA-256・署名・アプリIDを検証します。" else "SHA-256は未提供です。署名・アプリIDを検証します。",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,

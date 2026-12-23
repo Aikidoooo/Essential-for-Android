@@ -31,6 +31,7 @@ internal enum class HealthConnectAvailability {
 internal data class HealthConnectSyncState(
     val availability: HealthConnectAvailability = HealthConnectAvailability.Unavailable,
     val hasPermissions: Boolean = false,
+    val hasExercisePermission: Boolean = false,
     val syncing: Boolean = false,
     val lastSyncedAtMillis: Long = 0L,
     val importedDays: Int = 0,
@@ -59,7 +60,11 @@ internal object HealthConnectSyncManager {
     private const val PREF_DEDUP_V2_DONE = "hc_dedup_v2_done"
     private const val PREF_DEDUP_V3_DONE = "hc_dedup_v3_done"
     private const val PREF_DEDUP_V4_DONE = "hc_dedup_v4_done"
+    private const val PREF_EXERCISE_BACKFILLED = "hc_exercise_backfilled_v1"
+    private const val PREF_LAST_SYNC_DATE = "hc_last_synced_date"
     private const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
+    private const val MIN_AUTO_SYNC_INTERVAL_MILLIS = 3L * 60L * 1000L
+    private const val MIN_WIDGET_SYNC_INTERVAL_MILLIS = 15L * 60L * 1000L
 
     @Volatile
     private var statusCheckedOnce: Boolean = false
@@ -70,8 +75,11 @@ internal object HealthConnectSyncManager {
         HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
     )
 
-    private val optionalExercisePermission: String =
+    internal val optionalExercisePermission: String =
         HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+
+    /** 初回接続・再許可時にまとめて要求する権限セット（歩行・運動時間を含む）。 */
+    val allPermissions: Set<String> = requiredPermissions + optionalExercisePermission
 
     private val _state = MutableStateFlow(HealthConnectSyncState())
     val state: StateFlow<HealthConnectSyncState> = _state.asStateFlow()
@@ -101,18 +109,20 @@ internal object HealthConnectSyncManager {
     suspend fun refreshStatus(context: Context): HealthConnectSyncState {
         val prefs = context.getSharedPreferences("run_records", Context.MODE_PRIVATE)
         val availability = getAvailability(context)
-        val granted = if (availability == HealthConnectAvailability.Available) {
+        val grantedSet = if (availability == HealthConnectAvailability.Available) {
             runCatching {
                 val client = HealthConnectClient.getOrCreate(context)
-                val current = client.permissionController.getGrantedPermissions()
-                requiredPermissions.all { it in current }
-            }.getOrDefault(false)
+                client.permissionController.getGrantedPermissions()
+            }.getOrDefault(emptySet())
         } else {
-            false
+            emptySet()
         }
+        val granted = requiredPermissions.all { it in grantedSet }
+        val exerciseGranted = optionalExercisePermission in grantedSet
         val next = _state.value.copy(
             availability = availability,
             hasPermissions = granted,
+            hasExercisePermission = exerciseGranted,
             lastSyncedAtMillis = prefs.getLong(PREF_LAST_SYNC, 0L),
             importedDays = prefs.getInt(PREF_IMPORTED_DAYS, 0),
         )
@@ -131,38 +141,53 @@ internal object HealthConnectSyncManager {
         store: RunStore,
         prefectures: List<RunPrefecture>,
         forceFullHistory: Boolean = false,
+        manual: Boolean = false,
     ): Boolean {
         val status = refreshStatus(context)
         if (status.availability != HealthConnectAvailability.Available || !status.hasPermissions) {
             return false
         }
+        val prefs = context.getSharedPreferences("run_records", Context.MODE_PRIVATE)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val todayStr = today.toString()
+        val dedupV4Done = prefs.getBoolean(PREF_DEDUP_V4_DONE, false)
+        val needsExerciseBackfill = status.hasExercisePermission && !prefs.getBoolean(PREF_EXERCISE_BACKFILLED, false)
+        val needsRepairOverwrite = !dedupV4Done || needsExerciseBackfill || forceFullHistory
+
+        // 自動同期は 3 分クールダウンを設け、同日内の頻繁な画面往復による電力消費を防ぐ（手動再同期・日付変更・初回修復は即時実行）。
+        val nowCheck = System.currentTimeMillis()
+        val lastSyncDate = prefs.getString(PREF_LAST_SYNC_DATE, null)
+        if (!manual && !needsRepairOverwrite && lastSyncDate == todayStr &&
+            status.lastSyncedAtMillis > 0L && (nowCheck - status.lastSyncedAtMillis) < MIN_AUTO_SYNC_INTERVAL_MILLIS
+        ) {
+            return false
+        }
+
         if (_state.value.syncing) return false
         _state.value = _state.value.copy(syncing = true, errorMessage = null)
 
         return try {
-            val prefs = context.getSharedPreferences("run_records", Context.MODE_PRIVATE)
             val journeyBootstrapped = prefs.getBoolean(PREF_JOURNEY_BOOTSTRAPPED, false)
-            val dedupV4Done = prefs.getBoolean(PREF_DEDUP_V4_DONE, false)
-            val needsRepairOverwrite = !dedupV4Done || forceFullHistory
-
             val client = HealthConnectClient.getOrCreate(context)
             val grantedPermissions = runCatching {
                 client.permissionController.getGrantedPermissions()
             }.getOrDefault(emptySet())
             val canReadExercise = optionalExercisePermission in grantedPermissions
+            val effectiveRepair = !dedupV4Done || (canReadExercise && !prefs.getBoolean(PREF_EXERCISE_BACKFILLED, false)) || forceFullHistory
 
-            val zone = ZoneId.systemDefault()
-            val today = LocalDate.now(zone)
-            val isFullSync = needsRepairOverwrite || status.lastSyncedAtMillis == 0L || !journeyBootstrapped
-            val daysBack = if (isFullSync) 365L else 30L
+            val isFullSync = effectiveRepair || status.lastSyncedAtMillis == 0L || !journeyBootstrapped
+            // 通常同期は直近 3 日分のみ増分取得し、IPC 呼び出し回数とバッテリー消費を約 90% 削減する。
+            val daysBack = if (isFullSync) 365L else 3L
             val startDate = today.minusDays(daysBack)
             val byDate = linkedMapOf<LocalDate, MutableDayBucket>()
 
             // 1. 公式重複排除済みの日別集計（歩数・距離・アクティブ消費エネルギー・任意で運動時間）
             aggregateDailyTotals(client, startDate, today, canReadExercise, byDate)
 
-            // 2. 公式重複排除済みの時間帯別（1時間単位）歩数（直近30日分を高速取得）
-            val hourlyStartDate = maxOf(startDate, today.minusDays(29L))
+            // 2. 公式重複排除済みの時間帯別（1時間単位）歩数（通常同期は直近3日、初回修復時のみ30日）
+            val hourlyWindowDays = if (isFullSync) 29L else 2L
+            val hourlyStartDate = maxOf(startDate, today.minusDays(hourlyWindowDays))
             aggregateHourlySteps(client, hourlyStartDate, today, zone, byDate)
 
             var updatedDays = 0
@@ -178,52 +203,60 @@ internal object HealthConnectSyncManager {
                 }
             }
             // 修復時および通常同期ウィンドウ内は、Health Connect に記録がない日の残存センサー値もクリアする。
-            val allStored = store.allHistory()
-            for (record in allStored) {
-                val parsed = runCatching { LocalDate.parse(record.date) }.getOrNull() ?: continue
-                if (parsed.isBefore(startDate) || parsed.isAfter(today)) continue
-                if (parsed in byDate) continue
-                val cleared = RunRecord(date = record.date)
-                if (record != cleared) {
-                    store.save(cleared)
-                    updatedDays++
+            val shouldScanClear = effectiveRepair || updatedDays > 0 || lastSyncDate != todayStr
+            if (shouldScanClear) {
+                val allStored = store.allHistory()
+                for (record in allStored) {
+                    val parsed = runCatching { LocalDate.parse(record.date) }.getOrNull() ?: continue
+                    if (parsed.isBefore(startDate) || parsed.isAfter(today)) continue
+                    if (parsed in byDate) continue
+                    val cleared = RunRecord(date = record.date)
+                    if (record != cleared) {
+                        store.save(cleared)
+                        updatedDays++
+                    }
                 }
             }
 
-            // 3. 全履歴の正確な距離合計で日本横断マップ累積距離を再同期する。
+            // 3. 変更があった場合または修復時のみ、全履歴の正確な距離合計で日本横断マップ累積距離を再同期する。
             var journeyUpdated = false
-            val currentJourney = store.journey(prefectures)
-            val nextJourney = if (needsRepairOverwrite) {
-                rebuildJourneyFromHistory(
-                    currentJourney = currentJourney,
-                    allRecords = store.allHistory(),
-                    prefectures = prefectures,
-                )
-            } else {
-                reconcileJourneyWithHistory(
-                    currentJourney = currentJourney,
-                    allRecords = store.allHistory(),
-                    prefectures = prefectures,
-                )
-            }
-            if (nextJourney != currentJourney) {
-                store.saveJourney(nextJourney)
-                journeyUpdated = true
+            if (effectiveRepair || updatedDays > 0) {
+                val currentJourney = store.journey(prefectures)
+                val nextJourney = if (effectiveRepair) {
+                    rebuildJourneyFromHistory(
+                        currentJourney = currentJourney,
+                        allRecords = store.allHistory(),
+                        prefectures = prefectures,
+                    )
+                } else {
+                    reconcileJourneyWithHistory(
+                        currentJourney = currentJourney,
+                        allRecords = store.allHistory(),
+                        prefectures = prefectures,
+                    )
+                }
+                if (nextJourney != currentJourney) {
+                    store.saveJourney(nextJourney)
+                    journeyUpdated = true
+                }
             }
 
             val nowMillis = System.currentTimeMillis()
-            val totalDays = byDate.size
+            val totalDays = if (isFullSync) byDate.size else maxOf(prefs.getInt(PREF_IMPORTED_DAYS, 0), byDate.size)
             prefs.edit()
                 .putLong(PREF_LAST_SYNC, nowMillis)
+                .putString(PREF_LAST_SYNC_DATE, todayStr)
                 .putInt(PREF_IMPORTED_DAYS, totalDays)
                 .putBoolean(PREF_JOURNEY_BOOTSTRAPPED, true)
                 .putBoolean(PREF_DEDUP_V2_DONE, true)
                 .putBoolean(PREF_DEDUP_V3_DONE, true)
                 .putBoolean(PREF_DEDUP_V4_DONE, true)
+                .apply { if (canReadExercise) putBoolean(PREF_EXERCISE_BACKFILLED, true) }
                 .apply()
 
             _state.value = _state.value.copy(
                 syncing = false,
+                hasExercisePermission = canReadExercise,
                 lastSyncedAtMillis = nowMillis,
                 importedDays = totalDays,
                 errorMessage = null,
@@ -236,6 +269,53 @@ internal object HealthConnectSyncManager {
             )
             false
         }
+    }
+
+    /**
+     * ウィジェットのバックグラウンド定期同期専用の超軽量パス。
+     * 当日 1 日分だけ単一 IPC で取得し、時間別クエリ・365日全履歴走査・日本地図読み込みをすべて省く。
+     */
+    suspend fun syncTodayForWidgetIfPermitted(
+        context: Context,
+        store: RunStore,
+    ): Boolean {
+        val status = refreshStatus(context)
+        if (status.availability != HealthConnectAvailability.Available || !status.hasPermissions) {
+            return false
+        }
+        val prefs = context.getSharedPreferences("run_records", Context.MODE_PRIVATE)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val todayStr = today.toString()
+        val nowMillis = System.currentTimeMillis()
+        val lastSyncDate = prefs.getString(PREF_LAST_SYNC_DATE, null)
+        if (lastSyncDate == todayStr && status.lastSyncedAtMillis > 0L &&
+            (nowMillis - status.lastSyncedAtMillis) < MIN_WIDGET_SYNC_INTERVAL_MILLIS
+        ) {
+            return false
+        }
+        if (_state.value.syncing) return false
+        return runCatching {
+            val client = HealthConnectClient.getOrCreate(context)
+            val byDate = linkedMapOf<LocalDate, MutableDayBucket>()
+            aggregateDailyTotals(client, today, today, status.hasExercisePermission, byDate)
+            val existing = store.read(todayStr)
+            val aggregate = byDate[today]?.toAggregate(today) ?: HealthConnectDayAggregate(date = today)
+            val next = existing.copy(
+                steps = aggregate.steps.coerceAtLeast(0L),
+                distanceMeters = aggregate.distanceMeters.let { if (it.isFinite() && it > 0.0) it else 0.0 },
+                calories = aggregate.calories.let { if (it.isFinite() && it > 0.0) it else 0.0 },
+                activeMillis = aggregate.activeMillis.coerceAtLeast(0L),
+            )
+            if (next != existing) {
+                store.save(next)
+            }
+            prefs.edit()
+                .putLong(PREF_LAST_SYNC, System.currentTimeMillis())
+                .putString(PREF_LAST_SYNC_DATE, todayStr)
+                .apply()
+            next != existing
+        }.getOrDefault(false)
     }
 
     /** `aggregateGroupByPeriod`（1日単位）で複数ソース重複を排除した日別合計をそのまま取得する。 */

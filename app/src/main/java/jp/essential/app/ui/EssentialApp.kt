@@ -475,6 +475,18 @@ private fun EssentialApp(
     val homeBackgroundStore = remember { ProfileStore(context.applicationContext) }
     var homeBackgroundPath by remember { mutableStateOf(homeBackgroundStore.loadHomeBackgroundPath()) }
     var homeBackgroundEnabled by remember { mutableStateOf(homeBackgroundStore.loadHomeBackgroundEnabled()) }
+    val customBgStore = remember { jp.essential.app.design.CustomAppBackgroundStore(context.applicationContext) }
+    var customBgMedia by remember { mutableStateOf(customBgStore.load()) }
+    DisposableEffect(customBgStore) {
+        val prefs = context.applicationContext.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "custom_bg_path" || key == "custom_bg_kind") {
+                customBgMedia = customBgStore.load()
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val homeBitmap by produceState<Bitmap?>(null, homeBackgroundPath) {
         value = withContext(Dispatchers.IO) {
             homeBackgroundPath?.let { path -> decodeSampledFileBitmap(path, 1920) }
@@ -512,8 +524,18 @@ private fun EssentialApp(
             FeatureRoute.LightEdit,
             FeatureRoute.Run,
         )
+        // Health タブ静止中は全面が不透明背景のため、背面の装飾アニメーションと全画面 GPU ブラーを完全停止する。
+        val healthTabOpaque = activeFeature == null &&
+            destination == Destination.Health &&
+            !tabMotion.dragging &&
+            !tabMotion.animating
+        // 標準純黒ダークテーマかつホーム画像非表示時も全画面ブラー合成を省略し GPU 消費を抑える。
+        val skipFullScreenBlur = lightweightBackdrop ||
+            opaqueFeatureActive ||
+            healthTabOpaque ||
+            (darkTheme && appIconId == "default" && (!homeBackgroundEnabled || destination != Destination.Home))
         Box(Modifier.fillMaxSize().drawWithContent {
-            if (lightweightBackdrop || opaqueFeatureActive) {
+            if (skipFullScreenBlur) {
                 drawContent()
             } else {
                 navigationBackground.record { this@drawWithContent.drawContent() }
@@ -524,35 +546,48 @@ private fun EssentialApp(
             if (opaqueFeatureActive) {
                 // 不透明な専用背景画面を表示中は、背面のAnimatedBackdrop・全画面ブラー・テーマアニメーションを止める。
                 Box(Modifier.fillMaxSize().background(if (darkTheme) Color.Black else Color(0xFFF3F6FB)))
+            } else if (healthTabOpaque) {
+                // Health タブ表示中は単色の軽量背景のみ描画し、消費電力を最小化する。
+                Box(Modifier.fillMaxSize().background(jp.essential.app.feature.run.HealthPalette.screenBackground(darkTheme)))
             } else {
                 val settingsPaused = destination == Destination.Profile &&
                     profilePanelState.value in listOf(ProfilePanel.Settings, ProfilePanel.Updates)
-                // Cryo Essentialの降雪はGPUブラーを使わないため仮想GPU環境でも継続する。
-                val backgroundMotion = (appIconId == "rose" || !lightweightBackdrop) && !settingsPaused
-                // Ruler of Death・Cryo Essential・Pyro EssentialはGPUブラーを使わない軽量メッシュ描画のため、仮想環境でも動かす。
+                // 56秒の微小グラデーション揺らぎは静止描画にして常時再描画による電力消費を排除する。
+                val backgroundMotion = false
+                // テーマ固有の装飾モーションも設定画面・省電力時は完全停止する。
                 val motifMotion = (appIconId in setOf("reference", "rose", "ruby") || !lightweightBackdrop) && !settingsPaused
                 val maskHomeArtwork = {
                     homeBackgroundEnabled && tabMotion.homeWeight > 0f && activeFeature == null &&
                         homeScrollState.firstVisibleItemIndex == 0
                 }
-                AnimatedBackdrop(AppIconManager.optionForId(appIconId), motionEnabled = backgroundMotion)
-                ThemeMotifBackground(appIconId, darkTheme, motionEnabled = motifMotion, modifier = Modifier
-                    .graphicsLayer {
-                        compositingStrategy = if (maskHomeArtwork()) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        if (maskHomeArtwork()) {
-                            // 写真が終わった位置から線画を表示し、写真内への重なりを防ぐ。
-                            val imageBottom = homeArtworkHeight.toPx() - homeScrollState.firstVisibleItemScrollOffset
-                            drawRect(Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 1f - tabMotion.homeWeight),
-                                1f to Color.Black,
-                                startY = imageBottom,
-                                endY = imageBottom + 48.dp.toPx(),
-                            ), blendMode = BlendMode.DstIn)
+                val activeCustomMedia = if (appIconId == "custom_media") customBgMedia else null
+                if (activeCustomMedia != null) {
+                    val mediaPlaying = !settingsPaused && !opaqueFeatureActive
+                    jp.essential.app.design.CustomMediaBackdrop(
+                        media = activeCustomMedia,
+                        motionEnabled = mediaPlaying,
+                        dark = darkTheme,
+                    )
+                } else {
+                    AnimatedBackdrop(AppIconManager.optionForId(appIconId), motionEnabled = backgroundMotion)
+                    ThemeMotifBackground(appIconId, darkTheme, motionEnabled = motifMotion, modifier = Modifier
+                        .graphicsLayer {
+                            compositingStrategy = if (maskHomeArtwork()) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                         }
-                    })
+                        .drawWithContent {
+                            drawContent()
+                            if (maskHomeArtwork()) {
+                                // 写真が終わった位置から線画を表示し、写真内への重なりを防ぐ。
+                                val imageBottom = homeArtworkHeight.toPx() - homeScrollState.firstVisibleItemScrollOffset
+                                drawRect(Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = 1f - tabMotion.homeWeight),
+                                    1f to Color.Black,
+                                    startY = imageBottom,
+                                    endY = imageBottom + 48.dp.toPx(),
+                                ), blendMode = BlendMode.DstIn)
+                            }
+                        })
+                }
                 if (homeBackgroundVisible && homeBackgroundEnabled) {
                     // ホーム画像は開閉中だけ薄くつなぎ、機能画面では表示しない。
                     Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1f - windowProgress.value).coerceIn(0f, 1f) * tabMotion.homeWeight }) {
@@ -593,7 +628,7 @@ private fun EssentialApp(
         val glassBackdrop = remember(navigationBackground, blurredNavigationBackground) {
             GlassBackdrop(navigationBackground, { Offset.Zero }, blurredNavigationBackground)
         }
-        CompositionLocalProvider(LocalGlassBackdrop provides if (lightweightBackdrop) null else glassBackdrop) {
+        CompositionLocalProvider(LocalGlassBackdrop provides if (skipFullScreenBlur) null else glassBackdrop) {
         Scaffold(
             modifier = Modifier.fillMaxSize().then(if (previewFullyHidden)
                 Modifier.clearAndSetSemantics {} else Modifier).graphicsLayer {
@@ -2428,7 +2463,7 @@ private fun HealthSettingsCard() {
                         if (hcState.hasPermissions) {
                             jp.essential.app.feature.run.RunStepSyncCoordinator.syncHealthConnect(appContext, forceFullHistory = false)
                         } else {
-                            hcPermissionLauncher.launch(jp.essential.app.feature.run.HealthConnectSyncManager.requiredPermissions)
+                            hcPermissionLauncher.launch(jp.essential.app.feature.run.HealthConnectSyncManager.allPermissions)
                         }
                     },
                     dark = dark,
@@ -2438,6 +2473,32 @@ private fun HealthSettingsCard() {
                     tint = if (dark) Color(0xFF64B5FF) else Color(0xFF0A66D6),
                 ) {
                     Text(if (hcState.hasPermissions) "再同期" else "接続", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (hcState.availability == jp.essential.app.feature.run.HealthConnectAvailability.Available &&
+            hcState.hasPermissions && !hcState.hasExercisePermission
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "歩行時間（運動）の権限",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                GlisseButton(
+                    onClick = { hcPermissionLauncher.launch(jp.essential.app.feature.run.HealthConnectSyncManager.allPermissions) },
+                    dark = dark,
+                    variant = GlisseButtonVariant.Glass,
+                    controlSize = GlisseControlSize.Sm,
+                    enabled = !hcState.syncing,
+                    tint = if (dark) Color(0xFF64B5FF) else Color(0xFF0A66D6),
+                ) {
+                    Text("許可する", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -2611,6 +2672,27 @@ internal fun AppDesignSettingsCard(
     onSelect: (AppIconOption) -> Unit,
 ) {
     val context = LocalContext.current
+    val dark = LocalEssentialDark.current
+    val scope = rememberCoroutineScope()
+    val customBgStore = remember(context) { jp.essential.app.design.CustomAppBackgroundStore(context.applicationContext) }
+    var customMedia by remember { mutableStateOf(customBgStore.load()) }
+    var importingCustom by remember { mutableStateOf(false) }
+    var customError by remember { mutableStateOf<String?>(null) }
+    val customMediaPicker = rememberLauncherForActivityResult(EssentialMediaPickerContract()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingCustom = true
+        customError = null
+        scope.launch {
+            val saved = customBgStore.importFromUri(uri)
+            importingCustom = false
+            if (saved != null) {
+                customMedia = saved
+                onSelect(AppIconManager.optionForId("custom_media"))
+            } else {
+                customError = "読み込めませんでした（画像 / GIF / 動画・200MB以下）"
+            }
+        }
+    }
     val access = remember(context) { jp.essential.app.design.AppDesignAccessStore(context) }
     var accessRevision by remember { mutableStateOf(0) }
     DisposableEffect(access) {
@@ -2694,6 +2776,82 @@ internal fun AppDesignSettingsCard(
                             )
                         }
                         androidx.compose.material3.RadioButton(selected = isSelected, onClick = null)
+                    }
+                    if (option.id == "custom_media" && available) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(128.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+                                    .clickable(enabled = !importingCustom) {
+                                        customMediaPicker.launch(arrayOf("image/*", "video/*"))
+                                    }
+                                    .testTag("custom-bg-picker"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val currentMedia = customMedia
+                                if (currentMedia != null) {
+                                    jp.essential.app.design.CustomMediaPreview(
+                                        media = currentMedia,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Text(
+                                    text = when {
+                                        importingCustom -> "読み込み中…"
+                                        currentMedia != null -> "${currentMedia.kind.label}・タップで変更"
+                                        else -> "画像 / GIF / 動画を選択"
+                                    },
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(10.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.42f))
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlisseButton(
+                                    onClick = { customMediaPicker.launch(arrayOf("image/*", "video/*")) },
+                                    dark = dark,
+                                    variant = GlisseButtonVariant.Glass,
+                                    controlSize = GlisseControlSize.Sm,
+                                    enabled = !importingCustom,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(if (customMedia == null) "ファイルを選択" else "変更", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                if (customMedia != null) {
+                                    GlisseButton(
+                                        onClick = {
+                                            customBgStore.clear()
+                                            customMedia = null
+                                            if (selected.id == "custom_media") {
+                                                onSelect(AppIconManager.defaultBackground)
+                                            }
+                                        },
+                                        dark = dark,
+                                        variant = GlisseButtonVariant.Glass,
+                                        controlSize = GlisseControlSize.Sm,
+                                        enabled = !importingCustom,
+                                    ) {
+                                        Text("リセット", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            customError?.let { err ->
+                                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }

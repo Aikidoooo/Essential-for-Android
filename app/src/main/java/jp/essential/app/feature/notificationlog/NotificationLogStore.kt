@@ -46,10 +46,16 @@ internal class NotificationLogStore(context: Context, databaseName: String = "no
         db.execSQL("CREATE TABLE IF NOT EXISTS selected_apps (package_name TEXT PRIMARY KEY NOT NULL)")
     }
 
+    @Volatile
+    private var selectedCache: Set<String>? = null
+
     @Synchronized
-    fun selectedPackages(): Set<String> = readableDatabase.query("selected_apps", arrayOf("package_name"),
-        null, null, null, null, null).use { cursor ->
-        buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+    fun selectedPackages(): Set<String> {
+        selectedCache?.let { return it }
+        return readableDatabase.query("selected_apps", arrayOf("package_name"),
+            null, null, null, null, null).use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }.also { selectedCache = it }
     }
 
     @Synchronized
@@ -57,12 +63,19 @@ internal class NotificationLogStore(context: Context, databaseName: String = "no
         require(packageName.isNotBlank() && packageName.length <= 512)
         if (selected) writableDatabase.execSQL("INSERT OR IGNORE INTO selected_apps(package_name) VALUES (?)", arrayOf(packageName))
         else writableDatabase.delete("selected_apps", "package_name=?", arrayOf(packageName))
+        selectedCache = null
         updates.value += 1
     }
 
+    /** キャッシュを使って対象外アプリの通知を SQLite 参照なしで即時弾く（省電力用）。 */
+    fun isAppSelectedFast(packageName: String): Boolean {
+        val cached = selectedCache
+        if (cached != null) return packageName in cached
+        return packageName in selectedPackages()
+    }
+
     @Synchronized
-    fun isAppSelected(packageName: String): Boolean = readableDatabase.rawQuery(
-        "SELECT 1 FROM selected_apps WHERE package_name=?", arrayOf(packageName)).use { it.moveToFirst() }
+    fun isAppSelected(packageName: String): Boolean = packageName in selectedPackages()
 
     /** 対象の削除と記録を同じロックで直列化し、保存直前にも選択を検査する。 */
     @Synchronized

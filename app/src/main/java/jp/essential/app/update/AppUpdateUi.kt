@@ -25,6 +25,7 @@ internal class AppUpdateModel @JvmOverloads constructor(
 ) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences("app_update", 0)
     var startupCheck by mutableStateOf(preferences.getBoolean("startup_check", true)); private set
+    var betaUpdatesEnabled by mutableStateOf(preferences.getBoolean(PendingAppRelease.KEY_BETA_ENABLED, false)); private set
     var busy by mutableStateOf(false); private set
     var progress by mutableStateOf<Float?>(null); private set
     var message by mutableStateOf(""); private set
@@ -48,20 +49,34 @@ internal class AppUpdateModel @JvmOverloads constructor(
         startupCheck = value
         preferences.edit().putBoolean("startup_check", value).apply()
     }
+    fun changeBetaUpdatesEnabled(value: Boolean) {
+        if (betaUpdatesEnabled == value) return
+        betaUpdatesEnabled = value
+        preferences.edit().putBoolean(PendingAppRelease.KEY_BETA_ENABLED, value).apply()
+        release = null
+        downloaded = false
+        downloadFailed = false
+        PendingAppRelease.save(preferences, null)
+        if (BuildConfig.UPDATE_REPOSITORY.isNotBlank()) check(manual = true, showPrompt = false)
+    }
     fun check(manual: Boolean = true, showPrompt: Boolean = true) {
         if (busy) return
         busy = true
-        message = "更新を確認しています"
+        message = if (betaUpdatesEnabled) "ベータ版の更新を確認しています" else "更新を確認しています"
         viewModelScope.launch {
             try {
-                val latest = repository.latest()
+                val latest = repository.latest(includeBeta = betaUpdatesEnabled)
                 if (latest?.version != release?.version || latest?.url != release?.url) {
                     downloaded = false
                     downloadFailed = false
                 }
                 release = latest
                 PendingAppRelease.save(preferences, latest)
-                message = if (release == null) "最新版を使用しています" else "新しいバージョンがあります"
+                message = if (release == null) {
+                    if (betaUpdatesEnabled) "利用可能な新しいベータ版はありません" else "最新版を使用しています"
+                } else {
+                    if (release?.isBeta == true) "新しいベータ版があります" else "新しいバージョンがあります"
+                }
                 showDialog = showPrompt && release != null && !detailOpen
                 if (release == null && detailOpen) {
                     try {
