@@ -130,6 +130,14 @@ class HealthAnalyticsTest {
         assertEquals("12\n月", year.entries.last().axisLabel)
     }
 
+    @Test fun shouldRunFullSyncForUpdateTriggersOncePerAppVersion() {
+        assertTrue(HealthConnectSyncManager.shouldRunFullSyncForUpdate(lastFullSyncVersionCode = 0, currentVersionCode = 47))
+        assertTrue(HealthConnectSyncManager.shouldRunFullSyncForUpdate(lastFullSyncVersionCode = 46, currentVersionCode = 47))
+        assertTrue(HealthConnectSyncManager.shouldRunFullSyncForUpdate(lastFullSyncVersionCode = 47, currentVersionCode = 48))
+        assertTrue(!HealthConnectSyncManager.shouldRunFullSyncForUpdate(lastFullSyncVersionCode = 47, currentVersionCode = 47))
+        assertTrue(!HealthConnectSyncManager.shouldRunFullSyncForUpdate(lastFullSyncVersionCode = 48, currentVersionCode = 47))
+    }
+
     @Test fun formatsDurationAsHourMinuteForCallout() {
         assertEquals("0h00m", HealthMetric.formatDurationHourMinute(0.0))
         assertEquals("0h45m", HealthMetric.formatDurationHourMinute(45.0))

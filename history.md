@@ -12611,3 +12611,30 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - [.github/release-notes/v0.9.1.md](.github/release-notes/v0.9.1.md): `v0.9.1` リリースノートを新規作成（超低電力化・歩行時間権限対応・グラフ操作修正・Markdown描画＆ベータ検知・Lv70カスタム背景・タブ遷移時間統一）。
 - **公開範囲**:
   - 追補20〜22 の変更ファイルおよび `v0.9.1` リリース更新のみをステージングし、ローカル作業用未追跡フォルダは除外。
+- **v0.9.1 公開完了確認**:
+  - コミット / タグ: `3ba5686`（`RoutineLevelTest` LV 70 更新含む） / `v0.9.1`（`versionCode = 46`）
+  - GitHub Actions Android Release: **success**（Run ID `51366618546`、`25m09s`）
+  - Release URL: https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.9.1（`isDraft=false`, `publishedAt=2026-12-23T15:42:37Z`）
+  - 添付アセット（9件）: `FIRST-INSTALL-ANDROID` / `FIRST-INSTALL-XIAOMI` / `UPDATE-ANDROID-{arm64-v8a,armeabi-v7a,x86,x86_64}` / `UPDATE-XIAOMI-arm64-v8a` / `SHA256SUMS.txt` / `SIZE_REPORT.json`
+## 2026-12-24 JST (追補24) — Android・Windows 両フォルダの不要キャッシュ・古い生成物の整理（21.49 GB 削減）
+- **削減結果**:
+  - `D:\#AI開発\大型アプリ\Essential\Android`: `13,647.94 MB` → **`1,853.57 MB`**（**`-11,794.37 MB` / `-11.52 GB`**）
+  - `D:\#AI開発\大型アプリ\Essential\Windows`: `11,053.92 MB` → **`843.49 MB`**（**`-10,210.43 MB` / `-9.97 GB`**）
+  - 合計: `24,701.86 MB`（`24.12 GB`） → **`2,697.06 MB`（`2.63 GB`）**（**`-22,004.80 MB` / `-21.49 GB`・89.1% 削減**）
+- **削除した再生成可能データ（Git 追跡ファイル 0 件）**:
+  - Android: `app/build/`（任意ステージング 3 点を除く `intermediates`/`outputs`/旧 QA/旧 APK）、`build/`、`.gradle-user-home/`、`.gradle/`、`.kotlin/`、`core-rust/target/`、`promo-v070/node_modules/`
+  - Windows: `native/essential-core-win/target/`、`native/essential-gzip-shell/target/`、`src/*/bin` & `obj`、`tests/*/bin` & `obj`、`obj/`
+- **保護したデータ（未削除）**:
+  - ソースコード・`.git/`・`.github/`・`docs/`・`history.md`・`Essential-XP発行者/`・`Essential-デザイン発行者/`・`app/build/{sherpa-onnx-2.0.1-private-ort.aar,sherpa-onnx-whisper-tiny,film-sherpa-jni}`・`Android/sample/`（1.02 GB）・`Android/promo-v070/`（out/public/src）・`Windows/dist/`（820 MB）・`Windows/backups/`（18 MB）。
+## 2026-12-24 JST (追補25) — アプデ後初回のみの Health Connect 全期間ロード実装と v0.9.1.β1 プレリリース準備
+- **変更内容**:
+  - `app/src/main/java/jp/essential/app/feature/run/HealthConnectSync.kt`:
+    - `PREF_LAST_FULL_SYNC_VERSION_CODE`（`"hc_last_full_sync_version_code"`）と `FULL_HISTORY_START_DATE = LocalDate.of(2020, 1, 1)`、`shouldRunFullSyncForUpdate(lastFullSyncVersionCode, currentVersionCode)` を追加。
+    - `BuildConfig.VERSION_CODE` が前回全期間ロード済みの値より大きい場合（アップデート後の初回同期 1 回のみ）に `2020-01-01` 〜 今日までの全期間日別集計を 180 日分割でロードし、完了後にバージョンコードを保存。2 回目以降は直近 3 日分増分同期＋3 分クールダウンへ自動復帰。
+    - 今後の安定版 `0.9.2`（`versionCode = 48`）を含む全アップデートで更新後初回に自動実行される設計。
+  - `app/src/test/java/jp/essential/app/feature/run/HealthAnalyticsTest.kt`: `shouldRunFullSyncForUpdateTriggersOncePerAppVersion` を追加。
+  - `app/build.gradle.kts`: `versionCode = 47`, `versionName = "0.9.1.β1"` へ更新。
+  - `.github/release-notes/v0.9.1-beta.1.md`: ベータ版リリースノートを新規作成。
+- **検証結果**:
+  - JDK 23（`subst Q:`）で `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*" --tests "jp.essential.app.update.*" :app:assembleDebug :app:lintDebug --no-daemon --stacktrace` → **BUILD SUCCESSFUL**（Lint エラー 0 件）。
+- **これから実施**: 5 ファイルをコミット・`v0.9.1-beta.1` タグ付与・Push し、GitHub Actions で **Pre-release（`--prerelease`）** として公開・検証。

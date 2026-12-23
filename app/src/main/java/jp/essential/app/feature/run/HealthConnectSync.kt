@@ -10,6 +10,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import jp.essential.app.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,10 +62,19 @@ internal object HealthConnectSyncManager {
     private const val PREF_DEDUP_V3_DONE = "hc_dedup_v3_done"
     private const val PREF_DEDUP_V4_DONE = "hc_dedup_v4_done"
     private const val PREF_EXERCISE_BACKFILLED = "hc_exercise_backfilled_v1"
+    private const val PREF_LAST_FULL_SYNC_VERSION_CODE = "hc_last_full_sync_version_code"
     private const val PREF_LAST_SYNC_DATE = "hc_last_synced_date"
     private const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
     private const val MIN_AUTO_SYNC_INTERVAL_MILLIS = 3L * 60L * 1000L
     private const val MIN_WIDGET_SYNC_INTERVAL_MILLIS = 15L * 60L * 1000L
+    /** Health Connect 導入以前の安全下限（全期間ロードでも 180 日分割で約 14 回の軽量 IPC）。 */
+    internal val FULL_HISTORY_START_DATE: LocalDate = LocalDate.of(2020, 1, 1)
+
+    /** アプリアップデート後の初回起動時のみ全期間ロードを実行する判定（純粋関数）。 */
+    internal fun shouldRunFullSyncForUpdate(
+        lastFullSyncVersionCode: Int,
+        currentVersionCode: Int,
+    ): Boolean = currentVersionCode > lastFullSyncVersionCode
 
     @Volatile
     private var statusCheckedOnce: Boolean = false
@@ -152,8 +162,13 @@ internal object HealthConnectSyncManager {
         val today = LocalDate.now(zone)
         val todayStr = today.toString()
         val dedupV4Done = prefs.getBoolean(PREF_DEDUP_V4_DONE, false)
+        val currentVersionCode = BuildConfig.VERSION_CODE
+        val needsVersionFullSync = shouldRunFullSyncForUpdate(
+            lastFullSyncVersionCode = prefs.getInt(PREF_LAST_FULL_SYNC_VERSION_CODE, 0),
+            currentVersionCode = currentVersionCode,
+        )
         val needsExerciseBackfill = status.hasExercisePermission && !prefs.getBoolean(PREF_EXERCISE_BACKFILLED, false)
-        val needsRepairOverwrite = !dedupV4Done || needsExerciseBackfill || forceFullHistory
+        val needsRepairOverwrite = !dedupV4Done || needsVersionFullSync || needsExerciseBackfill || forceFullHistory
 
         // 自動同期は 3 分クールダウンを設け、同日内の頻繁な画面往復による電力消費を防ぐ（手動再同期・日付変更・初回修復は即時実行）。
         val nowCheck = System.currentTimeMillis()
@@ -174,12 +189,14 @@ internal object HealthConnectSyncManager {
                 client.permissionController.getGrantedPermissions()
             }.getOrDefault(emptySet())
             val canReadExercise = optionalExercisePermission in grantedPermissions
-            val effectiveRepair = !dedupV4Done || (canReadExercise && !prefs.getBoolean(PREF_EXERCISE_BACKFILLED, false)) || forceFullHistory
+            val effectiveRepair = !dedupV4Done ||
+                needsVersionFullSync ||
+                (canReadExercise && !prefs.getBoolean(PREF_EXERCISE_BACKFILLED, false)) ||
+                forceFullHistory
 
             val isFullSync = effectiveRepair || status.lastSyncedAtMillis == 0L || !journeyBootstrapped
-            // 通常同期は直近 3 日分のみ増分取得し、IPC 呼び出し回数とバッテリー消費を約 90% 削減する。
-            val daysBack = if (isFullSync) 365L else 3L
-            val startDate = today.minusDays(daysBack)
+            // アプリアップデート後の初回のみ全期間（2020-01-01〜今日）をロードし、以降は直近 3 日の超低電力増分同期へ戻す。
+            val startDate = if (isFullSync) FULL_HISTORY_START_DATE else today.minusDays(3L)
             val byDate = linkedMapOf<LocalDate, MutableDayBucket>()
 
             // 1. 公式重複排除済みの日別集計（歩数・距離・アクティブ消費エネルギー・任意で運動時間）
@@ -251,7 +268,10 @@ internal object HealthConnectSyncManager {
                 .putBoolean(PREF_DEDUP_V2_DONE, true)
                 .putBoolean(PREF_DEDUP_V3_DONE, true)
                 .putBoolean(PREF_DEDUP_V4_DONE, true)
-                .apply { if (canReadExercise) putBoolean(PREF_EXERCISE_BACKFILLED, true) }
+                .apply {
+                    if (isFullSync) putInt(PREF_LAST_FULL_SYNC_VERSION_CODE, currentVersionCode)
+                    if (canReadExercise) putBoolean(PREF_EXERCISE_BACKFILLED, true)
+                }
                 .apply()
 
             _state.value = _state.value.copy(
