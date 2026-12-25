@@ -44,10 +44,51 @@ half4 main(float2 p) {
 }
 """
 
+/** 選択タブの水滴レンズの座標・寸法を共通計算する。 */
+internal data class WaterLensMetrics(
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float,
+) {
+    val left: Float get() = centerX - width / 2f
+    val top: Float get() = centerY - height / 2f
+}
+
+internal fun computeWaterLensMetrics(
+    size: Size,
+    margin: Float,
+    cellCount: Int,
+    position: Float,
+    expansion: Float,
+    horizontalInset: Float,
+    verticalInset: Float,
+): WaterLensMetrics {
+    val count = cellCount.coerceAtLeast(1)
+    val innerWidth = (size.width - margin * 2f).coerceAtLeast(1f)
+    val innerHeight = (size.height - margin * 2f).coerceAtLeast(1f)
+    val cellWidth = innerWidth / count
+    val width = (cellWidth - horizontalInset) * (1f + .2f * expansion)
+    val height = (innerHeight - verticalInset) * (1f + .2f * expansion)
+    return WaterLensMetrics(
+        centerX = margin + cellWidth * (position + .5f),
+        centerY = size.height / 2f,
+        width = width,
+        height = height,
+    )
+}
+
 /** つかんだ水滴を1.2倍にし、背面だけを内側へ屈折させる。 */
 @Composable
-internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, position: () -> Float,
-    expansion: () -> Float, motion: () -> Float, modifier: Modifier = Modifier) {
+internal fun NavigationWaterLens(
+    backdrop: GraphicsLayer,
+    origin: Offset,
+    cellCount: Int,
+    position: () -> Float,
+    expansion: () -> Float,
+    motion: () -> Float,
+    modifier: Modifier = Modifier,
+) {
     val density = LocalDensity.current
     val shader = remember {
         if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(WATER_LENS_SHADER) }.getOrNull() else null
@@ -70,30 +111,44 @@ internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, positi
             } else null
         }
     }
+    val marginPx = with(density) { 20.dp.roundToPx() }
+    val horizontalInsetPx = with(density) { 8.dp.toPx() }
+    val verticalInsetPx = with(density) { 10.dp.toPx() }
     val clipPath = remember { Path() }
     Canvas(modifier.layout { measurable, constraints ->
-        // 拡大した水滴がバーの上下左右で切れないよう、描画領域だけを広げる。
-        val margin = 20.dp.roundToPx()
-        val expandedConstraints = constraints.copy(minWidth = constraints.maxWidth + margin * 2,
-            maxWidth = constraints.maxWidth + margin * 2, minHeight = constraints.maxHeight + margin * 2,
-            maxHeight = constraints.maxHeight + margin * 2)
+        // 拡大した水滴がバーの上下左右で切れないよう、描画領域だけを整数pxで広げる。
+        val expandedConstraints = constraints.copy(
+            minWidth = constraints.maxWidth + marginPx * 2,
+            maxWidth = constraints.maxWidth + marginPx * 2,
+            minHeight = constraints.maxHeight + marginPx * 2,
+            maxHeight = constraints.maxHeight + marginPx * 2,
+        )
         val placeable = measurable.measure(expandedConstraints)
-        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-margin, -margin) }
+        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-marginPx, -marginPx) }
     }.drawWithContent {
-        val expansion = expansion()
-        val position = position()
-        val margin = 20.dp.toPx()
-        val cellWidth = (size.width - margin * 2) / 3
-        val width = (cellWidth - 8.dp.toPx()) * (1f + .2f * expansion)
-        val height = (size.height - margin * 2 - 10.dp.toPx()) * (1f + .2f * expansion)
-        val left = margin + cellWidth * (position + .5f) - width / 2
-        val top = (size.height - height) / 2
+        val margin = marginPx.toFloat()
+        val metrics = computeWaterLensMetrics(
+            size = size,
+            margin = margin,
+            cellCount = cellCount,
+            position = position(),
+            expansion = expansion(),
+            horizontalInset = horizontalInsetPx,
+            verticalInset = verticalInsetPx,
+        )
         clipPath.reset()
-        clipPath.addRoundRect(RoundRect(left, top, left + width, top + height, CornerRadius(height / 2)))
+        clipPath.addRoundRect(
+            RoundRect(
+                left = metrics.left,
+                top = metrics.top,
+                right = metrics.left + metrics.width,
+                bottom = metrics.top + metrics.height,
+                cornerRadius = CornerRadius(metrics.height / 2f),
+            ),
+        )
         clipPath(clipPath) { this@drawWithContent.drawContent() }
     }.graphicsLayer {
         val expansion = expansion()
-        val position = position()
         val motionValue = motion()
         // 静止中は重い AGSL 屈折シェーダーをバイパスし、操作・遷移中だけ光学屈折を動かす。
         val isMoving = expansion > 0.005f || motionValue > 0.005f
@@ -103,16 +158,22 @@ internal fun NavigationWaterLens(backdrop: GraphicsLayer, origin: Offset, positi
         }
         renderEffect = effects[kotlin.math.round(expansion * 20).toInt().coerceIn(0, 20)]
         if (Build.VERSION.SDK_INT >= 33 && shader != null) {
-            val margin = 20.dp.toPx()
-            val cellWidth = (size.width - margin * 2) / 3
-            val width = (cellWidth - 8.dp.toPx()) * (1f + .2f * expansion)
-            val height = (size.height - margin * 2 - 10.dp.toPx()) * (1f + .2f * expansion)
-            shader.setFloatUniform("center", margin + cellWidth * (position + .5f), size.height / 2)
-            shader.setFloatUniform("extent", width / 2, height / 2)
+            val metrics = computeWaterLensMetrics(
+                size = size,
+                margin = marginPx.toFloat(),
+                cellCount = cellCount,
+                position = position(),
+                expansion = expansion,
+                horizontalInset = horizontalInsetPx,
+                verticalInset = verticalInsetPx,
+            )
+            shader.setFloatUniform("center", metrics.centerX, metrics.centerY)
+            shader.setFloatUniform("extent", metrics.width / 2f, metrics.height / 2f)
             shader.setFloatUniform("motion", motionValue)
             shader.setFloatUniform("grip", expansion)
         }
     }) {
-        translate(origin.x + 20.dp.toPx(), origin.y + 20.dp.toPx()) { drawLayer(backdrop) }
+        val margin = marginPx.toFloat()
+        translate(origin.x + margin, origin.y + margin) { drawLayer(backdrop) }
     }
 }

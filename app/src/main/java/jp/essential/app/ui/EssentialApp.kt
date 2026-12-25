@@ -678,6 +678,7 @@ private fun EssentialApp(
                             onDragCommitted = { page, progressive -> commitDestination(Destination.entries[page], progressive) },
                             backdrop = navigationContent,
                             backdropOrigin = navigationContentOrigin,
+                            sampleBackdrop = !skipFullScreenBlur,
                         )
                     }
                 }
@@ -690,7 +691,7 @@ private fun EssentialApp(
 
                     .onGloballyPositioned { navigationContentOrigin = it.positionInRoot() }
                     .drawWithContent {
-                        if (!lightweightBackdrop && activeFeature == null) {
+                        if (!skipFullScreenBlur && activeFeature == null) {
                             // 背景と画面内容だけを記録し、タブバー自身が背面へ混ざらないようにする。
                             navigationContent.record {
                                 translate(-navigationContentOrigin.x, -navigationContentOrigin.y) {
@@ -3238,6 +3239,7 @@ private fun EssentialNavigationBar(
     onDragCommitted: (Int, Boolean) -> Unit,
     backdrop: GraphicsLayer,
     backdropOrigin: Offset,
+    sampleBackdrop: Boolean = !lightweightGlass,
 ) {
     val haptics = LocalHapticFeedback.current
     val dark = LocalEssentialDark.current
@@ -3349,13 +3351,20 @@ private fun EssentialNavigationBar(
             .background(brush = barSheenBrush, shape = glassShape)
             .border(width = 0.95.dp, brush = barEdgeBrush, shape = glassShape),
     ) {
-        if (!lightweightBackdrop) {
+        if (sampleBackdrop) {
             Canvas(Modifier.matchParentSize().clip(glassShape).graphicsLayer { renderEffect = blur }) {
                 // 同じ座標の背面を再描画し、この小さな表示層だけへぼかしを適用する。
                 translate(backdropOrigin.x - barOrigin.x, backdropOrigin.y - barOrigin.y) { drawLayer(backdrop) }
             }
-            NavigationWaterLens(backdrop, backdropOrigin - barOrigin, displayedPosition, expansion, { waterMotion },
-                Modifier.matchParentSize())
+            NavigationWaterLens(
+                backdrop = backdrop,
+                origin = backdropOrigin - barOrigin,
+                cellCount = Destination.entries.size,
+                position = displayedPosition,
+                expansion = expansion,
+                motion = { waterMotion },
+                modifier = Modifier.matchParentSize(),
+            )
         }
         Canvas(Modifier.matchParentSize()) {
             val expansion = expansion()

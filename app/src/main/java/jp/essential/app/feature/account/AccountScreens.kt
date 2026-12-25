@@ -41,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1035,7 +1036,9 @@ private fun AccountSecurityContent(
     var showDisablePasswordDialog by remember { mutableStateOf(false) }
     var totpSeed by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
-    var generatedPassword by remember { mutableStateOf("") }
+    var customPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPasswordPlain by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -1128,19 +1131,21 @@ private fun AccountSecurityContent(
                     )
                 }
                 Text(
-                    text = "Web 版ログイン用のパスワードをアプリ内で発行・無効化できます。",
+                    text = "Web 版ログイン用のパスワード（8〜128文字）をアプリ内で自由に設定・無効化できます。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 GlassOutlinedButton(
                     onClick = {
-                        generatedPassword = generateSecurePasswordHex()
+                        customPassword = ""
+                        confirmPassword = ""
+                        showPasswordPlain = false
                         dialogError = null
                         showPasswordDialog = true
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (me.hasPassword) "パスワードを再発行" else "パスワードを発行")
+                    Text(if (me.hasPassword) "パスワードを変更" else "パスワードを設定")
                 }
                 if (me.hasPassword) {
                     TextButton(
@@ -1320,32 +1325,64 @@ private fun AccountSecurityContent(
     }
 
     if (showPasswordDialog) {
+        val clearPwFields = {
+            customPassword = ""
+            confirmPassword = ""
+            showPasswordPlain = false
+            dialogError = null
+        }
         AlertDialog(
-            onDismissRequest = { if (!busy) showPasswordDialog = false },
+            onDismissRequest = { if (!busy) { showPasswordDialog = false; clearPwFields() } },
             shape = RoundedCornerShape(24.dp),
-            title = { Text("新しいログインパスワード") },
+            title = { Text("ログインパスワードを設定") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("先にパスワードマネージャーへ保存してください。設定後は再表示できません。", style = MaterialTheme.typography.bodySmall)
+                    Text("8〜128文字で好きなパスワードを入力してください。設定後は再表示できません。", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = customPassword,
+                        onValueChange = { if (it.length <= 128) customPassword = it; dialogError = null },
+                        label = { Text("新しいパスワード") },
+                        singleLine = true,
+                        visualTransformation = if (showPasswordPlain) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { if (it.length <= 128) confirmPassword = it; dialogError = null },
+                        label = { Text("確認のためもう一度入力") },
+                        singleLine = true,
+                        visualTransformation = if (showPasswordPlain) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = generatedPassword,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        TextButton(onClick = { showPasswordPlain = !showPasswordPlain }) {
+                            Text(if (showPasswordPlain) "隠す" else "表示")
+                        }
                         TextButton(onClick = {
-                            clipboard.setText(AnnotatedString(generatedPassword))
-                            onStatusMessage("パスワードをコピーしました。")
-                        }) { Text("コピー") }
+                            val generated = generateSecurePasswordHex()
+                            customPassword = generated
+                            confirmPassword = generated
+                            showPasswordPlain = true
+                            dialogError = null
+                        }) { Text("ランダム生成") }
+                        if (customPassword.isNotEmpty()) {
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(customPassword))
+                                onStatusMessage("パスワードをコピーしました。")
+                            }) { Text("コピー") }
+                        }
                     }
                     dialogError?.let {
                         Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
@@ -1356,24 +1393,36 @@ private fun AccountSecurityContent(
                 TextButton(
                     enabled = !busy,
                     onClick = {
-                        busy = true
-                        dialogError = null
-                        scope.launch {
-                            when (val res = onSetPassword(generatedPassword)) {
-                                is AccountCallResult.Success -> {
-                                    showPasswordDialog = false
-                                    generatedPassword = ""
-                                    onStatusMessage("ログインパスワードを更新しました。")
-                                }
-                                is AccountCallResult.Failure -> dialogError = res.error.userMessage
+                        val candidate = customPassword
+                        val hasControl = candidate.any { it.code < 0x20 || it.code == 0x7F }
+                        when {
+                            candidate.length !in 8..128 || candidate.isBlank() || hasControl -> {
+                                dialogError = "パスワードは8〜128文字で入力してください。"
                             }
-                            busy = false
+                            candidate != confirmPassword -> {
+                                dialogError = "確認用パスワードが一致しません。"
+                            }
+                            else -> {
+                                busy = true
+                                dialogError = null
+                                scope.launch {
+                                    when (val res = onSetPassword(candidate)) {
+                                        is AccountCallResult.Success -> {
+                                            showPasswordDialog = false
+                                            clearPwFields()
+                                            onStatusMessage("ログインパスワードを更新しました。")
+                                        }
+                                        is AccountCallResult.Failure -> dialogError = res.error.userMessage
+                                    }
+                                    busy = false
+                                }
+                            }
                         }
                     },
                 ) { Text("設定する") }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { showPasswordDialog = false; generatedPassword = "" }) { Text("閉じる") }
+                TextButton(enabled = !busy, onClick = { showPasswordDialog = false; clearPwFields() }) { Text("閉じる") }
             },
         )
     }

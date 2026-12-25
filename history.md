@@ -13139,3 +13139,26 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - 追補60の修正（ベータ版検知 ON 時に正式版も比較対象に含める）をベータ版 `0.9.2.β1`（タグ `v0.9.2-beta.1` / `versionCode = 49`）としてリリース準備。
 - 更新ファイル: `app/build.gradle.kts`、`app/src/main/java/jp/essential/app/update/GitHubUpdateRepository.kt`、`.github/release-notes/v0.9.2-beta.1.md`、`history.md`。
 - `0.9.1.β1` 端末（「ベータ版を検知」ON）は `0.9.2.β1` をそのまま受け取ることができ、以降は次の正式版（`0.9.3` 以降）も正常に検知可能。
+
+## 2026-12-25 JST (追補62) — 下部タブバー選択枠の影（水滴レンズ）ズレ修正
+- **原因**:
+  1. `NavigationWaterLens.kt` の `cellWidth` 計算が 3 タブ時代の `/ 3` ハードコードのままで、4 タブ（ホーム／Chat／Health／プロフィール）の選択枠（`/ 4`）より幅が 4/3 倍になって右側にハミ出しズレていた。
+  2. `margin` が `layout`（`roundToPx`）と描画（`toPx`）で混在し、最大 0.5px のサブピクセル誤差が起き得た。
+  3. `EssentialApp.kt` で `skipFullScreenBlur == true` のときも `navigationContent` と `EssentialNavigationBar` が古い背面レイヤーを参照する可能性があった。
+- **修正**:
+  - `NavigationWaterLens.kt`: `cellCount` 引数を追加し、`computeWaterLensMetrics` で `drawWithContent` / `graphicsLayer` を完全共通化。`marginPx = 20.dp.roundToPx()` に統一。
+  - `EssentialApp.kt`: `NavigationWaterLens` へ `cellCount = Destination.entries.size` を渡し、`navigationContent` 記録条件と `EssentialNavigationBar` の `sampleBackdrop` を `!skipFullScreenBlur` に統一。
+  - `NavigationWaterLensTest.kt`: 4 タブ静止時・拡大時の完全一致テストを追加。
+- **リリース対応**: 先行して push されていた `v0.9.2-beta.1` の Actions run `51796166662` は公開前にキャンセル済み。修正ビルド・検証後にユーザー確認を挟んでコミット／タグ更新を行う。
+
+## 2026-12-25 JST (追補63) — App Links正式版対応・カスタムパスワード自由設定・Web全画面円形アバター本番デプロイ
+- **`worker.mjs`**: `/.well-known/assetlinks.json` に正式版 `jp.essential.app` の公開 SHA-256 署名指紋（`D9:03:7F:A8:...:64:E8`）を追加（既存 `jp.essential.app.debug` と併記）。`/android/callback` に `state` / `code` を保存・ログ出力しない安全な `intent://` フォールバック HTML（`script-src 'none'` 相当）を追加。
+- **パスワード自由設定（`account.mjs`, `service.mjs`, `public/settings.*`, `public/index.html`, `public/app.js`）**: 従来の 48 桁 hex 制限を `validPassword`（8〜128 文字、制御文字・空白のみ不可、既存 48 桁 hex 互換）へ拡張。確認入力・表示/非表示・ランダム生成・コピーに対応し、任意パスワードでのログイン成功と旧パスワード無効化を検証済み。
+- **Web 全画面円形アバター（`public/account.css`, `public/settings.css`, `public/index.html`）**: `.avatar img`, `.quoteAvatar`, `#typingAvatar`, `.cfRow .avatar`, `.friendAvatarWrap .avatar`, `.peerProfHead .avatar`, `#smallPhoto`, `#photo`, `#portrait` を `aspect-ratio: 1/1; border-radius: 50%; clip-path: circle(50% at 50% 50%); object-fit: cover;` に統一。
+- **検証・本番デプロイ**: `release-check.mjs` / `test.mjs` / `smoke.mjs` / `account-test.mjs` / `browser-test.py`（17項目） / Worker フォールバック検証 → 全 PASS。`npx --yes wrangler@4 deploy` → `Current Version ID: 78b2d4c6-f9db-49d6-a868-ea0680f28ddf`。本番 `assetlinks.json`（2件）・`/android/callback`（200 OK・intent URL あり・script なし）・変更 6 ファイル SHA-256 **全一致**。
+
+## 2026-12-25 JST (追補64) — Release v0.9.3 (versionCode 50) 公開
+- `app/build.gradle.kts` を `versionCode = 50` / `versionName = "0.9.3"` へ更新し、`.github/release-notes/v0.9.3.md` を作成。
+- 収録内容: 下部タブバー水滴レンズ影ズレ修正（`NavigationWaterLens.kt`, `EssentialApp.kt`, `NavigationWaterLensTest.kt`）、アプリ内自由パスワード設定（`AccountScreens.kt`）、ベータ版検知ON時の正式版更新修正（前コミット `5210644` 含む）。
+- ローカル検証: `Q:\` / JDK 23 で `NavigationWaterLensTest`・`jp.essential.app.feature.account.*`・`jp.essential.app.update.*`・`:app:assembleDebug`・`:app:lintDebug` が **BUILD SUCCESSFUL**。
+- コミット・タグ `v0.9.3` を `origin` へ push し、GitHub Actions `release.yml` による正式リリース公開（`Latest`）を実行。
