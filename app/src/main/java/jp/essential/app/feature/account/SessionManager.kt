@@ -30,6 +30,8 @@ class SessionManager(
     private var lastChatSyncAtMs: Long = 0L
     private var rateLimitedUntilMs: Long = 0L
     private var cachedChatKeyPair: AccountCrypto.RestoredChatKeyPair? = null
+    // 相手のアイコン（PNG data URL + version）をメモリキャッシュし、変更分のみ取得する。
+    private val peerAvatarCache = java.util.concurrent.ConcurrentHashMap<Int, ChatAvatarPayload>()
     private var cachedChatOwnerKey: Pair<String, String>? = null
 
     /** システムブラウザで開く `/v1/authorize` URL と一時 PKCE 情報を生成・保存する。 */
@@ -318,6 +320,7 @@ class SessionManager(
         tokenManager.clearAuthTokens(origin, sub)
         cachedChatKeyPair = null
         cachedChatOwnerKey = null
+        peerAvatarCache.clear()
         _authState.value = AccountAuthState.SignedOut
         _chatState.value = ChatAccessState.SignedOut
     }
@@ -331,6 +334,7 @@ class SessionManager(
                 tokenManager.getActiveAccountKey()?.let { (o, s) -> tokenManager.clearAuthTokens(o, s) }
                 cachedChatKeyPair = null
                 cachedChatOwnerKey = null
+                peerAvatarCache.clear()
                 _authState.value = AccountAuthState.SignedOut
                 _chatState.value = ChatAccessState.SignedOut
             } else {
@@ -346,6 +350,7 @@ class SessionManager(
         tokenManager.getActiveAccountKey()?.let { (o, s) -> tokenManager.clearAuthTokens(o, s) }
         cachedChatKeyPair = null
         cachedChatOwnerKey = null
+        peerAvatarCache.clear()
         _authState.value = AccountAuthState.SignedOut
         _chatState.value = ChatAccessState.SignedOut
         return result
@@ -398,7 +403,8 @@ class SessionManager(
         }
         lastChatSyncAtMs = now
 
-        val result = executeWithAuth { token -> api.chatSync(token, 0) }
+        val knownPictures = peerAvatarCache.entries.associate { it.key to it.value.version }
+        val result = executeWithAuth { token -> api.chatSync(token, 0, knownPictures = knownPictures) }
         when (result) {
             is AccountCallResult.Failure -> {
                 val err = result.error
@@ -414,11 +420,16 @@ class SessionManager(
             }
             is AccountCallResult.Success -> {
                 val sync = result.value
+                sync.images.forEach { (id, payload) -> peerAvatarCache[id] = payload }
+                val usersWithAvatars = sync.users.map { user ->
+                    val cached = peerAvatarCache[user.id]
+                    if (cached != null) user.copy(avatarDataUrl = cached.avatarDataUrl) else user
+                }
                 val restored = ensureChatKeyLoaded(signedIn.origin, signedIn.me.sub, sync.myPubBase64)
                 _chatState.value = if (restored == null) {
                     ChatAccessState.KeyNotRestored(sync.myId, sync.myPubBase64, sync.myBackupBase64)
                 } else {
-                    ChatAccessState.Ready(sync.myId, sync.myPubBase64, sync.users, sync.blocked)
+                    ChatAccessState.Ready(sync.myId, sync.myPubBase64, usersWithAvatars, sync.blocked)
                 }
             }
         }

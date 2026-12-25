@@ -13162,3 +13162,25 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - 収録内容: 下部タブバー水滴レンズ影ズレ修正（`NavigationWaterLens.kt`, `EssentialApp.kt`, `NavigationWaterLensTest.kt`）、アプリ内自由パスワード設定（`AccountScreens.kt`）、ベータ版検知ON時の正式版更新修正（前コミット `5210644` 含む）。
 - ローカル検証: `Q:\` / JDK 23 で `NavigationWaterLensTest`・`jp.essential.app.feature.account.*`・`jp.essential.app.update.*`・`:app:assembleDebug`・`:app:lintDebug` が **BUILD SUCCESSFUL**。
 - コミット・タグ `v0.9.3` を `origin` へ push し、GitHub Actions `release.yml` による正式リリース公開（`Latest`）を実行。
+
+## 2026-12-25 JST (追補65) — HyperOS 4 / Brave の intent:// 起動失敗バグ修正
+- **原因**:
+  1. `worker.mjs` の `/android/callback` 用 `intent://` URL が `intent://android/callback?...#Intent;host=...` と誤った構文になっており、Android の `Intent.parseUri()` が `host=android` / `path=/callback` と誤解釈して `AndroidManifest.xml` に一致していなかった。
+  2. `public/app.js` の招待リンク（`openAppBtn`）と Web ログイン承認（`appLoginLaunch`）が `package=jp.essential.app.debug` 固定になっており、正式版 `jp.essential.app` を開けていなかった。
+- **修正**:
+  - `worker.mjs`: `intent:///android/callback?...#Intent;scheme=https;package=jp.essential.app;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end` に修正。
+  - `public/app.js`: 2 箇所とも `package=jp.essential.app;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;` に修正。
+- **検証・反映**: 続いて `release-check.mjs`・`worker.mjs` 検証・本番デプロイを実施。
+
+## 2026-12-26 JST (追補66) — Android Essential 側で相手（エミュレーター開発用等）のアイコン画像が表示されない不具合の修正
+- **原因**:
+  1. サーバー側 `service.mjs:370` の `chatImages` が `!native` で無効化されており、`account.mjs` の `/v1/chat` `sync` でも `pictures` の中継と `images` 返却が抜けていた。
+  2. Android 側（`AccountModels.kt`, `AccountApi.kt`, `SessionManager.kt`, `EssentialChatScreen.kt`）が相手アイコン（`avatar` PNG data URL）の受信・差分キャッシュ・描画に対応していなかった。
+- **修正**:
+  - サーバー: `service.mjs` で `native` 含む `pictures` 指定時に差分 `chatImages` を返すよう変更。`account.mjs` で `pictures` を安全にサニタイズして中継し `images` を返却。`account-test.mjs` に `native` `pictures` 差分キャッシュ検証を追加。
+  - Android: `ChatAvatarPayload` / `ChatPeerInfo.avatarDataUrl` / `ChatSyncResponse.images` を追加し、`SessionManager.peerAvatarCache` でバージョン差分キャッシュを保持（ログアウト／解除時は破棄）。バックグラウンド通知チェック（`checkChatUnreadBackground`）では `knownPictures = null` として通信・電力を増やさない設計を維持。`EssentialChatScreen.kt` に共通 `ChatPeerAvatar` を追加し全 6 箇所（トーク一覧／ヘッダー／バブル横／引用返信／フレンド一覧／相手プロフィール）へ完全円形で適用。
+
+## 2026-12-26 JST (追補67) — Release v0.9.3-beta.1 (0.9.3.β1 / versionCode 51) 公開
+- 追補66（Essential Chat 相手アイコン画像の差分同期・全 6 箇所完全円形表示）をベータ版 `0.9.3.β1`（タグ `v0.9.3-beta.1` / `versionCode = 51`）としてリリース。
+- 更新ファイル: `app/build.gradle.kts`, `AccountModels.kt`, `AccountApi.kt`, `SessionManager.kt`, `EssentialChatScreen.kt`, `.github/release-notes/v0.9.3-beta.1.md`, `history.md`。
+- コミット・タグ `v0.9.3-beta.1` を `origin` へ push し、GitHub Actions `release.yml`（Pre-release）を実行。

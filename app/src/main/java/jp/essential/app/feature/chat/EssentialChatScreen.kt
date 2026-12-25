@@ -9,6 +9,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -863,21 +864,14 @@ private fun ChatPeerListContent(
                                     .size(50.dp)
                                     .clickable { profilePeer = peer },
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .align(Alignment.Center)
-                                        .clip(CircleShape)
-                                        .background(accent.copy(alpha = if (dark) 0.24f else 0.14f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = displayName.trim().firstOrNull()?.toString() ?: "?",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = accent,
-                                    )
-                                }
+                                ChatPeerAvatar(
+                                    displayName = displayName,
+                                    avatarDataUrl = peer.avatarDataUrl,
+                                    size = 48.dp,
+                                    containerColor = accent.copy(alpha = if (dark) 0.24f else 0.14f),
+                                    textColor = accent,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
                                 if (isPinned) {
                                     Box(
                                         modifier = Modifier
@@ -1339,20 +1333,14 @@ private fun ChatDmRoomContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(if (dark) Color(0xFF394150) else Color(0xFFCBD5E1)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = displayPeerName.trim().firstOrNull()?.toString() ?: "?",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (dark) Color.White else Color(0xFF1E293B),
-                            )
-                        }
+                        ChatPeerAvatar(
+                            displayName = displayPeerName,
+                            avatarDataUrl = peer.avatarDataUrl,
+                            size = 30.dp,
+                            containerColor = if (dark) Color(0xFF394150) else Color(0xFFCBD5E1),
+                            textColor = if (dark) Color.White else Color(0xFF1E293B),
+                            textStyle = MaterialTheme.typography.labelMedium,
+                        )
                         Text(
                             text = displayPeerName,
                             style = MaterialTheme.typography.titleMedium,
@@ -1674,12 +1662,19 @@ private fun ChatDmRoomContent(
                     quotedMsg.senderId == myNumericId -> "自分"
                     else -> displayPeerName
                 }
+                val quoteSenderAvatar = when {
+                    quotedMsg == null -> peer.avatarDataUrl
+                    quotedMsg.senderId == myNumericId -> null
+                    else -> peer.avatarDataUrl
+                }
                 SwipeableReplyMessageRow(
                     meta = meta,
                     payload = payload,
                     isMine = isMine,
                     peerName = displayPeerName,
+                    peerAvatarDataUrl = peer.avatarDataUrl,
                     quoteSenderName = quoteSenderLabel,
+                    quoteSenderAvatarDataUrl = quoteSenderAvatar,
                     showAvatar = showAvatar,
                     isGroupedTop = isSameSenderAsPrev,
                     timeText = timeFormatter.format(Date(meta.timestampMs)),
@@ -2228,7 +2223,9 @@ private fun SwipeableReplyMessageRow(
     payload: DecryptedChatPayload?,
     isMine: Boolean,
     peerName: String,
+    peerAvatarDataUrl: String? = null,
     quoteSenderName: String,
+    quoteSenderAvatarDataUrl: String? = null,
     showAvatar: Boolean,
     isGroupedTop: Boolean,
     timeText: String,
@@ -2380,21 +2377,15 @@ private fun SwipeableReplyMessageRow(
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     if (showAvatar) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(if (dark) Color(0xFF394150) else Color(0xFFCBD5E1))
-                                .clickable(onClick = onClickAvatar),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = peerName.trim().firstOrNull()?.toString() ?: "?",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (dark) Color.White else Color(0xFF1E293B),
-                            )
-                        }
+                        ChatPeerAvatar(
+                            displayName = peerName,
+                            avatarDataUrl = peerAvatarDataUrl,
+                            size = 30.dp,
+                            containerColor = if (dark) Color(0xFF394150) else Color(0xFFCBD5E1),
+                            textColor = if (dark) Color.White else Color(0xFF1E293B),
+                            textStyle = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.clickable(onClick = onClickAvatar),
+                        )
                     }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -2454,22 +2445,15 @@ private fun SwipeableReplyMessageRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isMine) Color(0x3311181C) else Color(0xFF4B5563),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = quoteSenderName.trim().firstOrNull()?.toString() ?: "?",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isMine) Color(0xFF11181C) else Color.White,
-                            )
-                        }
+                        ChatPeerAvatar(
+                            displayName = quoteSenderName,
+                            avatarDataUrl = quoteSenderAvatarDataUrl,
+                            size = 28.dp,
+                            containerColor = if (isMine) Color(0x3311181C) else Color(0xFF4B5563),
+                            textColor = if (isMine) Color(0xFF11181C) else Color.White,
+                            textStyle = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -3215,20 +3199,14 @@ private fun ChatFriendDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(accent.copy(alpha = if (dark) 0.24f else 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = shown.trim().firstOrNull()?.toString() ?: "?",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = accent,
-                                )
-                            }
+                            ChatPeerAvatar(
+                                displayName = shown,
+                                avatarDataUrl = friend.avatarDataUrl,
+                                size = 34.dp,
+                                containerColor = accent.copy(alpha = if (dark) 0.24f else 0.14f),
+                                textColor = accent,
+                                textStyle = MaterialTheme.typography.labelMedium,
+                            )
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = shown,
@@ -3478,20 +3456,15 @@ private fun ChatPeerProfileDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = if (dark) 0.22f else 0.12f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = shownName.trim().firstOrNull()?.toString() ?: "?",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = accent,
-                        )
-                    }
+                    ChatPeerAvatar(
+                        displayName = shownName,
+                        avatarDataUrl = peer.avatarDataUrl,
+                        size = 56.dp,
+                        containerColor = accent.copy(alpha = if (dark) 0.22f else 0.12f),
+                        textColor = accent,
+                        textStyle = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(shownName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         if (currentAlias.isNotBlank()) {
@@ -3534,4 +3507,49 @@ private fun ChatPeerProfileDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
     )
+}
+
+/** 相手のアイコン画像（PNG data URL）を完全円形で表示し、未設定時は頭文字へフォールバックする。 */
+@Composable
+private fun ChatPeerAvatar(
+    displayName: String,
+    avatarDataUrl: String?,
+    size: androidx.compose.ui.unit.Dp,
+    containerColor: Color,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+    textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleMedium,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+) {
+    val decodedBitmap = remember(avatarDataUrl) {
+        val url = avatarDataUrl ?: return@remember null
+        if (!url.startsWith("data:image/png;base64,") || url.length > 32_768) return@remember null
+        runCatching {
+            val bytes = Base64.decode(url.removePrefix("data:image/png;base64,"), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (decodedBitmap != null) {
+            Image(
+                bitmap = decodedBitmap,
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = displayName.trim().firstOrNull()?.toString() ?: "?",
+                style = textStyle,
+                fontWeight = fontWeight,
+                color = textColor,
+            )
+        }
+    }
 }

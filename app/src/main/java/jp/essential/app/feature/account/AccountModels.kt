@@ -164,6 +164,13 @@ data class ChatPeerInfo(
     val paused: Int = 0,
     val unreadCount: Int = 0,
     val unreadLastId: Int? = null,
+    val avatarDataUrl: String? = null,
+)
+
+/** `/v1/chat` `images` の差分アバター情報。 */
+data class ChatAvatarPayload(
+    val version: String,
+    val avatarDataUrl: String?,
 )
 
 /** `/v1/chat` `messages` の暗号化済みメッセージ。 */
@@ -200,6 +207,7 @@ data class ChatSyncResponse(
     val messages: List<ChatEncryptedMessage>,
     val page: ChatPageInfo? = null,
     val blocked: List<BlockedPeerInfo> = emptyList(),
+    val images: Map<Int, ChatAvatarPayload> = emptyMap(),
 )
 
 /** 暗号化前の任意引用情報（`CRYPTO_SPEC.md` 1.3.0）。 */

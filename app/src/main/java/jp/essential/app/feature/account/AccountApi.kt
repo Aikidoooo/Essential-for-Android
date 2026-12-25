@@ -51,6 +51,7 @@ interface AccountApi {
         history: Boolean = false,
         beforeId: Long? = null,
         fromId: Long? = null,
+        knownPictures: Map<Int, String>? = null,
     ): AccountCallResult<ChatSyncResponse>
 
     suspend fun chatSend(accessToken: String, toNumericId: Int, bodyBase64: String, fileId: String? = null): AccountCallResult<Unit>
@@ -271,6 +272,7 @@ class EssentialAccountHttpApi(
         history: Boolean,
         beforeId: Long?,
         fromId: Long?,
+        knownPictures: Map<Int, String>?,
     ): AccountCallResult<ChatSyncResponse> =
         withContext(Dispatchers.IO) {
             if (beforeId != null && fromId != null) {
@@ -283,6 +285,9 @@ class EssentialAccountHttpApi(
                     put("history", true)
                     beforeId?.let { put("before", it) }
                     fromId?.let { put("from", it) }
+                }
+                if (knownPictures != null) {
+                    put("pictures", knownPictures.mapKeys { it.key.toString() })
                 }
             }
             val bodyJson = EssentialAccountJson.stringify(req)
@@ -346,7 +351,16 @@ class EssentialAccountHttpApi(
                 )
             }.orEmpty()
 
-            AccountCallResult.Success(ChatSyncResponse(myId, myPub, myBackup, users, messages, page, blocked))
+            val images = (obj["images"] as? Map<*, *>)?.mapNotNull { (k, v) ->
+                val userId = (k as? String)?.toIntOrNull() ?: return@mapNotNull null
+                val entry = v as? Map<*, *> ?: return@mapNotNull null
+                val version = entry["version"] as? String ?: return@mapNotNull null
+                val avatarDataUrl = (entry["avatar"] as? String)
+                    ?.takeIf { it.startsWith("data:image/png;base64,") && it.length <= 32_768 }
+                userId to ChatAvatarPayload(version = version, avatarDataUrl = avatarDataUrl)
+            }?.toMap().orEmpty()
+
+            AccountCallResult.Success(ChatSyncResponse(myId, myPub, myBackup, users, messages, page, blocked, images))
         }
 
     override suspend fun chatSend(accessToken: String, toNumericId: Int, bodyBase64: String, fileId: String?): AccountCallResult<Unit> {
