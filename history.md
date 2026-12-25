@@ -13184,3 +13184,11 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - 追補66（Essential Chat 相手アイコン画像の差分同期・全 6 箇所完全円形表示）をベータ版 `0.9.3.β1`（タグ `v0.9.3-beta.1` / `versionCode = 51`）としてリリース。
 - 更新ファイル: `app/build.gradle.kts`, `AccountModels.kt`, `AccountApi.kt`, `SessionManager.kt`, `EssentialChatScreen.kt`, `.github/release-notes/v0.9.3-beta.1.md`, `history.md`。
 - コミット・タグ `v0.9.3-beta.1` を `origin` へ push し、GitHub Actions `release.yml`（Pre-release）を実行。
+
+## 2026-12-26 JST (追補68) — 下部タブバーのプロフィールアイコンがデフォルトに戻る不具合の修正・Release v0.9.3-beta.2 (0.9.3.β2 / versionCode 52)
+- **原因**: 起動時の `AccountProfileSync.applyRemoteProfileToLocal()` が毎回 `store.saveCroppedImage()` で新 UUID ファイルを作成・旧ファイルを削除する一方、`EssentialApp.kt` の `navigationProfileImagePath` が起動時 1 回しか読まれず削除済みパスを指し続けていたため、下部タブバーの `ProfileAvatar` が `null` → デフォルト双葉にフォールバックしていた。
+- **修正**:
+  - `AccountProfileSync.kt`: `profileRevision: StateFlow<Int>` を追加し、同期反映時に更新。さらに `essential_profile_sync` へ `last_sub` / `last_avatar_hash` を永続化し、同一画像の再保存・旧ファイル削除をスキップ（`pushLocalProfileToServer` 成功時にも保存）。
+  - `EssentialApp.kt`: `navigationProfileImagePath` / `ProfileScreen` の両方で `profileRevision` を監視して即時再読込。
+  - `app/build.gradle.kts`: `versionCode = 52` / `versionName = "0.9.3.β2"`。
+  - `.github/release-notes/v0.9.3-beta.2.md` を作成。

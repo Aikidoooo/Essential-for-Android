@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import jp.essential.app.profile.ProfileStore
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.min
 
 /**
@@ -17,6 +20,13 @@ import kotlin.math.min
 internal object AccountProfileSync {
     private const val PNG_PREFIX = "data:image/png;base64,"
     private const val MAX_AVATAR_DATA_URL_LENGTH = 32_768
+    private const val SYNC_PREFS_NAME = "essential_profile_sync"
+    private const val KEY_LAST_SUB = "last_sub"
+    private const val KEY_LAST_AVATAR_HASH = "last_avatar_hash"
+
+    private val _profileRevision = MutableStateFlow(0)
+    /** リモート同期でローカルプロフィールが更新されるたびに増えるリビジョン（UI即時再読込用）。 */
+    val profileRevision: StateFlow<Int> = _profileRevision.asStateFlow()
 
     @Volatile
     private var lastAppliedAvatarHash: Int = 0
@@ -33,29 +43,56 @@ internal object AccountProfileSync {
      */
     fun applyRemoteProfileToLocal(context: Context, me: AccountMe): Boolean {
         val store = ProfileStore(context)
+        val syncPrefs = context.applicationContext.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        var changed = false
         val remoteName = me.displayName.trim()
         if (remoteName.isNotEmpty() && store.loadName() != remoteName.take(15)) {
             store.saveName(remoteName)
+            changed = true
         }
         val avatarUrl = me.avatar
         if (avatarUrl != null && avatarUrl.startsWith(PNG_PREFIX) && avatarUrl.length <= MAX_AVATAR_DATA_URL_LENGTH) {
             val currentHash = avatarUrl.hashCode()
-            if (lastAppliedSub == me.sub && lastAppliedAvatarHash == currentHash) return false
+            val persistedSub = syncPrefs.getString(KEY_LAST_SUB, null)
+            val persistedHash = syncPrefs.getInt(KEY_LAST_AVATAR_HASH, 0)
+            // 既に同じ画像をローカルへ反映済みでファイルも存在する場合、再保存・旧ファイル削除をスキップする。
+            if (store.loadImagePath() != null &&
+                ((lastAppliedSub == me.sub && lastAppliedAvatarHash == currentHash) ||
+                    (persistedSub == me.sub && persistedHash == currentHash))
+            ) {
+                lastAppliedSub = me.sub
+                lastAppliedAvatarHash = currentHash
+                if (changed) _profileRevision.value += 1
+                return false
+            }
             runCatching {
                 val raw = Base64.decode(avatarUrl.removePrefix(PNG_PREFIX), Base64.DEFAULT)
                 val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching
                 try {
-                    store.saveCroppedImage(bitmap, banner = false, homeBackground = false)
-                    lastAppliedSub = me.sub
-                    lastAppliedAvatarHash = currentHash
+                    val savedPath = store.saveCroppedImage(bitmap, banner = false, homeBackground = false)
+                    if (savedPath != null) {
+                        lastAppliedSub = me.sub
+                        lastAppliedAvatarHash = currentHash
+                        syncPrefs.edit()
+                            .putString(KEY_LAST_SUB, me.sub)
+                            .putInt(KEY_LAST_AVATAR_HASH, currentHash)
+                            .apply()
+                        changed = true
+                    }
                 } finally {
                     bitmap.recycle()
                 }
             }
+            if (changed) _profileRevision.value += 1
             return false
         } else {
             lastAppliedSub = me.sub
             lastAppliedAvatarHash = 0
+            syncPrefs.edit()
+                .putString(KEY_LAST_SUB, me.sub)
+                .remove(KEY_LAST_AVATAR_HASH)
+                .apply()
+            if (changed) _profileRevision.value += 1
             return store.loadImagePath() != null
         }
     }
@@ -82,7 +119,14 @@ internal object AccountProfileSync {
         if (res is AccountCallResult.Success) {
             lastAutoPushedSignature = signature
             lastAppliedSub = res.value.sub
-            lastAppliedAvatarHash = res.value.avatar?.hashCode() ?: 0
+            val syncedHash = res.value.avatar?.hashCode() ?: 0
+            lastAppliedAvatarHash = syncedHash
+            context.applicationContext.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_LAST_SUB, res.value.sub)
+                .apply {
+                    if (syncedHash != 0) putInt(KEY_LAST_AVATAR_HASH, syncedHash) else remove(KEY_LAST_AVATAR_HASH)
+                }
+                .apply()
         }
     }
 

@@ -372,6 +372,12 @@ private fun EssentialApp(
 
     var navigationProfileIcon by remember { mutableStateOf(profileStore.loadIcon()) }
     var navigationProfileImagePath by remember { mutableStateOf(profileStore.loadImagePath()) }
+    // リモートプロフィール同期で画像ファイルが置き換わった際、下部タブバーの参照パスを即時更新する。
+    val syncedProfileRevision by jp.essential.app.feature.account.AccountProfileSync.profileRevision.collectAsState()
+    LaunchedEffect(syncedProfileRevision) {
+        navigationProfileIcon = profileStore.loadIcon()
+        navigationProfileImagePath = profileStore.loadImagePath()
+    }
     // 下部タブはActivityの保存状態から復元せず、タスクを開き直したときはホームから始める。
     var destination by remember {
         mutableStateOf(if (initialSetupRequired) Destination.Profile else Destination.Home)
@@ -1632,6 +1638,12 @@ private fun ProfileScreen(
     var profileName by remember { mutableStateOf(profileStore.loadName()) }
     var profileIcon by remember { mutableStateOf(profileStore.loadIcon()) }
     var profileImagePath by remember { mutableStateOf(profileStore.loadImagePath()) }
+    val syncedProfileRevision by jp.essential.app.feature.account.AccountProfileSync.profileRevision.collectAsState()
+    LaunchedEffect(syncedProfileRevision) {
+        profileName = profileStore.loadName()
+        profileIcon = profileStore.loadIcon()
+        profileImagePath = profileStore.loadImagePath()
+    }
     var profileBannerPath by remember { mutableStateOf(profileStore.loadBannerPath()) }
     var settingsCategory by rememberSaveable { mutableStateOf("すべて") }
     LaunchedEffect(settingsCategory) { if (settingsCategory == "更新") settingsCategory = "すべて" }
