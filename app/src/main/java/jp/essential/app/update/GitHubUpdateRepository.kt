@@ -86,7 +86,8 @@ internal class GitHubUpdateRepository(private val context: Context) : AppUpdateR
         val currentVersion = BuildConfig.VERSION_NAME.removeSuffix("-debug")
 
         if (includeBeta) {
-            // ベータ検知オン時は常に最新のベータ版（prerelease / βタグ）のみを対象に読み込む。
+            // ベータ検知オン時は、正式版とベータ版の両方を含めて最も新しいバージョンを対象にする。
+            // （旧実装では prerelease / β 以外を除外していたため、β版利用者が次の正式版を受け取れなかった。）
             val connection = connection("https://api.github.com/repos/$repository/releases?per_page=25")
             val array = try {
                 require(connection.responseCode == 200) { "ベータ版の更新確認に失敗しました（HTTP ${connection.responseCode}）" }
@@ -94,27 +95,27 @@ internal class GitHubUpdateRepository(private val context: Context) : AppUpdateR
                 JSONArray(String(bytes, Charsets.UTF_8))
             } finally { connection.disconnect() }
 
-            val bestBeta = (0 until array.length())
+            val bestRelease = (0 until array.length())
                 .map { array.getJSONObject(it) }
                 .filter { !it.optBoolean("draft") }
                 .mapNotNull { json ->
                     val tag = json.optString("tag_name")
                     val parsed = runCatching { UpdatePolicy.parseVersion(tag, allowBeta = true) }.getOrNull()
                         ?: return@mapNotNull null
-                    if (!parsed.isBeta && !json.optBoolean("prerelease")) return@mapNotNull null
                     parsed to json
                 }
                 .maxByOrNull { it.first }
                 ?: return@withContext null
 
-            val (parsedVersion, json) = bestBeta
+            val (parsedVersion, json) = bestRelease
             val currentParsed = runCatching { UpdatePolicy.parseVersion(currentVersion, allowBeta = true) }.getOrNull()
             if (currentParsed != null && parsedVersion <= currentParsed) return@withContext null
+            val releaseIsBeta = parsedVersion.isBeta || json.optBoolean("prerelease")
             return@withContext releaseFromJson(
                 json = json,
                 repository = repository,
                 displayVersion = parsedVersion.toDisplayString(),
-                isBeta = true,
+                isBeta = releaseIsBeta,
             )
         }
 

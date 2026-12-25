@@ -13131,3 +13131,11 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - `app/build.gradle.kts` を `versionCode = 48` / `versionName = "0.9.2"` へ更新し、`.github/release-notes/v0.9.2.md` を作成。
 - 秘密情報スキャン（`SECRET_SCAN_CLEAN=True`）・全ユニットテスト `:app:testDebugUnitTest`（`BUILD SUCCESSFUL`）を通過。
 - コミット・タグ `v0.9.2` を `origin` へ push し、GitHub Actions `release.yml` による正式リリース公開（署名付き APK・`SHA256SUMS.txt`・`SIZE_REPORT.json`）を実行。
+## 2026-12-25 JST (追補60) — ベータ版検知 ON 時に正式版アップデート（0.9.2）が検知されない不具合の修正
+- **原因（`GitHubUpdateRepository.kt:99`）**: `includeBeta == true` のとき `!parsed.isBeta && !json.optBoolean("prerelease")` で正式版（安定版）を除外していたため、`0.9.1.β1` で「ベータ版を検知」ON の端末が `v0.9.2` を見つけられなかった。
+- **恒久修正**: 正式版・ベータ版の両方を比較して最も新しいバージョン（`maxByOrNull`）を返すように修正し、`releaseIsBeta = parsedVersion.isBeta || json.optBoolean("prerelease")` で正しく種別判定。
+- **既存の `0.9.1.β1` 端末への今すぐの対処**: アプリ内「設定 → アップデート → ベータ版を検知」を OFF にして更新確認すると `v0.9.2` を取得可能（または GitHub Releases `v0.9.2` から直接上書きインストール）。
+## 2026-12-25 JST (追補61) — Release v0.9.2-beta.1 (0.9.2.β1 / versionCode 49)
+- 追補60の修正（ベータ版検知 ON 時に正式版も比較対象に含める）をベータ版 `0.9.2.β1`（タグ `v0.9.2-beta.1` / `versionCode = 49`）としてリリース準備。
+- 更新ファイル: `app/build.gradle.kts`、`app/src/main/java/jp/essential/app/update/GitHubUpdateRepository.kt`、`.github/release-notes/v0.9.2-beta.1.md`、`history.md`。
+- `0.9.1.β1` 端末（「ベータ版を検知」ON）は `0.9.2.β1` をそのまま受け取ることができ、以降は次の正式版（`0.9.3` 以降）も正常に検知可能。
