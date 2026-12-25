@@ -12638,3 +12638,496 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
 - **検証結果**:
   - JDK 23（`subst Q:`）で `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*" --tests "jp.essential.app.update.*" :app:assembleDebug :app:lintDebug --no-daemon --stacktrace` → **BUILD SUCCESSFUL**（Lint エラー 0 件）。
 - **これから実施**: 5 ファイルをコミット・`v0.9.1-beta.1` タグ付与・Push し、GitHub Actions で **Pre-release（`--prerelease`）** として公開・検証。
+- **v0.9.1.β1 プレリリース公開完了確認**:
+  - コミット / タグ: `fd11180` / `v0.9.1-beta.1`（`versionCode = 47`, `versionName = "0.9.1.β1"`）
+  - GitHub Actions Android Release: **success**（Run ID `51375245254`、`18m08s`）
+  - Release URL: https://github.com/Aikidoooo/Essential-for-Android/releases/tag/v0.9.1-beta.1（タイトル `Essential v0.9.1.β1 (Beta)`、`isDraft=false`, `isPrerelease=true`, `publishedAt=2026-12-23T16:15:57Z`）
+  - 添付アセット（9件）: `FIRST-INSTALL-ANDROID` / `FIRST-INSTALL-XIAOMI` / `UPDATE-ANDROID-{arm64-v8a,armeabi-v7a,x86,x86_64}` / `UPDATE-XIAOMI-arm64-v8a` / `SHA256SUMS.txt` / `SIZE_REPORT.json`
+  - 安定版 Latest の維持確認: `v0.9.1`（`isPrerelease=false`）のまま変更なし（通常ユーザーへは非配信）。
+
+## 2026-12-25 JST (追補26) — Web版 Dosukoi（最大15人・新Firebaseセキュリティルール）への Android 完全適応
+- **背景**: D:\#AI開発\ブラウザ\Webサイト\Freedom\Dosukoi で 2026-12-25 に実施された変更（人数上限 10→15人、匿名認証 UID 統一、database.rules.json によるなりすまし/部外者アクセス防御、最小差分マルチパス update() 化、サーバー時刻化、phrases UUID 化、phraseSequence / nswerSequence 廃止、最終退出時ルーム全削除）を Android Essential 内部の Dosukoi へ適応。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/minigame/DosukoiModels.kt:
+    - DosukoiRules.MAX_PLAYERS を 10 → 15 に変更、DosukoiPlayer.joinedAt 追加、DosukoiPhraseMessage を id/choice/senderId/tMillis へ統一（seq / phraseSequence / nswerSequence 撤廃）。
+    - DosukoiRules.SERVER_TIMESTAMP（org.json 非依存の mapOf(".sv" to "timestamp")）、DosukoiRules.joinedOrderIndex()、DosukoiRules.toRoomMap() / 	oRoomJson()、DosukoiRules.buildReconcilePatch()（Web版と同等の最小差分パッチ生成、ejectedWords は RTDB の更新前 data 検査に合わせて deferredRejectedWords へ分離、dosukoi → number 同時遷移時の count 誤送信防止）を実装。
+  - pp/src/main/java/jp/essential/app/feature/minigame/DosukoiFirebaseClient.kt:
+    - 匿名認証レスポンスの localId を uthUid / peerId に統一し、efreshToken を用いた securetoken.googleapis.com 更新に対応（在室中の UID 変化を防止）。
+    - ルーム全体上書き PUT＋ETag 方式を廃止し、POST + X-HTTP-Method-Override: PATCH による最小差分マルチパス更新へ全面移行。
+    - createRoom（サーバー時刻 createdAt/joinedAt）、joinRoom（自己レコード PUT → GET → joinedAt 昇順で16人目以降なら自己削除し満員エラー）、sendPhrase（UUID キー PUT + サーバー時刻 t）、leaveRoom / closeAsync（最終退出時は部屋メタデータ同時削除・失敗時 DELETE players/ フォールバック）、change() ＆ SSE 自動調停時の deferredRejectedWords 2段階送信を実装。
+  - pp/src/main/java/jp/essential/app/feature/minigame/DosukoiNativeScreen.kt:
+    - VisiblePhraseItem を id キー化し、seenPhraseIds による重複除外＋tMillis > 0L（サーバー時刻展開待ち再評価）＋tMillis 昇順表示へ移行。
+    - nswerSequence / phraseSequence 更新を撤廃し、定型文送信を client.sendPhrase(choiceIdx) へ切り替え。待機画面人数上限表示は DosukoiRules.MAX_PLAYERS（15）へ自動連動。
+  - pp/src/test/java/jp/essential/app/feature/minigame/DosukoiEngineTest.kt:
+    - 15人上限テスト、uildReconcilePatch の最小パッチ・個別回答4項目＋サーバー時刻・deferredRejectedWords 分離・最終退出全削除・dosukoi → number 遷移時 count 非送信テスト、joinedOrderIndex / 	oRoomMap 厳格スキーマテストを追加。
+  - pp/src/main/assets/dosukoi.html および D:\#AI開発\Android\Essential\dosukoi.html:
+    - レガシー HTML コピーを最新 Web 版 D:\#AI開発\ブラウザ\Webサイト\Freedom\Dosukoi\Dosukoi.html へ同期（SHA-256: 93E47950895E124BE49414C6265B26DCE0FA4FA1415BDCEA300F5875CBB9FD70 一致）。
+- **検証結果（JDK 23 / subst Q:）**:
+  - :app:testDebugUnitTest --tests "jp.essential.app.feature.minigame.*" → **BUILD SUCCESSFUL**（DosukoiEngineTest 10/10 PASS、失敗0・エラー0）
+  - :app:assembleDebug → **BUILD SUCCESSFUL**
+  - :app:lintDebug → **BUILD SUCCESSFUL**（Error/Fatal 0件）
+- **未実施**:
+  - 実機／エミュレーター上での本番 Firebase dosukoi-d6bed 複数端末対戦テスト（部屋作成・Web版との相互入室・15人満員境界・定型文・却下語2段階同期・退出）。
+  - コミット／push／バージョン更新／Release 公開は未実施。
+## 2026-12-25 JST (追補27) — Health 棒グラフの黒い領域の横スワイプ期間移動に対応（日・週・月・6か月・年）
+- **変更内容**:
+  - `app/src/main/java/jp/essential/app/feature/run/HealthCharts.kt`:
+    - `HealthBarChart` の未選択時（`selectedIndex == null`）において、棒グラフ本体（`health-bar-chart-canvas`）および外側の Y/X 軸・余白領域を含む黒いグラフ領域全体で横スライドによる期間移動（右スワイプで前期間、左スワイプで次期間）を可能にした。`HealthPeriod` 全種（日・週・月・6か月・年）で動作する。
+    - `Animatable` による GPU 合成 `translationX` のリアルタイム指追従（最新期間端 `!canGoNext` での左スワイプは `0.25x` 弾性抵抗）、`VelocityTracker` による高速フリック判定（`14dp` 以上かつ `460dp/s` 以上）および `34dp` 閾値、遷移方向に応じたスプリング着地アニメーション（モーション軽減時は即時）を追加。
+    - バー選択中（`selectedIndex != null`）は従来通り横ドラッグが詳細吹き出しのスクラブ追従に専念し、親 `Column` は `change.isConsumed` で二重処理しないよう分離。タップによるバー選択／解除、縦スクロール（親 `LazyColumn`）、`<` / `>` 矢印操作および平均サマリー欄スワイプも維持。
+  - `app/src/androidTest/java/jp/essential/app/feature/run/HealthBarChartNavigationTest.kt`:
+    - `barChartSwipeSwitchesPeriodForWeekAndDayAndSelectedDragScrubs` を追加（週・日での棒グラフ横スワイプ期間移動、およびバー選択中の横ドラッグで期間が動かずスクラブ追従することを検証）。
+- **検証結果（JDK 23 / `subst Q:`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.run.*"`・`:app:assembleDebug`・`:app:assembleDebugAndroidTest`・`:app:lintDebug` → **すべて BUILD SUCCESSFUL**（Lint Error/Fatal 0件、`HealthCharts.kt` / `HealthBarChartNavigationTest.kt` 警告 0件）。
+- **未実施**:
+  - 接続済み実機／エミュレーターが起動していないため（`adb devices` 空）、追加した `androidTest` の実機・エミュレーター実行および画面操作確認は未実施。コミット / push / リリース公開も未実施。
+## 2026-12-25 JST (追補28) — Essential Account（会話の鳥 共通アカウント）統合基盤・UI・`ANDROID_HANDOFF.md` の整備
+- **方針**: 共通 API 仕様書完成前のため、独自認証サーバー・本番DB作成や API URL/フィールド名/トークン形式の独断確定は行わず、抽象化インターフェース＋交換可能なモック実装で全責務を分離。既存ローカル機能はログイン不要のまま維持。
+- **追加・変更ファイル**:
+  - `app/src/main/java/jp/essential/app/feature/account/AccountModels.kt`: `AuthState`（未ログイン/認証中/2FA待ち/ログイン済み/期限切れ/停止/エラー）、ドメインモデル、`AccountTokenPair`（`toString()` マスク済み）、`AccountServiceConfig`（プレースホルダ）。
+  - `app/src/main/java/jp/essential/app/feature/account/SecureStorage.kt`: `SecureStorage` インターフェース、`AndroidKeystoreSecureStorage`（Android Keystore AES-256/GCM、ランダムIV、平文パスワード非保存・ログ非出力・破損時安全削除）、`InMemorySecureStorage`。
+  - `app/src/main/java/jp/essential/app/feature/account/PkceHelper.kt`: RFC 7636 準拠 Authorization Code + PKCE（`code_verifier`, S256 `code_challenge`, `state` 定数時間比較）。
+  - `app/src/main/java/jp/essential/app/feature/account/TokenManager.kt`: トークンペア・期限・PKCE 一時情報（1回消費削除）保護管理・ログアウト時全削除。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountApi.kt`: 抽象 `AccountApi`、`MockAccountApi`（通常/2FA/期限切れ/停止シナリオ）、`UnconfiguredRemoteAccountApi`。
+  - `app/src/main/java/jp/essential/app/feature/account/SessionManager.kt`: `StateFlow<AuthState>` 公開、`Mutex` 排他自動リフレッシュ、失効・停止検知、ログアウト時サーバー失効試行＋ローカル全削除。
+  - `app/src/main/java/jp/essential/app/feature/account/AuthRepository.kt` / `AccountRepository.kt` / `AccountServiceLocator.kt`: モック↔実 API 差し替え可能な責務分離と DI ホルダ。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountScreens.kt`: 既存 `readableGlassCard` / `FeatureHeader` / `GlassButton` / `GlassOutlinedButton` / `GlassInput` を用いた全画面（設定エントリーカード・ログイン・PKCE準備・2FA確認・プロフィール・アカウント設定・セキュリティ設定・登録端末管理・2FA設定・ログアウト確認・セッション期限切れ・アカウント停止表示）。`AnimatedContent` の `targetState`/`contentKey` 対応済み。
+  - `app/src/main/java/jp/essential/app/ui/EssentialApp.kt`: `ProfilePanel.Account` を追加し、設定画面の管理カテゴリに `AccountSettingsEntryCard` を接続（既存機能・ローカルプロフィールは無変更）。
+  - `app/src/main/res/xml/backup_rules.xml` / `data_extraction_rules.xml`: `essential_account_secure.xml` をクラウドバックアップ・端末移行の両方から除外。
+  - `app/src/test/java/jp/essential/app/feature/account/AccountSystemTest.kt`: PKCE RFC 7636 ベクトル、`TokenManager` マスク/削除、認証全状態遷移、PKCE `state` 不一致拒否の単体テスト。
+  - `ANDROID_HANDOFF.md`: Codex 共有用の公開情報ハンドオフ（`applicationId`・使用技術・既存実装・必要 API・コールバックURL・App Links 公開情報・対応 Android バージョン・サーバー側への要望。秘密鍵・認証情報は非記載）。
+- **検証結果（JDK 23 / `subst Q:`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **BUILD SUCCESSFUL**（`AccountSystemTest` 4/4 PASS、失敗0・エラー0）
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**
+  - `:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal 0件）
+- **未実施**:
+  - 共通 API 仕様書完成後のリモート `AccountApi` 実装、Custom Tabs 連携、確定ドメインでの `AndroidManifest.xml` App Links `<intent-filter>` 追加、および実機／エミュレーターでの画面目視検証。コミット / push / リリース公開も未実施。
+## 2026-12-25 JST (追補29) — Lv70残XP表示修正・Chatタブ（Essential Chat）追加・ログインUI透け修正と実機撮影
+- **1. Lv60で残XPが出ない不具合を修正**:
+  - `app/src/main/java/jp/essential/app/ui/EssentialApp.kt`: `ProfileLevelCard` 内の `if (level.level >= 60)` を `if (level.level >= MAX_APP_LEVEL || level.pointsForNextLevel <= 0)` へ修正（Lv60〜69 でも次のレベルまでの残り XP が表示され、Lv70 で最大レベル表示になるよう対応）。
+  - `app/src/main/java/jp/essential/app/profile/AppProgress.kt`: Debug 引き上げコメントの `LV60` 表記を `LV70` へ更新。
+- **2. ホームタブバーへ「Chat」タブ（Essential Chat）を追加 & 改名**:
+  - `app/src/main/java/jp/essential/app/ui/EssentialApp.kt`: `Destination` を `Home` / `Chat` / `Health` / `Profile` の 4 タブ構成へ変更し、統一ストロークの吹き出しアイコン `EssentialSymbol.Chat` を追加。`profileBackdropWeight` および水滴シマー位置を 4 タブ対応へ修正。
+  - `app/src/main/java/jp/essential/app/ui/TabMotionNavigation.kt`: 3 タブ固定（`2` / `2f` / `0..2`）を `maxPage` パラメータへ一般化。
+  - `app/src/main/java/jp/essential/app/feature/chat/EssentialChatScreen.kt`（新規）: 抽象 `EssentialChatApi` / `MockEssentialChatApi` と、未ログイン案内（Essential Account ログイン画面への導線）およびログイン済み時のスレッド一覧・ルームプレビュー UI を実装。
+  - 「会話の鳥」表記をすべて「Essential Chat」へ改名（`AccountApi.kt`・`AccountScreens.kt`・`ANDROID_HANDOFF.md`）。
+- **3. 実機スクリーンショット確認とログインUIの透け修正**:
+  - `emulator-5554` 上での撮影時に、`ProfilePanel.Account` に背景レイヤーが無く裏の設定画面が透けていた不具合と、モックバナーの2行折り返しを発見。
+  - `app/src/main/java/jp/essential/app/ui/EssentialApp.kt`: `ProfilePanel.Account` を `GlassBackdropScope`（`AnimatedBackdrop` + `ThemeMotifBackground`）で包み背景透けを解消。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountScreens.kt`: モックバナー文言を1行（`モック動作中（API 仕様確定前）`）へ整理し、ヘッダー上余白を調整。
+  - 再ビルド・再インストール後に `home_4tabs.png` / `essential_chat_tab.png` / `essential_account_login.png` / `profile_lv70.png` を撮影・目視確認し、透けゼロ・4タブ均等配置・LV70表示を確認。
+- **検証結果（JDK 23 / `subst Q:` / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.profile.*" --tests "jp.essential.app.feature.account.*" --tests "jp.essential.app.feature.routine.RoutineLevelTest"`・`:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（修正後 `:app:lintDebug` を再確認）。
+  - コミット / push / リリース公開は未実施。
+## 2026-12-25 JST (追補30) — `shared-contracts 1.0.0` 準拠の Essential Account / Essential Chat 統合と `MockWebServer` 受入検証
+- **根拠資料**: `Essential-Account-contracts-1.0.0.zip` 内 `shared-contracts/` 全 10 ファイル（`VERSION`, `ANTIGRAVITY_HANDOFF.md`, `openapi.yaml`, `AUTH_FLOW.md`, `CRYPTO_SPEC.md`, `ACCOUNT_SPEC.md`, `PERMISSIONS.md`, `ERROR_CODES.md`, `ARCHITECTURE.md`, `CHANGELOG.md`）。
+- **変更内容**:
+  - `app/build.gradle.kts`: `ACCOUNT_ORIGIN`（固定 HTTPS、既定 `https://account.example.invalid`）、`ACCOUNT_CLIENT_ID="essential-android"`、`ACCOUNT_REDIRECT_URI`、`manifestPlaceholders["accountHost"]` を追加し、`testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")` を追加。
+  - `app/src/main/AndroidManifest.xml`: `MainActivity` へ `android:autoVerify="true"` の App Links `<intent-filter>`（`VIEW` / `DEFAULT` / `BROWSABLE` / `https` / `${accountHost}` / `/android/callback`、独自スキーム禁止）を登録。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountModels.kt`: 契約 1.0.0 スキーマ（`AccountScopes`, `AccountRoles`, `AccountMe`, `AccountTokenBundle`, `AccountAuthState`, `ChatAccessState`, `ChatPeerInfo`, `ChatEncryptedMessage`, `ChatSyncResponse`, `DecryptedChatPayload`, `AccountErrorMapper`, `AccountEndpointConfig`, `AppLinkCallbackValidator`）へ全面更新。
+  - `app/src/main/java/jp/essential/app/feature/account/EssentialAccountJson.kt`（新規）: `org.json` 非依存の純粋 Kotlin UTF-8 JSON パーサー／エンコーダー（未知フィールド無視、HTML非JSON安全処理）。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountCrypto.kt`（新規）: `CRYPTO_SPEC.md` 1.0.0 完全準拠（P-256 非圧縮公開鍵、復旧コード32Bバックアップ復元＋座標一致検証、ECDH 生 x 座標 32B 直接 AES-256 鍵、`AES/GCM/NoPadding` 12B IV/128bit タグ/AAD `s-d-file`、添付チャンク復号 `file:n`、ファイル名サニタイズ、安全番号 `bird-v1:...`）。
+  - `app/src/main/java/jp/essential/app/feature/account/PkceHelper.kt`: 32B Base64URL 無パディング `state` / `verifier`（43文字）、RFC 7636 S256 `challenge`、`%20` エンコードの `/v1/authorize` URL 生成。
+  - `app/src/main/java/jp/essential/app/feature/account/TokenManager.kt`: 主キー `(origin, sub)` でのアカウント別分離、不可分 JSON 保存、ログアウトと Chat 復旧鍵材料（秘密 JWK）の破棄分離、相手公開鍵ピン留め（鍵変更検知）。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountApi.kt`: `openapi.yaml` 1.0.0 準拠 `EssentialAccountHttpApi`（`/v1/token`, `/v1/revoke`, `/v1/me`, `/v1/logout`, `/v1/chat` のみ。Cookie/Origin非送信・リダイレクト無効・`Retry-After` 抽出・`/v1/manage` および `/api` 不使用）。
+  - `app/src/main/java/jp/essential/app/feature/account/SessionManager.kt` / `AuthRepository.kt` / `AccountRepository.kt` / `AccountServiceLocator.kt`: `Mutex` 単一更新（期限60秒前／401 `invalid_token` で1回のみ、応答紛失時は古い値で再試行せず `SessionExpired`）、Chat 権限/鍵未作成/鍵未復元/利用可能の厳密区別、最短60秒間隔同期＆`429` 停止。
+  - `app/src/main/java/jp/essential/app/MainActivity.kt`: App Links `/android/callback` 受信処理を追加（URL非ログ出力、`intent.data = null` で再利用防止）。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountScreens.kt`: 契約 1.0.0 準拠へ更新（パスワード直接入力フォーム・独自2FA設定を撤去し、外部システムブラウザ PKCE 認可、`account` / `account chat` 選択、プロフィール置換保存、端末解除・全解除、ログアウトと鍵破棄の別操作案内へ統一）。
+  - `app/src/main/java/jp/essential/app/feature/chat/EssentialChatScreen.kt`: Chat 全状態（未認証 / scopeなし / 権限なし / 鍵未作成 / 復旧コードによる端末内鍵復元 / 相手一覧 / 安全番号 / 暗号化DM送受信・既読・送信取消 / 60秒同期・429停止）へ更新。
+  - `app/src/test/java/jp/essential/app/feature/account/AccountSystemTest.kt`: `MockWebServer` による全受入テスト 5 グループを実装。
+- **検証結果（JDK 23 / `subst Q:` / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **BUILD SUCCESSFUL**（**5/5 PASS**、失敗0・エラー0）
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**（`emulator-5554` インストール・`essential_account_v1_login.png` 目視確認済み）
+  - `:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0件**）
+- **未実施・報告事項**:
+  - 本番 `ACCOUNT_ORIGIN` ホスト・リリース署名証明書の公開 SHA-256 指紋は未確定のため、App Links 実機検証・本番サーバー接続は未実施。
+  - `ANTIGRAVITY_HANDOFF.md` 推奨の `AppAuth-Android` はダミー独自スキーム混入回避のため未導入とし、システムブラウザ + `PkceHelper` + `AppLinkCallbackValidator`（App Links 固定）で RFC 7636/8252 要件を満たしている（仕様確認点として報告）。
+## 2026-12-25 JST (追補31) — `shared-contracts 1.1.0` 差分照合および管理者端末解除時の受入テスト追加
+- **差分確認（`1.0.0` → `1.1.0` 全 10 ファイル）**:
+  - `1.1.0` の変更は Web 全体管理画面（`/v1/manage`）専用（`devices` / `revoke_device` / `cancel_invite` 追加、`list` に `chat_count`・`self`・`owner`・`invite_until` 追加、`grant` に任意の `expected` 追加）。
+  - Android 側の認可・トークン更新・API 経路・暗号化形式・権限境界は `1.0.0` と完全同一であり、`/v1/manage` は引き続き Android から呼び出さない。
+  - `ANTIGRAVITY_HANDOFF.md` 追記「管理者が Android 端末を解除した場合は既存アクセストークンと更新系列が無効になる」の挙動を既存 `SessionManager` が満たしていることを確認。
+- **変更内容**:
+  - `app/src/main/java/jp/essential/app/feature/account/AccountModels.kt`: `SHARED_CONTRACTS_VERSION` を `"1.1.0"` へ更新（コメント整合）。
+  - `app/src/test/java/jp/essential/app/feature/account/AccountSystemTest.kt`: `adminRevokedDeviceInvalidatesAccessAndRefreshAndTransitionsToSessionExpired`（`401 invalid_token` → `400 invalid_grant` で 1 回のみ更新試行後に `SessionExpired` / `ChatAccessState.SignedOut` へ遷移し、認証情報のみ削除して復旧済み Chat 鍵は保持）を追加。
+- **検証結果（JDK 23 / `subst Q:`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **BUILD SUCCESSFUL**（**6/6 PASS**、失敗0・エラー0）
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Lint Error/Fatal **0件**）
+- **未実施**:
+  - 本番 `ACCOUNT_ORIGIN` ホスト・リリース署名証明書の公開 SHA-256 指紋確定後の App Links / 本番接続検証、コミット / push / リリース公開は未実施。
+## 2026-12-25 JST (追補32) — `shared-contracts 1.4.0`（`1.2.0` / `1.3.0` / `1.4.0`）準拠の履歴ページング・返信引用・ローカル検索・ログイン通知・ブロック対応
+- **根拠資料**: `D:\#AI開発\ブラウザ\Webサイト\Essential Chat\shared-contracts`（`VERSION` = `1.4.0`、`CHANGELOG.md` 等の変更差分を `1.1.0` と照合）。
+  - `1.2.0`: `POST /v1/chat` `sync` に任意の `history`、`from` / `before`（排他、`1..9007199254740991`）、`page: {older, newer, firstUnread}` 応答を追加。既読は現在ページに `firstUnread` が含まれる場合のみ送信。
+  - `1.3.0`: 暗号化前 JSON に任意の `reply: {id, text}` を追加（外側 API・鍵・AAD・暗号文形式は不変）。検索は端末内 NFKC 小文字部分一致（最大 5 ページ・クエリや既読は非送信）、静的画像プレビューは端末内で上限判定・縮小描画・解放。
+  - `1.4.0`: `GET /v1/me` に `loginAlerts: [{source, label, born}]` を追加、`POST /v1/login-alerts {source}` を追加（端末解除とは別操作）、`POST /v1/chat` に `block` / `unblock` と `sync.blocked` を追加（相手が `users` から消えたら会話・検索・キャッシュを閉じる）。
+- **変更内容**:
+  - `app/src/main/java/jp/essential/app/feature/account/AccountModels.kt`: `SHARED_CONTRACTS_VERSION` を `"1.4.0"` へ更新し、`LoginAlert`、`AccountMe.loginAlerts`、`BlockedPeerInfo`、`ChatPageInfo`、`ChatSyncResponse.page` / `.blocked`、`ChatReplyReference`、`DecryptedChatPayload.reply`、`ChatAccessState.Ready.blocked` を追加。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountCrypto.kt`: `encryptDmText` / `decryptDmMessage` の `reply` 対応、`formatReplyExcerpt`（連続空白圧縮＋先頭80コードポイント）、`normalizeForSearch`（NFKC＋小文字）、`isPreviewImageAllowed` およびプレビュー上限・`MAX_SAFE_JSON_INT` 定数を追加。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountApi.kt`: `acknowledgeLoginAlert`（`POST /v1/login-alerts`）、`chatSync` の任意 `history` / `before` / `from` および `page` / `blocked` パース、`chatBlock` / `chatUnblock`、`AccountMe.loginAlerts` パースを追加。
+  - `app/src/main/java/jp/essential/app/feature/account/SessionManager.kt`: `acknowledgeLoginAlert`、`blockPeer`、`unblockPeer`、`syncAndDecryptPeerPage`、`searchPeerHistoryLocal`（最大 5 ページ・初回一致で停止・既読非送信）、`sendEncryptedDm(..., reply)` を追加し、`syncChatDirectory` で `blocked` を `ChatAccessState.Ready` へ受け渡し。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountRepository.kt`: 上記の新規 API・`reply` 引数を UI 層へ公開。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountScreens.kt`: `AccountHubContent` に `loginAlerts` カード（`label` プレーンテキスト表示・時刻・`確認済みにする` と `この端末を解除` の別操作ボタン）を追加。
+  - `app/src/main/java/jp/essential/app/feature/chat/EssentialChatScreen.kt`: `blocked` 一覧と解除、`users` 消失時の会話クローズ、履歴ページング（`古い履歴`・`最新へ`・`未読へ`・`すべて既読` 確認）、`requestGeneration` ガード、`firstUnread` 基準の自動既読、返信引用・タップジャンプ、ローカル検索バー、ブロック確認ダイアログ、上限付き静的画像プレビュー（PNG/JPEG/GIF/WebP、最大 1600px、`recycle()`）を実装。
+  - `app/src/test/java/jp/essential/app/feature/account/AccountSystemTest.kt`: `contracts120to140HistoryReplySearchLoginAlertsAndBlockFlow` を追加。初回実行時に `syncReq.body.readUtf8()` を 2 回呼んでいたテスト側の不備で失敗（行 476）したため、ローカル変数 `syncBody` に 1 回だけ読み出す形（および `blockReq` / `unblockReq` のパス検証付き）に修正。
+- **検証結果（JDK 23 / `subst Q:`）**:
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**（初回実行の `packageDebug` まで成功、その後はテストファイルのみ修正）
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **BUILD SUCCESSFUL**（**7/7 PASS**、failures=0、errors=0、skipped=0）
+  - `:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0件**、Warning 368件）
+- **未実施・報告事項**:
+  - 本番 `ACCOUNT_ORIGIN` ホスト・リリース署名証明書の公開 SHA-256 指紋（`/.well-known/assetlinks.json`）は未確定。
+  - 実サーバー疎通、Web 生成テスト鍵での相互復号、実機/エミュレータでの `1.4.0` UI 画面確認は未実施。
+  - `AppAuth-Android` はダミー独自スキーム混入回避のため引き続き未導入（システムブラウザ + `PkceHelper` + `AppLinkCallbackValidator` で App Links 固定）。
+  - コミット / push / リリース公開は未実施。
+## 2026-12-25 JST (追補33) — `shared-contracts 1.5.0` 差分照合と契約バージョン定数更新
+- **根拠資料**: `Essential-Account-contracts-1.5.0-20261225-144641.zip` 内 `shared-contracts/` 全 10 ファイル（`D:\#AI開発\ブラウザ\Webサイト\Essential Chat\shared-contracts` と全ファイル SHA-256 一致）。
+- **差分確認（`1.4.0` → `1.5.0`）**:
+  - `1.5.0` の変更は Web 管理画面専用 `POST /v1/manage` の `list` 応答への `current` 追加および後続要求での任意 `current` 照合（不一致時 403 `access_denied`）のみ。
+  - Android 側の Bearer API・E2EE・認可フローは変更なし（`AccountApi.kt` が `/v1/manage`・`/api` を呼ばないことも再確認済み）。
+- **変更内容**:
+  - `app/src/main/java/jp/essential/app/feature/account/AccountModels.kt`: 先頭コメントと `SHARED_CONTRACTS_VERSION` を `"1.5.0"` へ更新。
+- **検証結果（JDK 23 / `subst Q:`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **BUILD SUCCESSFUL**（**7/7 PASS**、failures=0、errors=0、skipped=0）
+- **未実施**:
+  - `assembleDebug` / `lintDebug` は定数・コメント更新のみのため再実行省略（追補32時点で通過済み）。
+  - 本番 `ACCOUNT_ORIGIN` ホスト・リリース署名証明書 SHA-256 指紋（`/.well-known/assetlinks.json`）、実サーバー疎通、Web 生成テスト鍵相互復号、実機/エミュレータ画面確認、コミット / push / リリース公開は未実施。
+## 2026-12-25 JST (追補34) — Codex・Antigravity 相互引き継ぎ体制の確認と Android 側資料整備
+- **確認した資料（`D:\#AI開発\ブラウザ\Webサイト\Essential Chat`）**:
+  - `TEAM.md`、`TEAM_STATE.md`（世代 1 ／ 分担 ／ 共有仕様 `1.5.0`）、`AGENTS.md`、`GEMINI.md`、`ANTIGRAVITY.md`、`history.md` を全件確認。
+- **変更内容（Android 側の引き継ぎ資料のみ・担当範囲およびコード変更なし）**:
+  - `ANDROID_HANDOFF.md`: 第9節「Codex・Antigravity 相互引き継ぎ運用（`TEAM.md` / `TEAM_STATE.md`）」を追加し、`TEAM_STATE.md`・`TEAM.md` の保存場所、通常分担／Codex上限到達時の全担当切替／制限解除時の返却待ち・受領手順、競合防止、絶対制約（既存機能・E2EE・完全無料・支払い方法登録不要・招待制最大5名・外部公開禁止・機密非記録）、検証コマンド、および第3〜6節が1.0.0統合前ドラフトを含む旨の注記を明記。
+  - `AGENTS.md`: Essential Account / Essential Chat 連携作業前に `TEAM_STATE.md`・`TEAM.md`・`ANDROID_HANDOFF.md` 第9節を確認する旨を1行追記。
+- **触れていないもの（厳守）**:
+  - `D:\#AI開発\ブラウザ\Webサイト\Essential Chat` 配下の全ファイル（`TEAM_STATE.md` を含む）、`shared-contracts/`、Android 実装コード、Git 履歴は一切変更なし。
+  - 外部公開・課金設定変更・支払い方法登録・push は未実施。
+## 2026-12-25 JST (追補35) — Codex 利用上限到達による全担当引き継ぎ（世代 2）と相互復号・App Links 照合
+- **体制切替**: `D:\#AI開発\ブラウザ\Webサイト\Essential Chat\TEAM_STATE.md` を **世代 1（分担）→ 世代 2（全担当）** へ更新（停止中プロセス・ポート 4186 待ち受けなしを確認）。
+- **Web 側検証（一時DB・Node.js v25.2.1）**:
+  - `node test.mjs`、`node smoke.mjs`、`node account-test.mjs`、`node release-check.mjs`、`python -X utf8 release-test.py`、`python -X utf8 browser-test.py`（全17項目、JDK 23）→ **すべて PASS**。
+- **Web Crypto ⇄ Android 実 `AccountCrypto.kt` 双方向相互復号検証（`scratch/` 一時検証）**:
+  - Web Crypto 生成の Alice/Bob P-256 鍵ペア・バックアップ復元、誤復旧コード・誤 `pub` AAD・改ざんタグ拒否、安全番号一致（`bird-v1:`）、テキスト DM・`1.3.0` 返信引用・添付メタデータ（ファイル名サニタイズ＋`reply`）・2 チャンク（`file:n`）・誤 AAD / 誤チャンク番号拒否、および Android 実 `AccountCrypto.encryptDmText` → Web Crypto 復号（plain / reply / 誤 AAD 拒否）→ **全項目 PASS（不具合0件）**。
+- **App Links・`applicationId` 照合**:
+  - `client_id`（`essential-android`）、`redirect_uri`（`/android/callback`）、`autoVerify="true"`、`cleartextTrafficPermitted="false"`、`AppLinkCallbackValidator` が `account.mjs` と一致。
+  - 改善候補（コード未変更）: `app/build.gradle.kts` の `ACCOUNT_ORIGIN` ビルド時検証強化、`MainActivity.kt` の `host` 事前確認、`formatReplyExcerpt` の `trim()` 差、`ANDROID_HANDOFF.md` 第 3〜6 節の旧ドラフト整理。
+- **未変更・禁止事項**:
+  - 実装コード・DB・共有仕様・公開設定への変更なし。外部公開・課金・支払い方法登録・push 未実施。正式ホスト・リリース署名指紋・実サーバー疎通・実機・実時間14時間・Cloudflare 契約/残量は未確認。
+## 2026-12-25 JST (追補36) — 世代 2 防御強化・引用抜粋統一・`ANDROID_HANDOFF.md` 1.5.0 整理（1〜4）
+- **変更内容**:
+  - `app/build.gradle.kts`: `ACCOUNT_ORIGIN` のビルド時検証を強化（`https`、ホスト必須、`rawUserInfo == null`、`port == -1 || port == 443`、`rawPath` 空、`rawQuery == null`、`rawFragment == null`、空白なし）。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountModels.kt`: `AccountEndpointConfig.init` に `uri.rawUserInfo == null` 検証を追加しビルド時検証と一致化。
+  - `app/src/main/java/jp/essential/app/MainActivity.kt`: App Links `/android/callback` 受信時に `AccountEndpointConfig(BuildConfig.ACCOUNT_ORIGIN)` で `scheme`/`host`/`port`/`path` を事前一致確認（URL 非ログ出力・`intent.data = null` を維持）。
+  - Web `D:\#AI開発\ブラウザ\Webサイト\Essential Chat\public\conversation.js`: `snippet` に `.trim()` を追加し Android `AccountCrypto.formatReplyExcerpt` と完全一致化。
+  - `ANDROID_HANDOFF.md`: 第 2〜6 節・第 8 節の `1.0.0` 前ドラフト記述を `shared-contracts 1.5.0` 現行構成へ整理。
+- **検証結果**:
+  - Web（一時DB・Node.js v25.2.1）: `test.mjs`、`smoke.mjs`、`account-test.mjs`、`release-check.mjs`、`release-test.py`、`browser-test.py`（全 17 項目）→ **すべて PASS**。
+  - Android（JDK 23 / `subst Q:`）: `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"`（**7/7 PASS**）、`:app:assembleDebug`、`:app:lintDebug`（Error/Fatal **0 件**）→ **BUILD SUCCESSFUL**。
+- **未実施**:
+  - 本番 `ACCOUNT_ORIGIN`・リリース署名 SHA-256 指紋、実サーバー疎通、実機確認、実時間 14 時間、Cloudflare 契約・残量確認、外部公開・課金・支払い方法登録・push は未実施。
+## 2026-12-25 JST (追補37) — 世代 2 ローカル準備 A-1〜A-5 完了
+- **A-1（Web 残り回帰）**: `admin-test.py`、`settings-test.py`、`transfer-test.py --fallback`（14,000,017 B）、`transfer-test.py --large`（500,000,000 B）→ **すべて PASS**（Miniflare 未導入のため `worker-test.mjs` は未再実行）。
+- **A-2（Android UI 監査・磨き込み）**:
+  - `app/src/main/java/jp/essential/app/feature/chat/EssentialChatScreen.kt`: DM ヘッダーを `戻る` / `相手名` / `検索(閉じる)` / `操作`（`DropdownMenu`: 安全番号を照合・ブロック）に整理しモバイル幅での相手名潰れと破壊操作の過剰露出を解消。検索実行ボタンを `探す`・結果解除を `結果を解除` にして重複ラベルを解消。入力プレースホルダの冗長説明を削除（`検索語` / `メッセージ`）。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountScreens.kt`: 未確定ホスト時メッセージ短縮、`プロフィール` 行のサブテキストを実値（`state.me.displayName`）へ変更。
+  - エミュレータは本セッションのシェル起動で常駐せず未起動・本番ホスト未確定のため、新 UI の実写スクリーンショット確認は未取得。
+- **A-3（恒久テスト整備）**:
+  - `app/src/main/java/jp/essential/app/feature/account/AccountModels.kt`: `!allowLoopbackForTests && (uri.port != -1 && uri.port != 443)` を拒否しビルド時検証と完全一致化。
+  - `app/src/test/resources/account/webcrypto_interop_vector.json`: Web Crypto（`public/app.js` 同一方式）生成の使い捨てテストベクターを配置（秘密情報ではない）。
+  - `app/src/test/java/jp/essential/app/feature/account/AccountSystemTest.kt`: `accountOriginValidationRejectsInvalidOrigins` と `webCryptoFixedVectorRoundTripsWithRealAccountCrypto` を追加（**9/9 PASS**）。
+- **A-4（残機能設計）**: `ANDROID_HANDOFF.md` 第 10 節に v1 / v2 切り分け案を追記。
+- **A-5（バックアップ ZIP）**: `D:\#AI開発\ブラウザ\Webサイト\Essential Chat - backups\Essential-Chat-gen2-ready-20261225-151559.zip`（64 ファイル、`.sha256` / `.manifest` 付き、一時展開照合 Mismatch 0、SHA-256 `5261d182e3796a3ab2c60dd4b988c8e303a27295a8a193cd482d9790fb4ebca1`）。
+- **検証結果（JDK 23 / `subst Q:`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **9/9 PASS**（failures=0 / errors=0 / skipped=0）
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**
+  - `:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、Warning 368 件）
+- **未実施**: 外部公開・課金・支払い方法登録・push・実 DB 変更・エミュレータ実写確認・`worker-test.mjs`（Miniflare）。
+## 2026-12-25 JST (追補38) — Essential Chat 公開完了後の最大人数 5 人 → 10 人変更に伴う引き継ぎ整合
+- Web 限定公開（`https://essential-chat.abokadoon.workers.dev`）と初回管理者登録・`OWNER_CODE` 削除が完了したため、ユーザー指示により Web 側の Chat 所属最大人数を 5 人 → 10 人へ変更。
+- Android 側変更: `ANDROID_HANDOFF.md` 第 9 節の記述を `最大 5 名` → `最大 10 名` へ更新（Android 実装コードおよび `shared-contracts 1.5.0` の変更なし）。
+## 2026-12-25 JST (追補39) — Essential Account UI 完成磨き込み・`ACCOUNT_ORIGIN` 設定・`emulator-5554` 実写確認
+- **変更内容**:
+  - `app/build.gradle.kts`: `ACCOUNT_ORIGIN` 既定値を `https://essential-chat.abokadoon.workers.dev` へ更新（検証ルールは維持）。
+  - `app/src/main/java/jp/essential/app/feature/account/AccountScreens.kt`:
+    - `AccountSettingsEntryCard`: 未ログイン・期限切れの状態ラベルを簡潔化。
+    - 内部用語・開発者文言を除去（`PKCE（S256）`、`契約 1.0.0`、`scope: ...`）。
+    - `AccountSignInContent` / `AccountSecurityContent`: 確定ホスト時にシステムブラウザで `/settings` を開く `Web 版を開く` / `Web 版で設定を開く` ボタンを追加。
+    - `AccountDevicesContent`: 登録端末 0 件の空状態を追加、時刻表示をシンプル化。
+    - `AccountSecurityContent`: チャット鍵状態（復元済み / 未復元 / 未作成 / 権限なし / 未許可 / 制限中 / 確認エラー / 未確認）を正確に判定表示。
+    - `AccountProfileEditContent`: ラベルを `表示名` に簡潔化（16 文字以上でカウンター表示）。
+    - 角丸 `28.dp`・パディング `20〜22.dp`・カード間隔 `12.dp` を統一。
+- **検証結果（JDK 23 / `subst Q:` / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **9/9 PASS**
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**
+  - `:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**）
+  - `emulator-5554`（`x86_64`）へ `app-x86_64-debug.apk` をインストール・SHA-256 一致確認（`d78f8efff72b9ce7998e13bc6a408f9a07b3c601eb70df8e5b250ebf32b141e1`）。
+  - `chat_tab_v15.png` / `account_login_v15.png` を撮影・目視確認（背景透けゼロ・本番ルック・4 タブ均等・ボタン視認性良好）。
+- **未実施（次の結合ステップ）**:
+  - サーバー側の `ACCOUNT_ORIGIN` 設定および `/.well-known/assetlinks.json` 配信（現在は `/v1/me`・`/v1/authorize` が 503、`.well-known/assetlinks.json` が 404）。許可後に `release-check.mjs` 更新と同時に反映して実結合テストを実施予定。
+## 2026-12-25 JST (追補40) — 本番 `ACCOUNT_ORIGIN` / `assetlinks.json` 有効化と App Links `verified` 確認
+- ユーザー許可のもと、Cloudflare Worker `essential-chat` へ `ACCOUNT_ORIGIN`（`https://essential-chat.abokadoon.workers.dev`）を登録し、`worker.mjs` から `/.well-known/assetlinks.json`（`jp.essential.app.debug` 公開 SHA-256 指紋）を配信（`Current Version ID: 9f2c9e65-9565-4801-8758-2459cc30153d`）。
+- 本番応答: `GET /.well-known/assetlinks.json` → **200**、`GET /v1/me` → **401**、`GET /v1/authorize` → **400**、`GET /shared-contracts/VERSION` → **404**。
+- `emulator-5554` 検証: `pm verify-app-links --re-verify jp.essential.app.debug` → **`essential-chat.abokadoon.workers.dev: verified`**。
+- 未実施: 実際のブラウザログイン完走（認証情報の入力はユーザー本人操作）・DM 往復・リリース署名（`jp.essential.app`）の追加。
+## 2026-12-25 JST (追補41) — 本番 Cloudflare × `emulator-5554` 実 OAuth PKCE / App Links フル開通成功
+- **`account` スコープ（プロフィールのみ）完走**:
+  - `Essential Debug`（`jp.essential.app.debug`）→ `emulator-5554` Chrome 同意画面（`@emulator-dev`）→ `許可する` → App Links 自動復帰 → `/v1/token` 交換 → `/v1/me` 取得 → ログイン済み画面（`エミュレーター開発用` / `2 台登録中`）表示を確認（`account_signed_in_emu.png`）。
+- **`account chat` スコープ確認**:
+  - `Essential Chat を含めてサインイン` は Chrome 上で `{"error":"access_denied"}`（`account.mjs:252` の保護条件）。`@emulator-dev` の `Essential Chat` 権限または Web 側での「チャットの鍵を作成」（`user.pub`）が未完了のため仕様どおり拒否。
+- **デザイン調整候補として記録**:
+  - Web 同意画面 `/v1/authorize` のプライマリボタン背景（`button:first-child` セレクタ不具合でグレー表示）と、`access_denied` の日本語 HTML 案内化。
+- **未実施**: `@emulator-dev` の `Essential Chat` 権限/鍵設定後の `account chat` 開通・DM 往復・リリース署名 `jp.essential.app` 追加。
+## 2026-12-25 `/v1/authorize` 日本語エラー案内化・`button[value=allow]` 配色修正・原因確定
+- `account.mjs`: `GET /v1/authorize` の権限・鍵不足 403 時に、生 JSON ではなく原因別（Android 権限 / Chat 権限 / チャット鍵未作成）の日本語 HTML 案内＋`Web 版 Essential Chat を開く` ボタンを返すように改善（`POST` は従来どおり JSON `403 access_denied`）。あわせて同意画面の `button:first-child` を `button[value=allow]` に修正。
+- 検証・反映: `node release-check.mjs`、`python -X utf8 release-test.py`、`node test.mjs`、`node smoke.mjs`、`node account-test.mjs` → 全 PASS、`npx --yes wrangler@4 deploy` → **成功**（`Current Version ID: c7e5c7bb-7ddd-4013-84de-5cd0e163d8a3`）。
+- 実機確認（`emulator-5554` / `oauth_chat_reason.png`）: `@emulator-dev` は Android・Chat 権限ともに OK で、**「このアカウントのチャット鍵がまだ作成されていません」** のみが未完了と確定。
+## 2026-12-25 JST (追補42) — Essential Chat DM UI 刷新（参照画像準拠・右→左スワイプ返信・長押し詳細グリッド）
+- **変更内容（`app/src/main/java/jp/essential/app/feature/chat/EssentialChatScreen.kt`）**:
+  - 参照画像 1 枚目準拠のレイアウト: コンパクトヘッダー（戻る・相手名・検索・メニュー）、日付セパレータピル（`今日`/`昨日`/`M月d日(E)`）、相手アバター（連続送信時省略）、自分＝ソフトライムグリーン右寄せ（左外に縦積み `既読`＋時刻）／相手＝ダーク/ライト適応左寄せ（右外に時刻）、吹き出し内返信引用ブロック、下部ピル型入力バー＋送信ボタン。
+  - Progressive Motion 右→左スワイプ返信（`SwipeableReplyMessageRow`）: `pointerInput` + `detectHorizontalDragGestures` + `Animatable` + `graphicsLayer { translationX }` による GPU 追従、しきい値（`56.dp`）超過時の指数減衰抵抗、進行度連動リプライアイコン、しきい値到達時ハプティクス（`TextHandleMove`）、Spring 復帰（`dampingRatio = 0.78f`, `stiffness = MediumLow`）。
+  - 参照画像 2 枚目準拠の長押しアクショングリッド＋詳細パネル（`ChatMessageActionDialog`）: `combinedClickable`（`HapticFeedbackType.LongPress`）から 4 列グリッドポップアップを表示。動作する実機能のみ（`コピー`・`リプライ`・`詳細`・自分の `送信取消`・引用 `元へ移動`・画像添付 `プレビュー`）を配置。`詳細` では送信者・フル日時・ID・既読状態・サイズ・暗号方式（`AES-256-GCM (ECDH P-256)`）を表示。
+  - 既存 E2EE / API / ブロック / 履歴ページング / ローカル検索 / 安全番号照合 / 画像プレビュー / `requestGeneration` ガードは維持。
+- **検証結果（JDK 23 / `subst Q:` / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **9/9 PASS**（failures=0 / errors=0 / skipped=0）
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**）
+  - `emulator-5554` インストール・ローカル/端末 APK SHA-256 一致（`6b7c99c1bea491c6df30ac4752f148727de5f33d556986f8aad6046607d0aa2b`）。
+- **既知の軽微警告**: `LocalClipboardManager` の deprecation 警告（非ブロッキング）。
+- **未確認**: 実チャットルーム内の DM 送受信・スワイプ返信・長押しシートの実写操作確認（`@emulator-dev` のチャット鍵作成・ペア許可・`account chat` 認可完了後に実施予定）。
+## 2026-12-25 JST (追補43) — shared-contracts 1.6.0・Web/Android 機能拡充（モバイル下部タブ・自分のページ・プロフィール双方向同期・フレンドリンク/QR・管理者全員DM・ピン留め・端末保存・管理画面整理）
+- **shared-contracts 1.6.0**: `VERSION` / `CHANGELOG.md` / `PERMISSIONS.md` / `openapi.yaml` と Android `AccountModels.kt`（`SHARED_CONTRACTS_VERSION = "1.6.0"`）を同期更新。
+- **Web サーバー・フロント（`service.mjs`, `account.mjs`, `public/index.html`, `public/app.js`, `public/account.html`, `public/account.css`, `public/account.js`）**:
+  - スマホ幅（`<= 700px`）限定の下部タブバー（`自分のページ` 左 / `Chat` 右）。PC・タブレットは既存レイアウトを維持。
+  - 自分アイコン・名前行タップでプロフィール編集（スマホ: `自分のページ` タブ、PC/タブレット: `/settings`）を開く。
+  - フレンドリンク / QR コード交換（`op: 'friend_link'` 24時間・使い捨て / `op: 'friend_add'`）を実装。`chatRole === 'admin'` または `accountRole === 'admin'` は停止・鍵未作成・ブロックを除き全員と DM・在席表示可能。
+  - 相手リスト・メッセージのピン留め（端末内 `localStorage`）と、14日サーバー削除後の端末保存（`IndexedDB` `essential-chat-archive`、閲覧・JSON出力・削除）を実装。
+  - 管理画面（`/account`・Chat `管理` ダイアログ）に集計カード（表示中・Chat 利用枠 `n / 10 人` 進捗バー・要確認）、権限説明、危険操作領域（`#dangerZone`）を整備。
+- **Web 検証・デプロイ**:
+  - `node release-check.mjs`（配信元 18 項目・サーバー 3 本・API 1.6.0）→ **PASS**
+  - `python -X utf8 release-test.py` → **PASS**
+  - `node test.mjs` / `node smoke.mjs` / `node account-test.mjs` / `python -X utf8 admin-test.py` / `python -X utf8 browser-test.py`（17 項目）→ **全 PASS**
+  - `npx --yes wrangler@4 deploy` → 反映完了（`Current Version ID: 5c475208-99dd-4244-9f94-6715b9009ec9`）。
+  - 本番確認: `/` `/account` `/.well-known/assetlinks.json` → **200**、`/v1/me` → **401**、`/shared-contracts/VERSION` → **404**、`index.html` / `app.js` / `account.html` / `account.css` / `account.js` の SHA-256 一致。
+- **Android 実装（`AccountApi.kt`, `SessionManager.kt`, `AccountRepository.kt`, `AccountProfileSync.kt`, `AccountScreens.kt`, `EssentialChatLocalStore.kt`, `EssentialChatScreen.kt`, `backup_rules.xml`, `data_extraction_rules.xml`）**:
+  - `ProfileStore`（名前・アイコン）と `/v1/me` の双方向同期（`AccountProfileSync.kt`、`Essential の名前・アイコンを反映` ボタン、サーバー上限 32,768 文字内の PNG data URL 自動縮小）。
+  - `EssentialChatLocalStore.kt`（`MODE_PRIVATE`・バックアップ除外）による相手/メッセージのピン留めと端末内保存履歴（サーバーへ平文送信なし）。
+  - `EssentialChatScreen.kt`: `フレンド` ダイアログ（`zxing` QR 生成・リンクコピー・再発行・コード入力追加）、`保存履歴` ダイアログ、相手リストのピン留め並べ替え、DM メニューの `端末に保存`・`保存履歴`、長押しメニューの `ピン留め`/`ピン解除`、ヘッダー下ピン留めバナー（タップでジャンプ・`×` で解除）を追加。
+  - `AccountApi.kt`: `chatFriendLink` / `chatFriendAdd` のヘルパー呼び出しを `parseFailure` / `resp.textBody()` へ修正。
+- **Android 検証（JDK 23 / `subst Q:` / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **9/9 PASS**（failures=0 / errors=0 / skipped=0）
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 374 件）
+  - `emulator-5554` インストール・ローカル/端末 APK SHA-256 一致（`4f579731bd18bf3ca7d3a05112dcba5852a894a91d35129e690dd2faddcd00b4`）、起動確認済み（`verify_after_160.png`）。
+- **未確認・ユーザー操作待ち**: `@emulator-dev` の Web 側チャット鍵作成完了後の `account chat` 認可・実 DM ルーム内の全操作（スワイプ返信・長押し・フレンド追加・ピン留め・端末保存）の実写確認。リリース署名（`jp.essential.app`）は未設定。
+## 2026-12-25 JST (追補44) — アプリ更新・再起動時のアカウント自動復元修正（Link 維持・Chat/プロフィール即時反映）
+- **原因**: `essential_account_secure.xml`（トークン・チャット鍵）と App Links `verified` は更新後も維持されていたが、`MainActivity.onCreate()` で `restoreSession()` が呼ばれておらず、`EssentialAccountScreen` を開くまで未ログイン表示（`SignedOut`）になっていた。加えて `AndroidKeystoreSecureStorage` が `apply()` 非同期書き込みで、一時的な KeyStore 例外でも保存値を削除していた。
+- **修正内容**:
+  - `MainActivity.kt`: `handleIntent()` を `Boolean` 戻り値化し、App Links 受信時以外の起動時に `lifecycleScope.launch(Dispatchers.IO)` で `authRepository.restoreSession()` を自動実行。あわせて `authState` が `SignedIn` になった際に `AccountProfileSync.applyRemoteProfileToLocal` を自動実行。
+  - `SessionManager.kt`: `restoreMutex` を追加して起動時・各画面からの二重復元／二重更新を防止。復元成功かつ `chat` scope・権限あり時に `syncChatDirectory(force = false)` を自動実行し、Chat の `Ready` 状態まで即時復元。
+  - `SecureStorage.kt`: `putString` / `remove` を同期 `commit()` へ変更。復号失敗時は永久的な破損・鍵失効例外（`AEADBadTagException` / `BadPaddingException` / `IllegalArgumentException` / `InvalidKeyException` / `KeyPermanentlyInvalidatedException`）のみ破棄し、一時的な KeyStore 障害では保存済み認証情報を消さないよう保護。
+  - `EssentialChatScreen.kt`: `authState is AccountAuthState.Authenticating` の間は未ログイン画面ではなく「セッションを確認しています」を表示。
+  - `AccountSystemTest.kt`: `restoreSessionPersistsAcrossAppRestartAndRestoresChatState` 回帰テストを追加（アプリ更新後の別インスタンス復元・同時 3 回呼び出しで `/v1/me` 1 回・`ChatAccessState.Ready` 復元）。
+- **検証結果（JDK 23 / `subst Q:` / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **10/10 PASS**（failures=0 / errors=0 / skipped=0）
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 376 件）
+  - `adb install -r` 上書き更新・SHA-256 一致（`be4f117f18a60018f9af73a0e5f4aed59226ef9b12da91ed899d106d0359e33d`）・App Links `essential-chat.abokadoon.workers.dev: verified` 維持。
+  - 実機確認（`Essential Account` を開かず確認）: `Chat` タブに `ひで (@admin)` と `フレンド` / `保存履歴` が即表示（`verify_chat_restored.png`）、`プロフィール` タブに `エミュレーター開発用` が自動反映（`verify_profile_restored.png`）。
+## 2026-12-25 JST (追補45) — 通知（Webタブ開中・Android常時）・メッセージ内相手アイコン・相手プロフィール（管理者のみID＋自分専用表示名）・DM欄長押し通知オフ
+- **Web 版（`public/index.html`, `public/app.js`）**:
+  - **タブを開いている間の通知**: `Notification.permission === 'granted'` 時はバックグラウンドタブでも WebSocket/SSE 接続を維持し、初回シード後の新着メッセージ（ミュート済み・現在閲覧中の相手を除く）を通知（`#notifyHint` 許可導線付き）。クリックでタブへフォーカスし対象 DM を開く。
+  - **メッセージ欄の相手アイコン**: 受信メッセージ左にクリック可能な相手アイコン（連続送信時は省略）とヘッダーアイコン（`#headAvatar`）を表示。
+  - **相手プロフィール（`#peerProfileDialog`）**: アイコン／ヘッダー／長押しメニューから表示。アイコン・名前を確認でき、**管理者（`state.admin`）のみ `@uid` / `#id` を表示**。**「この端末での表示名」（`localStorage` `peerAliases:<meId>`）**で自分から見える画面のみ自由にリネーム・リセット可能（他者・相手には非反映）。
+  - **DM 欄長押しで通知オフ**: `pointerdown` 500ms 長押し・PC 右クリック（`contextmenu`）で `#peerActionDialog` を開き、通知オフ/オン（`localStorage` `mutedPeers:<meId>`）・プロフィール表示・ピン留めを切替。ミュート中は `通知オフ` バッジを表示し通知・未読バッジを抑制。
+- **Web 検証・デプロイ**:
+  - `release-check.mjs` / `release-test.py` / `test.mjs` / `smoke.mjs` / `account-test.mjs` / `admin-test.py` / `browser-test.py`（全 17 項目）→ **全 PASS**。
+  - `npx --yes wrangler@4 deploy` → **成功**（`Current Version ID: 0ff84aaf-9732-40b4-81ab-79d06ce45b18`）。本番 `index.html` / `app.js` HTTP 200・SHA-256 一致。
+- **Android 版（`EssentialChatLocalStore.kt`, `EssentialChatNotificationHelper.kt` [NEW], `EssentialChatNotifyJobService.kt` [NEW], `AndroidManifest.xml`, `MainActivity.kt`, `EssentialApp.kt`, `EssentialChatScreen.kt`）**:
+  - **通知**: Android 8+ `NotificationChannel("essential_chat_messages", IMPORTANCE_HIGH)`、Android 13+ `POST_NOTIFICATIONS` 許可バナー、フォアグラウンド全タブでの 60 秒周期新着監視、および外部課金/Firebase 不要の **`JobScheduler`（15 分周期・`NETWORK_TYPE_ANY`・`setPersisted(true)`）**によるバックグラウンド／終了後の新着チェック（通知タップで `Chat` タブ直行）。
+    - ロック画面プライバシー配慮で本文や鍵情報は通知に出さず、表示名（カスタム名優先）と定型文のみ通知。
+  - **相手プロフィール（`ChatPeerProfileDialog`）**: DM ヘッダー・メッセージ内アイコン・一覧アイコン・長押しメニューから表示。管理者（`account == Admin || chat == Admin`）のみ `@uid` / `#id` を表示。端末内カスタム表示名（`peer_aliases`）と通知トグルを提供。
+  - **DM 欄長押し（`ChatPeerActionDialog`）**: `combinedClickable` 長押しで通知オフ/オン（`muted_peers`）・プロフィール・ピン留めを切替。ミュート中はベル斜線アイコンと `通知オフ` 表示。
+  - **UI 仕上げ**: 実機スクショでダイアログ角丸過大によるタイトル干渉を検出し、`ChatFriendDialog` / `ChatArchiveDialog` / `ChatPeerActionDialog` / `ChatPeerProfileDialog` に `RoundedCornerShape(24.dp)` を明示適用。
+- **Android 検証（JDK 23 / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **10/10 PASS**
+  - `:app:lintDebug`（初回指摘の `nm.notify` `MissingPermission` を明示チェック＋`SecurityException` 捕捉で修正）→ **Error/Fatal 0 件**
+  - 最終 `:app:assembleDebug` → **BUILD SUCCESSFUL**、インストール SHA-256 一致（`cfb044f815a94e4356c9d9d6d5c71652039edbad5489e5cc5bd4df0d38419a69`）
+  - `dumpsys jobscheduler` で `EssentialChatNotifyJobService`（`47001`, `PERIODIC PERSISTED`）登録を確認。
+  - 実機スクショ: `verify_chat_notif.png`（通知許可バナー）、`verify_longpress_fixed.png`（長押しメニュー）、`verify_profile_dialog.png`（相手プロフィール・管理者ID表示・カスタム名編集）。
+- **制約・今後**: タスクキル／Doze 状態からの数秒以内の完全即時プッシュは Firebase（FCM Spark 無料枠）連携が別途必要（現在は OS 標準 `JobScheduler` 15 分周期＋フォアグラウンド 60 秒周期で無料・依存追加なし運用）。
+## 2026-12-25 JST (追補46) — Essential Chat Android 極限低電力化（見た目維持・7 項目の電力削減）
+- **課題**: 前回追加した `MainActivity.kt` の常時 `while(true)` ポーリング（バックグラウンド停止なし）と `EssentialChatScreen.kt` の二重ループ、背景 Job の 2 リクエスト実行（`/v1/me`＋`/v1/chat`）、`HttpURLConnection` の毎リクエスト切断（TLS 再ハンドシェイク）、通知未許可時の Job 登録、PNG アイコン毎回復号などが不要な電池消費要因となっていた。
+- **実装した 7 項目の最適化（UI の見た目は一切変更なし）**:
+  1. **バックグラウンド／画面オフ時はポーリング完全停止（`MainActivity.kt`）**: `repeatOnLifecycle(Lifecycle.State.STARTED)` へ移行し、画面非表示・オフ時は通信ループを即時停止。復帰時のみ 1 回確認。
+  2. **二重ポーリング解消＋適応型同期間隔（`MainActivity.kt`, `EssentialChatScreen.kt`, `EssentialChatNotificationHelper.kt`）**: `EssentialChatScreen` 側の `while(true)` を撤去し単一ループへ集約。Chat タブ表示中 `60秒`（省電力/充電外20%未満: `120秒`）、他タブ表示中 `180秒`（省電力/低電池: `300秒`）へ自動調整。
+  3. **オフライン・画面消灯・429 時の起床回避（`EssentialChatNotificationHelper.kt`, `MainActivity.kt`）**: `ConnectivityManager`（検証済み接続）と `PowerManager.isInteractive` を事前確認し、通信不能時は TLS/無線起床を行わない。
+  4. **背景 Job の 1 リクエスト省電力化（`SessionManager.kt`, `AccountRepository.kt`, `EssentialChatNotifyJobService.kt`）**: `/v1/me` を経由せず `/v1/chat` のみを 1 回照会する `checkChatUnreadBackground()` を追加し、無線起床時間・通信量を半減。フォアグラウンド中や省電力モード 30 分未満はスキップ。
+  5. **JobScheduler フレックス集約＋通知未許可時の自動解除（`EssentialChatNotificationHelper.kt`, `EssentialChatScreen.kt`）**: `setPeriodic(15分, 5分フレックス)` で OS が他アプリと無線起床をバッチ集約可能に変更。Android 13+ で `POST_NOTIFICATIONS` 未許可の間は Job を解除し無駄な起床をゼロ化。
+  6. **HTTP Keep-Alive 再利用（`AccountApi.kt`）**: 正常応答時は `conn.disconnect()` を呼ばずストリームクローズで接続プールへ返却し、TLS 再ハンドシェイク電力を削減。
+  7. **不要な PNG 再デコード／SharedPreferences 読み出し排除（`AccountProfileSync.kt`, `EssentialChatNotificationHelper.kt`）**: アバター data URL ハッシュキャッシュで未変更時の Base64/Bitmap デコードとファイル書き込みを省略。未読 0 件時の通知判定も即リターン化。
+- **回帰テスト追加（`AccountSystemTest.kt`）**: `checkChatUnreadBackgroundUsesSingleChatRequestAndRespectsCooldown`（`/v1/me` 0 回・`/v1/chat` 1 回・60 秒以内クールダウンで再通信なし）。
+- **検証結果（JDK 23 / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **11/11 PASS**（failures=0 / errors=0 / skipped=0）
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 386 件）
+  - インストール・SHA-256 一致（`3d95287583c11d51f791acc81cab42de1f484c8eaf190dbc0e9957505dbfd874`）、App Links `verified` 維持、実機スクショ（`verify_lowpower_chat.png`）で見た目変化なしを確認。
+  - `dumpsys jobscheduler` で通知未許可時のアクティブ Job なし（履歴のみ）を確認。
+## 2026-12-25 JST (追補47) — 未読通知バッジ（Web タブ／PWA・Android ボトムバー／アプリアイコン）＆ Android 相手一覧の最新メッセージ表示
+- **Web 版（`public/index.html`, `public/app.js`）**:
+  - モバイル下部タブ `Chat`（`#tabChatBadge`）に未読数ピルバッジ（`#e11d48`, `99+` 上限）を追加。
+  - `updateUnread()` でミュート済み相手を未読合計から除外し、`document.title`・`navigator.setAppBadge(total)`・`#tabChatBadge` を同時同期。ミュート切替直後も即時更新。
+  - 検証・反映: `release-check.mjs` / `release-test.py` / `test.mjs` / `smoke.mjs` / `browser-test.py`（17 項目）→ **全 PASS**、`npx --yes wrangler@4 deploy` → **成功**（`Current Version ID: 9f0e8cc7-9ac4-49fb-980a-fcf2aecd71aa`）、`index.html` / `app.js` 本番 HTTP 200・SHA-256 一致。
+- **Android 版（`EssentialChatLocalStore.kt`, `EssentialChatNotificationHelper.kt`, `EssentialApp.kt`, `EssentialChatScreen.kt`）**:
+  - **ボトムナビ `Chat` タブ未読バッジ**: `EssentialApp.kt` で `chatState` と `EssentialChatNotificationHelper.badgeRevision` を購読し、ミュート除外後の合計未読数を `EssentialNavigationBar` の `BadgedBox` に赤ピルバッジ（`#E11D48`, `99+` 上限）で表示。
+  - **アプリアイコン未読バッジ**: `EssentialChatNotificationHelper.kt` で各通知に `setNumber(peer.unreadCount)`・`setGroup` を設定し、サイレントなサマリー通知（`SUMMARY_ID = 10_000`, `setGroupSummary(true)`, `setNumber(totalUnread)`）でランチャーバッジへ合計未読数を反映。既読化・ミュート時は対象通知およびサマリーを即キャンセル。
+  - **相手一覧の名前下に最近の会話メッセージ表示**: `EssentialChatLocalStore.kt` に `saveLastPreview` / `getAllLastPreviews`（バックアップ除外 `MODE_PRIVATE`）を追加。DM 画面で最新ページ復号時・または相手一覧表示時に未キャッシュ／新着のある相手だけ 1 回最新ページを取得（`read` は送らず既読化しない）して 1 行プレビュー＋時刻（当日 `HH:mm` / 過去日 `M/d`）を表示。未読時は文字を濃く太めにし、赤ピル未読数バッジを表示。
+- **検証結果（JDK 23 / `emulator-5554`）**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **11/11 PASS**（failures=0 / errors=0 / skipped=0）
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 388 件）
+  - インストール・SHA-256 一致（`c8a5d083bd759b8447223654e7dd562318e32cf248f385b60beff398849c26f8`）、App Links `verified` 維持、実機スクショ `verify_preview_badge.png` で確認。
+## 2026-12-25 JST (追補48) — Android トーク一覧 UI 刷新（参照画像準拠: ヘッダー・検索ピル・フィルタ・丸アバター右下ピンバッジ・右揃え時刻＆未読バッジ）
+- **変更内容（`app/src/main/java/jp/essential/app/feature/chat/EssentialChatScreen.kt`）**:
+  - **コンパクトヘッダー**: 左に `トーク`、右に統一線幅の Canvas アイコン列（`保存履歴`・`更新`・`フレンド追加`・`アカウント`、すべて実動作）。
+  - **ピル型検索バー**: 表示名（カスタム名優先）・元の名前・`@uid`・最新メッセージ本文でリアルタイム絞り込み（クリア `×` 付き）。
+  - **フィルタピル**: `すべて` / `未読` / `ピン`（ライトは黒ピル白文字、ダークは白ピル黒文字）。
+  - **統合ガラス一覧カード**: 単一 `readableGlassCard(24.dp)` 内に細い区切り線で整理。左 `48.dp` 丸アバター（ピン留め時は右下に `#3B82F6` 丸型ピンバッジをオーバーレイ）、中央に太字名前＋1 行最新メッセージ（未読時は強調表示）、右上に時刻（当日 `HH:mm` / `昨日` / `M/d`）・右下に赤ピル未読数バッジ（`#E11D48`）。
+  - 行長押しメニュー（`通知をオフにする` / `プロフィール・表示名を変更` / `ピン留めする`）およびアバタータップでの相手プロフィール表示を維持。
+- **検証結果（JDK 23 / `emulator-5554`）**:
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 388 件）
+  - インストール・SHA-256 一致（`29e7af16ba270cc6826682d958c1f65536313c86a0fd0fcc2fe6f0e5ca1cab39`）
+  - 実機スクショ確認: `verify_talk_redesign.png`（`トーク`・検索ピル・フィルタピル・`ひ / ひで / Hi / 09:57` のクリーンな配置を確認）。
+## 2026-12-25 JST (追補49) — Android リプライ UI・URL リッチリンクプレビュー・トーク画面真っ黒背景遷移＆カスタム背景画像設定
+- **新規ヘルパー（`app/src/main/java/jp/essential/app/feature/chat/EssentialChatLinkPreview.kt`）**:
+  - URL 抽出（`http`/`https`）・YouTube ID 抽出（`youtu.be` / `watch?v=` / `shorts` / `embed` / `live`）。
+  - SSRF 防止（`localhost`・ループバック・リンクローカル・プライベート IP・認証情報・独自ポートを拒否）、Cookie/トークン非送信、Essential Chat サーバー非経由（E2EE 維持）。
+  - `org.jsoup:jsoup:1.18.3` による `og:title` / `og:description` / `og:image` 取得（タイムアウト 5s・512KB 上限・YouTube は `hqdefault.jpg` フォールバック）。
+  - 省電力メモリ LRU キャッシュ（メタ 48 件・負キャッシュあり、サムネイル 16 件・長辺最大 720px）。
+- **トーク背景画像保存（`EssentialChatLocalStore.kt`, `EssentialApp.kt`, `EssentialChatScreen.kt`）**:
+  - `getChatBackgroundPath` / `saveChatBackgroundFromUri`（`filesDir/essential_chat_bg.jpg`、長辺最大 1920px・JPEG q=88） / `clearChatBackground` / `chatBgRevision: StateFlow<Int>` を追加。
+  - **設定画面（`EssentialApp.kt`「ホームの背景」直下）**に「トーク背景」カード（黒背景デフォルト表示／画像選択／`黒背景に戻す`）を追加。トーク画面右上 `≡` メニューからも変更・リセット可能。
+  - **トーク画面への滑らかな真っ黒切り替え**: `AnimatedContent` 遷移を `FastOutSlowInEasing`（DM 開始: `fadeIn 260ms + slide 320ms`／終了: `fadeOut 220ms + slide 260ms`）へ調整し、DM ルーム背景をデフォルト純黒（`Color.Black`、カスタム画像設定時は `Crop`＋控えめダークスクリム）へ変更。
+- **リプライ UI・URL リンクプレビュー（`EssentialChatScreen.kt`）**:
+  - **リプライ（参照画像 2 枚目準拠）**: 吹き出し上部に丸型ミニアバター（`28.dp`）＋太字送信者名（`自分`/相手表示名）＋1 行引用抜粋＋全幅水平区切り線。
+  - **リンク（参照画像 1 枚目準拠）**: `LinkAnnotation.Url` で URL を下線付きリンク化（タップでブラウザ起動）。その下に吹き出し同色の角丸プレビューカード（`16:9` サムネイル・YouTube 時は中央白再生ボタン・太字タイトル 2 行・説明文 2 行）を表示。
+- **検証結果（JDK 23 / `emulator-5554`）**:
+  - `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 392 件）
+  - インストール・SHA-256 一致（`8d98362782bdaea9a59849f8517f117443c16eb652de4ecfa9178b38f9b4889a`）
+  - 実機スクショ確認: `verify_dm_black.png`（真っ黒背景の DM 画面表示を確認）。
+- **未確認**: 実メッセージへの URL 送信・YouTube サムネイルカード・リプライ吹き出しの実写確認、およびカスタム画像選択後の表示確認。
+## 2026-12-25 JST (追補50) — Android/Web 添付バー（＋ファイル＆写真/動画専用・カメラ/音声なし）・サーバー E2EE 添付アップロード・Web UI 全面 Android 統一（PC/タブレット横長/スマホ）
+- **サーバー（`service.mjs`, `account.mjs`）**:
+  - `/v1/chat` に E2EE チャンク添付アップロード対応を追加（`op: 'upload'` 予約・`POST /v1/chat?f=<uuid>&n=<idx>` `application/octet-stream` バイナリ `part` 最大 `2,000,028B`・`op: 'send'` 任意 `f` 指定）。平文・鍵はサーバー非送信。
+- **Android 版（`AccountCrypto.kt`, `AccountApi.kt`, `SessionManager.kt`, `AccountRepository.kt`, `EssentialChatScreen.kt`）**:
+  - `generateAttachmentSecretBase64` / `encryptAttachmentChunk` / `encryptAttachmentMessage` および `chatUploadReserve` / `chatUploadChunk` / `sendEncryptedAttachment`（2MB チャンク AES-256-GCM AAD `<file>:<idx>`、上限 50MB、進捗通知付き）を実装。
+  - **入力バー刷新（参照画像準拠）**: **`＋`**（`OpenDocument("*/*")` ファイル添付）・**写真/動画フォルダ専用アイコン**（`PickVisualMedia(ImageAndVideo)`）・**暗色ピル入力**（`#262830`）・**送信ボタン**（入力時 `#8BD785`）。**カメラ・音声入力ボタンなし**。
+  - **純黒/カスタム背景トーク画面の視認性向上**: `DisposableEffect` でトーク画面表示中のみステータスバー文字色を白に自動切替し、離脱時に元へ戻す。
+  - **ビルド修正**: `loadPage()` 参照順を `reloadCounter` 方式で解消。
+- **Web 版（`public/index.html`, `public/app.js`）— PC・タブレット横長・スマホ共通 UI 統一**:
+  - 左ペイン（`aside`）: `トーク` ヘッダー、ピル検索バー（`検索`）、フィルタピル（`すべて` / `未読` / `ピン`）、`46px` 丸アバター右下 `#3B82F6` ピンバッジ、名前下の最新メッセージ（`localStorage` キャッシュ）、右揃え時刻・`#E11D48` 未読数ピル。
+  - 右ペイン（`section`）: 純黒背景（`#000000`）のトーク画面＆未選択画面、暗色ヘッダー（`#0c0d10`）、ライムグリーン自分吹き出し（`#9BE293` / `#11181C`）・暗色相手吹き出し（`#23262E`）、ミニアバター＋太字送信者名＋全幅区切り線のリプライ表示、URL 下線リンク化＆YouTube サムネイル再生ボタンカード（XSS 安全）、**`＋`（ファイル）＆写真/動画専用（`accept="image/*,video/*"`）ボタン付き暗色ピル入力バー**（カメラ・音声入力なし）。
+- **検証・反映結果**:
+  - Web: `release-check.mjs` / `release-test.py` / `test.mjs` / `smoke.mjs` / `account-test.mjs` / `admin-test.py` / `browser-test.py`（17 項目）→ **全 PASS**、`npx --yes wrangler@4 deploy` → **成功**（`Current Version ID: 2484af58-fa1f-4349-92af-b474da57b54f`）、`index.html` / `app.js` 本番 HTTP 200・SHA-256 一致。
+  - Android（JDK 23 / `emulator-5554`）: `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **11/11 PASS**、`:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 392 件）、インストール SHA-256 一致（`d838c04660c18dd932c631ea55bbc5baca1c1e8887dc1c80d745ebb0e2d08d4d`）。
+  - 実機スクショ確認（`verify_composer_dark.png`）: ユーザー設定の夜景トーク背景が更新後も保持され、白ステータスバー文字・リプライ吹き出し（`自分`/`ひで`）・暗色入力バー（`＋`＋写真/動画アイコン＋`メッセージ`＋送信）を確認。
+## 2026-12-25 JST (追補51) — フレンド追加欄の接続済みフレンド一覧（Android/Web）・VectorDrawable SVG リロードボタン・Progressive Motion 細部アニメーション
+- **Android 版（`app/src/main/res/drawable/ic_chat_refresh.xml` [NEW], `EssentialChatScreen.kt`）**:
+  - **SVG リロードアイコン**: 崩れていた手描き Canvas `ChatRefreshGlyph` を削除し、対称 24x24 パスの VectorDrawable XML（`ic_chat_refresh.xml`）へ差し替え。タップ時は `Animatable`＋`spring(dampingRatio = 0.72f, stiffness = 260f)` で滑らかに 360° 回転。
+  - **フレンド追加欄の接続済み一覧（`ChatFriendDialog`）**: `LazyColumn` 内に QR／リンクコピー・再発行・コード入力追加と並べて `つながっているフレンド（N人）` 一覧を表示（アバター・表示名・管理者は `@uid`）。行タップでそのまま該当 DM を開く。
+  - **Progressive Motion 強化**: フィルタピル（押下スケール `0.94f`・色補間 `180ms FastOutSlowInEasing`）、トーク行の段階的出現（`18ms` ステップ・`spring`）＆押下スケール（`0.982f`）、送信ボタンの色補間＆スプリングポップ（`0.91f`〜`1.03f`）、QR コード表示の `AnimatedVisibility`。
+- **Web 版（`public/index.html`, `public/app.js`）**:
+  - `#friendDialog` 内に `つながっているフレンド（N人）` 一覧（`#connectedFriends`）を追加し、タップで対象 DM を開くよう対応。
+  - `cubic-bezier(0.22, 1, 0.36, 1)` による押下スケール・フィルタ色補間・メッセージ出現アニメーション（`@keyframes msgIn`）・`prefers-reduced-motion: reduce` 対応を追加。
+- **検証・反映結果**:
+  - Web: `release-check.mjs` / `release-test.py` / `test.mjs` / `smoke.mjs` / `browser-test.py`（17 項目）→ **全 PASS**、`npx --yes wrangler@4 deploy` → **成功**（`Current Version ID: 03e7f539-8b59-491f-95a1-f6cb36287759`）、`index.html` / `app.js`（エッジ反映後）SHA-256 一致。
+  - Android（JDK 23 / `emulator-5554`）: `:app:assembleDebug`・`:app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0 件**、warnings 392 件）、インストール SHA-256 一致（`5a46e48c99c595393e0890a2de56c6879984dceb803b78c263a30eeaf85fe8e4`）。
+  - 実機スクショ確認: `verify_svg_reload.png`（SVG リロードアイコン）、`verify_friend_dialog.png`（フレンド追加ダイアログ＋接続済み一覧）。
+## 2026-12-25 JST (追補52) — Essential アイコン自動Web同期・Web横スワイプリプライ・ライト/ダークテーマ切替（Web既定ライト / Android標準白黒）・左右対称UI＆縦線バグ修正
+- **Android アプリ内アイコン・名前の Web 版自動同期（`AccountProfileSync.kt`, `MainActivity.kt`, `EssentialApp.kt`）**:
+  - これまで手動同期ボタン押下時しか `/v1/me` へ送信されなかった問題を解消。
+  - `AccountProfileSync.applyRemoteProfileToLocal()` が「サーバー側 `avatar == null` かつローカル画像あり」を検出して `true` を返すよう変更し、`pushLocalProfileToServer()` を追加。
+  - `MainActivity.kt`（起動・`SignedIn` 受信時）で未登録画像を自動アップロードし、`EssentialApp.kt` のプロフィール画像保存（`saveCroppedImage`）・名前確定（`onDone`）・画像削除／絵文字戻し（`onClearImage`/`onIconSelected`）からも `/v1/me` へ即時自動反映。
+- **Android デフォルトトーク背景（ライト＝白・ダーク＝黒）＆対称 UI（`EssentialChatScreen.kt`, `EssentialApp.kt`）**:
+  - カスタム背景画像未設定時、ライトモードは純白（`Color.White`）、ダークモードは純黒（`Color.Black`）をデフォルト背景に変更。ステータスバー文字色（`isAppearanceLightStatusBars`）・ヘッダー・入力バー・日付ピル・相手吹き出し・リンク色・時刻色もライト/ダーク完全対応。
+  - 設定画面／DM メニューのリセット文言を `標準背景に戻す` に統一。
+  - コンポーザー欄の左（`＋`・ギャラリー）と右（送信）をすべて `40.dp × 40.dp` に統一し、上下区切り線を追加、`ChatSendGlyph` を丸ボタン内で光学的中央に微調整。
+- **Web 版（`public/index.html`, `public/app.js`, `public/conversation.js`）**:
+  - **ライト／ダークテーマ切替（既定ライトモード）**: `:root` にライト既定（純白トーク背景 `#ffffff`）、`html[data-theme="dark"]` にダーク（純黒トーク背景 `#000000`）のトークンを定義し、自動ダーク上書き `@media(prefers-color-scheme:dark)` を廃止。サイドバーヘッダー（月／太陽 SVG ボタン）・自分のページ（`表示テーマ` セグメント）・アカウント設定ダイアログから切替可能（`localStorage['essentialChatTheme']` 永続化）。
+  - **スマホ横スワイプ（右→左）リプライ**: `Pointer Events`＋`touch-action: pan-y`＋指数減衰ゴム抵抗（閾値 `56px` / 最大 `80px`）＋右側丸型返信インジケーター（`.swipeReplyBadge`）＋バイブフィードバックを実装。`conversation.js` に `replyToId(id)` を公開して再利用。
+  - **左右対称 UI・統一 SVG アイコン・入力欄右端の縦線バグ修正**: 下部 `<style>` で競合していた `footer{flex-wrap:wrap;gap:4px}` と `#send{padding:11px 13px}` を撤去。`#draft` に `overflow: hidden; scrollbar-width: none`＋`resizeDraft()` 自動伸縮を追加し縦線を完全解消。ヘッダー（テーマ切替・フレンド追加・設定・管理／戻る・検索・ブロック）とコンポーザー（`40px × 40px` 統一＋紙飛行機アイコン光学的中央補正 `translate(-1px, 1px)`）を左右対称に整備。
+- **検証・反映結果**:
+  - Web: `release-check.mjs` / `release-test.py` / `test.mjs` / `smoke.mjs` / `browser-test.py`（17 項目）→ **全 PASS**。
+  - Web デプロイ: `npx --yes wrangler@4 deploy` → `Current Version ID: a947858d-4c02-471c-9e39-65521d56be05`（CLI exit 1 だが、`index.html`・`app.js`・`conversation.js` すべて本番 HTTP 200・SHA-256 **一致**を確認）。
+  - Playwright 実レンダリング確認: `verify_web_desktop_light.png`, `verify_web_desktop_dark.png`, `verify_web_mobile_list_light.png`, `verify_web_mobile_dm_light.png`, `verify_web_mobile_dm_dark.png`, `verify_web_mobile_swipe_reply.png`（`SWIPE_REPLY_OK`, `THEME_DEFAULT_AND_TOGGLE_OK`, 500ms後 `transform: none`・`scrollLeft: 0`）。
+  - Android（JDK 23 / `emulator-5554`）: `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **11/11 PASS**、`:app:assembleDebug :app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0**、既存Warning 392）。
+  - `app-x86_64-debug.apk` インストール SHA-256 一致（`56875556a539f67813e6d18c86495b8040a5e88f68e523ddd21ff1e1f0760328`）、App Links `verified` 維持、実機スクショ確認（`verify_android_talk_list.png`, `verify_android_dm_updated.png`）。
+## 2026-12-25 JST (追補53) — アプリ内二段階認証（TOTP）・パスワード管理・所有者（u=1）全最上位権限・招待/フレンドリンクの Essential アプリ最優先起動
+- **サーバー（`account.mjs`, `service.mjs`）**:
+  - **所有者（`u=1`）最上位権限統一**: `register(q, u)` および `migrate(q)` で `u=1` の `accountRole` / `chatRole` / `androidRole` / `windowsRole` をすべて `admin` に昇格（既存 DB も起動時に自動昇格）。`/v1/me` に `owner: (u===1)`, `two_factor`, `has_password` を後方互換追加。
+  - **アプリ内セキュリティ API `POST /v1/security`**: Bearer 認証必須（Cookie/Origin 拒否）で `op: 'enable_otp'` / `'disable_otp'` / `'set_password'` を実装。TOTP は `service.mjs` の `totp()` をコールバック注入で共有（循環参照ゼロ・再利用拒否 `409 otp_replayed`・5回失敗で5分ロック `429 rate_limited`）。設定／解除時は操作中の確認済み端末を維持し、他 `nativeSessions`・`authCodes` のみ `invalidateOthers()` で失効。
+  - **Web 版 2FA 維持**: 既存の Web 版 `/settings`・`#prefs` の二段階認証はそのまま維持（所有者も含め Web／アプリ両方で利用可能）。
+- **Web 版（`public/index.html`, `public/app.js`）**:
+  - Android ブラウザで招待リンク（`/#<code>`）を開いた場合、`intent://`（`S.browser_fallback_url` 付き）による **「Essential アプリで開く」** ボタンを最上段に表示し、未導入時はそのままブラウザで続行できる導線を追加。
+- **Android 版（`AndroidManifest.xml`, `MainActivity.kt`, `AccountModels.kt`, `AccountApi.kt`, `SessionManager.kt`, `AccountRepository.kt`, `AccountScreens.kt`）**:
+  - **アプリ最優先 App Links**: `path="/"` の `android:autoVerify="true"` `intent-filter` と `<queries>`（`https` `BROWSABLE`）を追加。招待リンクは Essential アプリを最優先起動して確認ダイアログを表示し、続行時は自己再入ループを防いで外部ブラウザへ渡す。フレンドリンク（`#friend-...`）はアプリ内完結で Chat タブへ移動＋フレンド追加を実行。
+  - **アプリ内二段階認証・パスワード管理**: `AccountSecurityContent` を全面拡張し、外部 Web 遷移なしで QR コード生成（`zxing`）・セットアップキー手動コピー・6桁コード入力による TOTP 有効化／無効化、および `SecureRandom` 生成パスワードの発行／コピー／無効化を実装（Web 版設定リンクも補助として維持）。
+  - **所有者最上位バッジ**: `AccountSignedInContent` に `me.isOwner` 時の `所有者・最上位` バッジと全サービス権限一覧を表示。
+  - **エラー文言**: `AccountErrorMapper` に `invalid_otp`・`otp_replayed` の日本語文言を追加。
+- **検証・反映結果**:
+  - Web: `release-check.mjs` / `release-test.py` / `test.mjs` / `smoke.mjs` / `account-test.mjs`（所有者全 `admin`・`/v1/security` 2FA/パスワード・使い回し拒否テスト追加） / `browser-test.py`（17 項目）→ **全 PASS**。
+  - Web デプロイ: `npx --yes wrangler@4 deploy` → `Current Version ID: 67bcf842-0c5b-428f-a895-e7eec675c360`。本番 `index.html`（`986d1006...`）・`app.js`（`f374efde...`）SHA-256 **一致**、`/v1/security` → `401`（稼働＆Bearer保護確認）。
+  - Android（JDK 23 / `emulator-5554`）: `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **11/11 PASS**、`:app:assembleDebug :app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0**、Warning 395）。
+  - `app-x86_64-debug.apk` インストール SHA-256 一致（`29f90f2c67c3ec09f01c332174054cb4be81cd4fa69b3c079d2d7df74a6b32d0`）、App Links **`essential-chat.abokadoon.workers.dev: verified`**。
+  - 実機スクショ確認: `verify_invite_applink.png`（招待リンクで Essential アプリ最優先起動＋確認ダイアログ）、`verify_account_overview.png`、`verify_inapp_security.png`（アプリ内二段階認証＆パスワード管理カード）。
+## 2026-12-25 JST (追補54) — Android トーク画面開閉時の下部タブバー「水滴・表面張力（メニスカス吸収／復元）」モーション実装
+- **状態連動（`EssentialChatScreen.kt`, `EssentialApp.kt`）**:
+  - `EssentialChatScreen` に `dmBottomPadding` と `onRoomOpenChanged: (Boolean) -> Unit` を追加し、`activePeer != null && chatState is ChatAccessState.Ready` の開閉状態を `EssentialApp` の `isChatDmOpen` へ通知（別タブ移動時は自動で `false`）。
+  - DM ルーム表示中は入力バーをシステムナビゲーションバー直上（`dmBottomPadding = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()`）へ配置し、タブバー消失後の余白・重なりを完全解消。
+- **水滴・表面張力モーション（`EssentialApp.kt`: `LiquidDropletNavBarContainer`）**:
+  - 単一の連続パラメータ `absorb: Animatable<Float>` で GPU 合成（`graphicsLayer`）駆動。連打・途中反転でも現在位置と速度を引き継ぎジャンプしない。
+  - **開くとき（`0f → 1f`、`spring(dampingRatio = 0.88f, stiffness = 195f)`）**:
+    - Phase A（`0.00..0.46`）: 重力風に加速落下しつつ体積保存で縦にわずかに伸びる（`scaleY: 1.0 → 1.18`, `scaleX: 1.0 → 0.90`）。
+    - Phase B（`0.46..1.00`）: 底面接地（`TransformOrigin(0.5f, 1.0f)`）後に表面張力で横へ広がりながら薄く潰れて吸い込まれる（`scaleX: 0.90 → 1.46`, `scaleY: 1.18 → 0.06`、終盤で `alpha: 1 → 0`）。
+  - **戻るとき（`1f → 0f`、`spring(dampingRatio = 0.70f, stiffness = 225f)`）**:
+    - 底面の液膜から中央へ凝集し、縦伸びしながら浮上した直後にわずかな弾性オーバーシュートで定位置へ収束。
+  - **底面メニスカス（液膜）描画**: `0.28f..0.96f` の間に `Canvas` ベジェ曲線でガラス調の液膜リップルを描画し、広がり／凝集をタブバーの `scaleX` と完全同期。
+  - **タッチ透過・モーション軽減対応**: `absorb > 0.08f && hidden` でセマンティクス除外、`>= 0.992f` でツリーから外してヒット領域完全解放。`ValueAnimator.areAnimatorsEnabled()` が無効時は即 `snapTo()`。
+- **検証・実機確認（JDK 23 / `emulator-5554`）**:
+  - `:app:assembleDebug :app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0**、既存Warning 395）。
+  - `app-x86_64-debug.apk` インストール SHA-256 一致（`cf9fd15fff10d6ea64b2a9aec9a0a00b77e74c050665cf1943e6671ddcc6edc6`）。
+  - 連続フレーム実機スクショ確認: `verify_droplet_1_list.png`（通常浮遊）、`verify_droplet_2_open_mid.png`（開く途中）、`verify_droplet_3_dm_open.png`（完全吸収・入力バーが画面下端に綺麗に配置）、`verify_droplet_4_close_mid.png`（戻る途中・下端から液滴が浮かび上がる瞬間）、`verify_droplet_5_restored.png`（完全復元）。
+## 2026-12-25 JST (追補55) — Web 版フレンドリスト表示＆「入力中…」3点アニメーションバブル表示
+- **Web 版フレンドリスト（`public/index.html`, `public/app.js`）**:
+  - サイドバーに **`トーク｜フレンド N`** セグメント切替（`#listModeTabs`）を追加し、PC・タブレット・スマホすべてで独立したフレンドリストを表示可能に。
+  - フレンドリストには `つながっているフレンド（N人）`・`追加` ボタン・丸アバター（画像同期済み PNG 対応）・オンライン緑丸ドット・ピン留め優先＋五十音順ソート・通知オフ表示・`入力中…`／`オンライン` 状態・プロフィールアイコンボタン・検索連動絞り込みを実装。
+  - モバイル「自分のページ」（`#mePanel`）にも **`フレンドリスト`（人数＋クイック一覧）** カードを追加。
+- **Web 版「入力中…」3点アニメーションバブル（`public/index.html`, `public/app.js`）**:
+  - 既存の WebSocket / SSE `activity:` プロトコルを再利用（サーバー追加負荷ゼロ・無料枠保護維持）し、トーク画面下部に **相手アバター＋跳ねる3点ドット（`typingWave`）＋`<相手名> が入力中…`** の `#typingIndicator` バブルを表示。
+  - フレンドリスト各行のサブテキストにもリアルタイムで `入力中…` を反映。`prefers-reduced-motion: reduce` 対応、`choose(id)` 時に即時リセット。
+- **検証・反映結果**:
+  - `release-check.mjs` / `test.mjs` / `smoke.mjs` / `browser-test.py`（17項目）→ **全 PASS**。
+  - Playwright 実画面確認: `FRIEND_COUNT: 2`、`TYPING_LABEL: 花子 が入力中…`、`verify_web_friends_light.png`、`verify_web_typing_light.png`、`verify_web_typing_dark.png`。
+  - 本番デプロイ: `npx --yes wrangler@4 deploy` → `Current Version ID: d33e0a34-3454-48a5-92a9-31558ebb18da`。
+## 2026-12-25 JST (追補56) — Web 版の時間・既読配置を Essential Android 統一＋自分のプロフィールに自分の ID 表示
+- **Web 版の時間・既読・日付ピル（`public/index.html`, `public/app.js`）**:
+  - 日付境界に中央揃えの日付ピル（`今日` / `昨日` / `M月d日(E)`）を追加。
+  - 自分の吹き出し（右）は **左横・下揃え** に上段 `既読`・下段 `HH:mm`、相手の吹き出し（左）は **右横・下揃え** に `HH:mm` を配置し、Essential Android と完全一致させた。
+  - 既存操作ボタン（`返信`・`ピン`・`取消`）は機能を維持し吹き出し下段 `.msgActions` へ整理。
+- **自分のプロフィール ID 表示（`account.mjs`, `public/index.html`, `public/app.js`, `public/settings.html`, `public/settings.js`）**:
+  - `personalSettings()` に数値 `id` を後方互換追加。
+  - PC（`/settings#profile`）: `自分のID` ボックス（`@<login_id> · 内部ID #<id>`）＋ `コピー` ボタンを追加。
+  - スマホ（`#mePanel`）: `@<uid> · ID #<id>` ＋ `IDコピー` ボタンを追加。
+- **検証・反映結果**:
+  - `release-check.mjs` / `test.mjs` / `smoke.mjs` / `account-test.mjs` / `browser-test.py`（17項目）→ **全 PASS**。
+  - Playwright 実画面確認: `PC_PROFILE_ID: @admin · 内部ID #1`、`verify_web_android_meta_light.png`、`verify_web_android_meta_dark.png`、`verify_web_own_profile_id_pc.png`。
+  - 本番デプロイ: `npx --yes wrangler@4 deploy` → `Current Version ID: e20b1b7c-f51c-46cd-9a32-21baa0da933a`。
+## 2026-12-25 JST (追補57) — Web タッチ横スワイプリプライ徹底修正（Touch Events passive:false）・アプリ承認による Web 版簡単ログイン（QR / ワンタップ）
+- **Web 版タッチ横スワイプリプライ修正（`public/index.html`, `public/app.js`）**:
+  - 従来の Pointer Events + `setPointerCapture` がスマホ実機ブラウザの `pan-y`／横戻りジェスチャーに奪われ `pointercancel` になっていた問題を修正。
+  - タッチ端末は `touchstart` / `touchmove`（`{passive: false}`＋水平方向ロック時に `e.preventDefault()`） / `touchend` / `touchcancel` で捕捉し、PC マウス・ペンは `pointerType !== 'touch'` で分離（二重発火ゼロ）。閾値を軽快な `48px`（最大 `80px`）へ調整し、ドラッグ中は `.msgSwipeTrack.dragging` で `user-select: none`。
+  - CDP 本物の `Input.dispatchTouchEvent` で `matrix(1, 0, 0, 1, -59.5, 0)`・返信丸バッジ `opacity: 1`・`#replyBar` 起動（`TOUCH_SWIPE_REPLY_OK`）を実証。
+- **アプリ承認による Web 版簡単ログイン（`account.mjs`, `service.mjs`, `public/index.html`, `public/app.js`, `AccountApi.kt`, `SessionManager.kt`, `AccountRepository.kt`, `MainActivity.kt`）**:
+  - **サーバー**: `webLoginTickets` テーブルを追加し、`account.mjs` に共通ハッシュ（base64url）を使う `createWebLoginTicket` / `findApprovedWebLoginTicket` / `consumeWebLoginTicket` と Bearer 認証必須 `POST /v1/web-login` を実装。`service.mjs` に `op: 'web_login_start'`（IP 制限・256bit ticket + poll_secret・5分期限）・`op: 'web_login_poll'`（承認済＆両ハッシュ一致時に単回削除して正規 HttpOnly Cookie 発行＋`noteLogin()`）を追加。
+  - **Web 版**: ログイン画面に **「Essential アプリでログイン」** カード（QRコード＋Android 同一スマホ用「このスマホのアプリで承認」リンク＋2.5秒自動ポーリング＋タブ非表示停止）を追加。
+  - **Android 版**: `MainActivity.kt` が App Links `#weblogin-<ticket>` を受信すると **「Web 版にログインしますか？」** 確認ダイアログを表示し、承認タップで `POST /v1/web-login` を実行。
+- **検証・反映結果**:
+  - Web: `release-check.mjs` / `test.mjs` / `smoke.mjs` / `account-test.mjs`（`web_login_start` → 承認 → Cookie 発行＋単回消費・二重承認409・誤secret拒否） / `browser-test.py`（17項目）→ **全 PASS**。
+  - Playwright 実画面・実タッチ確認: `verify_web_qr_login.png`、`verify_web_touch_swipe_mid.png`、`TOUCH_SWIPE_REPLY_OK`。
+  - 本番デプロイ: `npx --yes wrangler@4 deploy` → `Current Version ID: 47785d40-429e-428a-85ca-59327edc9b75`。本番 `index.html`（`bc027fca...`）・`app.js`（`2e00d04d...`）SHA-256 **一致**、`/v1/web-login` → `401`。
+  - Android（JDK 23 / `emulator-5554`）: `:app:testDebugUnitTest --tests "jp.essential.app.feature.account.*"` → **11/11 PASS**、`:app:assembleDebug :app:lintDebug` → **BUILD SUCCESSFUL**（Error/Fatal **0**、Warning 395）、`app-x86_64-debug.apk` SHA-256 一致（`f774f66a2d1333dbe6cfe8051f08db8cbcd5d254d81c90cdc4f57e17b0990a8b`）、実機スクショ `verify_android_weblogin_dialog.png` 確認。
+## 2026-12-25 JST (Release v0.9.2 / versionCode 48)
+- `app/build.gradle.kts` を `versionCode = 48` / `versionName = "0.9.2"` へ更新し、`.github/release-notes/v0.9.2.md` を作成。
+- 秘密情報スキャン（`SECRET_SCAN_CLEAN=True`）・全ユニットテスト `:app:testDebugUnitTest`（`BUILD SUCCESSFUL`）を通過。
+- コミット・タグ `v0.9.2` を `origin` へ push し、GitHub Actions `release.yml` による正式リリース公開（署名付き APK・`SHA256SUMS.txt`・`SIZE_REPORT.json`）を実行。

@@ -135,4 +135,83 @@ class HealthBarChartNavigationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("2026年12月16日〜22日").assertIsDisplayed()
     }
+
+    @Test
+    fun barChartSwipeSwitchesPeriodForWeekAndDayAndSelectedDragScrubs() {
+        val today = LocalDate.of(2026, 12, 22)
+        val records = listOf(
+            RunRecord("2026-12-12", steps = 12_345, distanceMeters = 8_600.0, calories = 300.0),
+            RunRecord("2026-12-15", steps = 9_876, distanceMeters = 6_900.0, calories = 240.0),
+            RunRecord("2026-12-21", steps = 5_432, distanceMeters = 3_800.0, calories = 130.0),
+            RunRecord("2026-12-22", steps = 8_765, distanceMeters = 6_100.0, calories = 210.0),
+        )
+
+        composeRule.setContent {
+            EssentialTheme(darkTheme = true) {
+                var period by remember { androidx.compose.runtime.mutableStateOf(HealthPeriod.Week) }
+                var offset by remember(period) { mutableIntStateOf(0) }
+                val chartData = remember(period, offset) {
+                    HealthAnalytics.buildChartData(records, HealthMetric.Steps, period, today, offset)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .padding(horizontal = 16.dp, vertical = 48.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    HealthPeriodSelector(
+                        selected = period,
+                        dark = true,
+                        onSelect = { period = it },
+                    )
+                    HealthBarChart(
+                        data = chartData,
+                        dark = true,
+                        onPeriodOffsetChange = { offset = it.coerceAtMost(0) },
+                    )
+                }
+            }
+        }
+
+        // 1) 週：未選択時に棒グラフの黒い部分を右スワイプ → 先週、左スワイプ → 今週
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月9日〜15日").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月16日〜22日").assertIsDisplayed()
+
+        // 2) 選択中は横ドラッグしても期間移動せず、バーの選択吹き出しが追従する
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput {
+            click(Offset(width * 0.5f, height * 0.6f))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("12,345").assertIsDisplayed()
+        composeRule.onNodeWithText("2026/12/12").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput {
+            swipeRight(startX = width * 0.5f, endX = width * 0.93f)
+        }
+        composeRule.waitForIdle()
+        // 右端（2026/12/15）へスクラブしても先週のまま変わらず、9,876 と 2026/12/15 が表示される
+        composeRule.onNodeWithText("9,876").assertIsDisplayed()
+        composeRule.onNodeWithText("2026/12/15").assertIsDisplayed()
+
+        // 3) 日：未選択時に棒グラフの黒い部分を右スワイプ → 前日、左スワイプ → 今日
+        composeRule.onNodeWithTag("health-period-日").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月22日").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月21日").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("health-bar-chart-canvas").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2026年12月22日").assertIsDisplayed()
+    }
 }

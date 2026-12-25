@@ -35,7 +35,8 @@ class DosukoiEngineTest {
         assertEquals(1..3, DosukoiRules.numberRangeForPlayerCount(4))
         assertEquals(0..3, DosukoiRules.numberRangeForPlayerCount(5))
         assertEquals(0..2, DosukoiRules.numberRangeForPlayerCount(6))
-        assertEquals(0..2, DosukoiRules.numberRangeForPlayerCount(10))
+        assertEquals(0..2, DosukoiRules.numberRangeForPlayerCount(15))
+        assertEquals(15, DosukoiRules.MAX_PLAYERS)
     }
 
     @Test
@@ -163,5 +164,143 @@ class DosukoiEngineTest {
         assertEquals(true, changed2)
         assertEquals(1, expired.players.size)
         assertNull(expired.players["p2"])
+    }
+
+    @Test
+    fun buildReconcilePatchEmitsRuleSafeMinimalPatches() {
+        val p1 = DosukoiPlayer("uid1", "太郎", "😊", isHost = true, joinedAt = 100L)
+        val p2 = DosukoiPlayer("uid2", "花子", "🌸", joinedAt = 200L)
+        val p3 = DosukoiPlayer("uid3", "次郎", "🔥", joinedAt = 300L)
+        val before = DosukoiRoomState(
+            hostId = "uid1",
+            createdAt = 100L,
+            gameStatus = "playing",
+            players = mapOf("uid1" to p1, "uid2" to p2, "uid3" to p3),
+            gameData = DosukoiGameData(
+                phase = DosukoiPhase.WORD,
+                starter = "uid1",
+                round = "r1",
+                char = "り",
+                total = 3,
+                answers = mapOf(
+                    "a1" to DosukoiAnswer("a1", "uid2", "りりり", "pending", 10L, mapOf("uid1" to "reject")),
+                ),
+            ),
+        )
+
+        // 1) 新規回答は個別フィールド4点のみ＋サーバータイムスタンプ（answerSequence非出力）
+        val withNewAns = before.copy(
+            gameData = before.gameData!!.copy(
+                answers = before.gameData!!.answers + (
+                    "a2" to DosukoiAnswer("a2", "uid1", "りんご", "pending", 20L)
+                ),
+            ),
+        )
+        val ansPatch = DosukoiRules.buildReconcilePatch(before, withNewAns, "uid1")
+        assertEquals("uid1", ansPatch.patch["gameData/answers/a2/peerId"])
+        assertEquals("りんご", ansPatch.patch["gameData/answers/a2/word"])
+        assertEquals("pending", ansPatch.patch["gameData/answers/a2/status"])
+        assertEquals(DosukoiRules.SERVER_TIMESTAMP, ansPatch.patch["gameData/answers/a2/timestamp"])
+        assertTrue(ansPatch.patch.keys.none { it.contains("answerSequence") || it.contains("phraseSequence") })
+
+        // 2) 却下確定時は即時パッチで status='rejected'、rejectedWords は2段目へ分離される
+        val voted = before.copy(
+            gameData = before.gameData!!.copy(
+                answers = mapOf(
+                    "a1" to DosukoiAnswer("a1", "uid2", "りりり", "pending", 10L, mapOf("uid1" to "reject", "uid3" to "reject")),
+                ),
+            ),
+        )
+        val reconciled = DosukoiRules.reconcile(voted)!!
+        val votePatch = DosukoiRules.buildReconcilePatch(before, reconciled, "uid3")
+        assertEquals("reject", votePatch.patch["gameData/answers/a1/votes/uid3"])
+        assertEquals("rejected", votePatch.patch["gameData/answers/a1/status"])
+        assertNull(votePatch.patch["rejectedWords/a1"])
+        assertEquals("りりり", votePatch.deferredRejectedWords["a1"])
+
+        // 3) 既に status='rejected' の状態からは即時で rejectedWords が生成される
+        val alreadyRejectedBefore = before.copy(
+            gameData = before.gameData!!.copy(
+                answers = mapOf(
+                    "a1" to DosukoiAnswer("a1", "uid2", "りりり", "rejected", 10L, mapOf("uid1" to "reject", "uid3" to "reject")),
+                ),
+            ),
+        )
+        val followUp = DosukoiRules.buildReconcilePatch(alreadyRejectedBefore, reconciled, "uid3")
+        assertEquals("りりり", followUp.patch["rejectedWords/a1"])
+        assertTrue(followUp.deferredRejectedWords.isEmpty())
+
+        // 4) 最終退出時は部屋メタデータごと null パッチを生成する
+        val solo = DosukoiRoomState(
+            hostId = "uid1",
+            createdAt = 100L,
+            gameStatus = "waiting",
+            players = mapOf("uid1" to p1),
+            rejectedWords = mapOf("a1" to "りりり"),
+        )
+        val lastExit = DosukoiRules.buildReconcilePatch(solo, null, "uid1")
+        assertTrue(lastExit.patch.containsKey("players/uid1"))
+        assertTrue(lastExit.patch.containsKey("hostId"))
+        assertTrue(lastExit.patch.containsKey("createdAt"))
+        assertTrue(lastExit.patch.containsKey("gameStatus"))
+        assertTrue(lastExit.patch.containsKey("rejectedWords"))
+    }
+
+    @Test
+    fun joinedOrderIndexAndRoomJsonMatchStrictSchema() {
+        val players = mapOf(
+            "z" to DosukoiPlayer("z", "Z", "😊", joinedAt = 200L),
+            "a" to DosukoiPlayer("a", "A", "🔥", joinedAt = 100L),
+            "b" to DosukoiPlayer("b", "B", "🌸", joinedAt = 100L),
+        )
+        assertEquals(0, DosukoiRules.joinedOrderIndex(players, "a"))
+        assertEquals(1, DosukoiRules.joinedOrderIndex(players, "b"))
+        assertEquals(2, DosukoiRules.joinedOrderIndex(players, "z"))
+
+        val room = DosukoiRoomState(
+            hostId = "a",
+            createdAt = 100L,
+            gameStatus = "playing",
+            players = players,
+            phrases = mapOf("uuid-1" to DosukoiPhraseMessage(id = "uuid-1", choice = 2, senderId = "a", atMillis = 500L)),
+            gameData = DosukoiGameData(phase = DosukoiPhase.DOSUKOI, starter = "a", round = "r1"),
+        )
+        val map = DosukoiRules.toRoomMap(room)
+        assertEquals(false, map.containsKey("phraseSequence"))
+        @Suppress("UNCHECKED_CAST")
+        val gameData = map["gameData"] as Map<String, Any?>
+        assertEquals(false, gameData.containsKey("answerSequence"))
+        @Suppress("UNCHECKED_CAST")
+        val phrases = map["phrases"] as Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val ph = phrases["uuid-1"] as Map<String, Any?>
+        assertEquals(false, ph.containsKey("seq"))
+        assertEquals(2, ph["choice"])
+        assertEquals("a", ph["sender"])
+        assertEquals(500L, ph["at"])
+        @Suppress("UNCHECKED_CAST")
+        val playersMap = map["players"] as Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val playerA = playersMap["a"] as Map<String, Any?>
+        assertEquals(100L, playerA["joinedAt"])
+    }
+
+    @Test
+    fun buildReconcilePatchDoesNotSendCountDuringDosukoiToNumberTransition() {
+        val p1 = DosukoiPlayer("uid1", "A", "😊", isHost = true)
+        val p2 = DosukoiPlayer("uid2", "B", "🔥")
+        val before = DosukoiRoomState(
+            hostId = "uid1",
+            gameStatus = "playing",
+            players = mapOf("uid1" to p1, "uid2" to p2),
+            gameData = DosukoiGameData(phase = DosukoiPhase.DOSUKOI, starter = "uid1", round = "r1"),
+        )
+        val after = DosukoiRules.reconcile(
+            before.copy(gameData = before.gameData!!.copy(phase = DosukoiPhase.NUMBER, char = "あ")),
+        )!!
+        val patch = DosukoiRules.buildReconcilePatch(before, after, "uid1")
+        assertEquals("あ", patch.patch["gameData/char"])
+        assertEquals(DosukoiPhase.NUMBER, patch.patch["gameData/phase"])
+        assertNull(patch.patch["gameData/count"])
     }
 }

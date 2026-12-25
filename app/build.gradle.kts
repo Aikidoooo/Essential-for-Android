@@ -1,3 +1,4 @@
+import java.net.URI
 import java.security.MessageDigest
 
 plugins {
@@ -7,6 +8,27 @@ plugins {
 }
 
 val updateRepository = providers.gradleProperty("UPDATE_REPOSITORY").orElse("").get()
+// 共通アカウントの固定HTTPS origin（末尾スラッシュなし）。
+val accountOrigin = providers.gradleProperty("ACCOUNT_ORIGIN")
+    .orElse("https://essential-chat.abokadoon.workers.dev")
+    .get()
+    .trimEnd('/')
+val accountUri = runCatching { URI(accountOrigin) }.getOrNull()
+    ?: error("ACCOUNT_ORIGIN の URL 形式が不正です。")
+require(
+    accountUri.scheme?.equals("https", ignoreCase = true) == true &&
+        !accountOrigin.contains(" ") &&
+        accountUri.rawUserInfo == null &&
+        !accountUri.host.isNullOrBlank() &&
+        (accountUri.port == -1 || accountUri.port == 443) &&
+        accountUri.rawPath.isNullOrEmpty() &&
+        accountUri.rawQuery == null &&
+        accountUri.rawFragment == null,
+) {
+    "ACCOUNT_ORIGIN はパス・クエリ・フラグメント・認証情報・独自ポートを含まない HTTPS オリジン（末尾 / なし）を指定してください。"
+}
+val accountHost: String = accountUri.host
+    ?: error("ACCOUNT_ORIGIN からホスト名を抽出できません。")
 // HyperOS向けの検証・配布はarm64に限定する。
 val hyperOsPackage = providers.gradleProperty("HYPEROS_PACKAGE").orElse("false").get().toBooleanStrict()
 val supportedAbis = if (hyperOsPackage) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
@@ -23,10 +45,14 @@ android {
         applicationId = "jp.essential.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 47
-        versionName = "0.9.1.β1"
+        versionCode = 48
+        versionName = "0.9.2"
         buildConfigField("boolean", "IS_XIAOMI_PACKAGE", hyperOsPackage.toString())
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
+        buildConfigField("String", "ACCOUNT_ORIGIN", "\"$accountOrigin\"")
+        buildConfigField("String", "ACCOUNT_CLIENT_ID", "\"essential-android\"")
+        buildConfigField("String", "ACCOUNT_REDIRECT_URI", "\"$accountOrigin/android/callback\"")
+        manifestPlaceholders["accountHost"] = accountHost
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -227,6 +253,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.7.6")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.6")

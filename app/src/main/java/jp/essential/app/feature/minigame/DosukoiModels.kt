@@ -29,6 +29,7 @@ internal data class DosukoiPlayer(
     val selectedNumber: Int? = null,
     val hasSubmittedWord: Boolean = false,
     val status: String = "online",
+    val joinedAt: Long = 0L,
 )
 
 /** 提出された回答1件分の状態（投票情報を含む）。 */
@@ -44,9 +45,9 @@ internal data class DosukoiAnswer(
     val rejections: List<String> get() = votes.filterValues { it == "reject" }.keys.toList()
 }
 
-/** 定型文メッセージ1件分。 */
+/** 定型文メッセージ1件分（Web版新ルール互換: UUIDキー + choice/sender/at）。 */
 internal data class DosukoiPhraseMessage(
-    val seq: Long,
+    val id: String = "",
     val choice: Int,
     val senderId: String,
     val atMillis: Long,
@@ -62,7 +63,6 @@ internal data class DosukoiGameData(
     val numbers: Map<String, Int> = emptyMap(),
     val total: Int = 0,
     val answers: Map<String, DosukoiAnswer> = emptyMap(),
-    val answerSequence: Long? = null,
     val departedWords: Map<String, String> = emptyMap(),
     val loserId: String = "",
     val loserName: String = "",
@@ -77,7 +77,6 @@ internal data class DosukoiRoomState(
     val offline: Map<String, Long> = emptyMap(),
     val rejectedWords: Map<String, String> = emptyMap(),
     val phrases: Map<String, DosukoiPhraseMessage> = emptyMap(),
-    val phraseSequence: Long = 0L,
     val gameData: DosukoiGameData? = null,
 )
 
@@ -92,7 +91,10 @@ internal enum class DosukoiConnectionStatus {
 /** どすこい新システムの純粋ゲームルール・正規化・互換JSON変換。 */
 internal object DosukoiRules {
 
-    const val MAX_PLAYERS = 10
+    /** Firebase RTDB のサーバータイムスタンプ指定値（`org.json` 非依存の純粋表現）。 */
+    val SERVER_TIMESTAMP: Map<String, String> = mapOf(".sv" to "timestamp")
+
+    const val MAX_PLAYERS = 15
     const val OFFLINE_GRACE_MS = 30_000L
     const val PHRASE_TTL_MS = 10_000L
 
@@ -342,6 +344,201 @@ internal object DosukoiRules {
         )
     }
 
+    /**
+     * Web版 `FirebaseClient.buildReconcilePatch` と完全互換の最小差分パッチ生成。
+     * セキュリティルールの権限境界（`auth.uid`）に適合するパスのみを出力し、
+     * 確定前の `rejectedWords` は2段階パッチに分離できるよう `deferredRejected` として返す。
+     */
+    data class ReconcilePatchResult(
+        val patch: Map<String, Any?>,
+        val deferredRejectedWords: Map<String, String> = emptyMap(),
+    )
+
+    fun buildReconcilePatch(
+        before: DosukoiRoomState,
+        after: DosukoiRoomState?,
+        uid: String,
+    ): ReconcilePatchResult {
+        val patch = LinkedHashMap<String, Any?>()
+        val deferredRejected = LinkedHashMap<String, String>()
+        val afterPlayers = after?.players.orEmpty()
+        val beforePlayers = before.players
+        val isLastExit = after == null || afterPlayers.isEmpty()
+
+        if (isLastExit) {
+            if (uid in beforePlayers) {
+                patch["players/$uid"] = null
+                patch["offline/$uid"] = null
+            }
+            if (before.hostId.isNotEmpty()) patch["hostId"] = null
+            if (before.createdAt != null) patch["createdAt"] = null
+            if (before.gameStatus.isNotEmpty()) patch["gameStatus"] = null
+            if (before.gameData != null) patch["gameData"] = null
+            if (before.phrases.isNotEmpty()) patch["phrases"] = null
+            if (before.rejectedWords.isNotEmpty()) patch["rejectedWords"] = null
+            return ReconcilePatchResult(patch)
+        }
+
+        // 期限切れ・不在者の削除（offlineは本人の削除またはplayers不在時のみ許可）
+        for (id in beforePlayers.keys) {
+            if (id !in afterPlayers) {
+                patch["players/$id"] = null
+                if (id in before.offline) patch["offline/$id"] = null
+            }
+        }
+        for (id in before.offline.keys) {
+            if (id !in afterPlayers && id !in after.offline) {
+                patch["offline/$id"] = null
+            }
+        }
+
+        // ホスト引き継ぎ（旧ホストが退出済みの場合のみ）
+        if (before.hostId != after.hostId && before.hostId !in afterPlayers) {
+            patch["hostId"] = after.hostId
+        }
+
+        val effectiveHost = (patch["hostId"] as? String) ?: before.hostId
+        val amHost = effectiveHost == uid
+
+        // 2人未満の待機室復帰（ホスト権限）
+        if (before.gameStatus != after.gameStatus && amHost) {
+            patch["gameStatus"] = after.gameStatus
+        }
+        if (before.phrases.isNotEmpty() && after.phrases.isEmpty() && amHost) {
+            patch["phrases"] = null
+        }
+        if (before.gameData != null && after.gameData == null) {
+            if (amHost) patch["gameData"] = null
+            return ReconcilePatchResult(patch)
+        }
+
+        val bGame = before.gameData
+        val aGame = after.gameData ?: return ReconcilePatchResult(patch)
+
+        if (bGame == null) {
+            // 新規ラウンド開始（ホストのみ）
+            if (amHost) {
+                patch["gameData/phase"] = aGame.phase
+                patch["gameData/starter"] = aGame.starter
+                patch["gameData/round"] = aGame.round
+            }
+            return ReconcilePatchResult(patch)
+        }
+
+        // 次ラウンド開始（result → dosukoi）
+        if (aGame.phase == DosukoiPhase.DOSUKOI && aGame.round != bGame.round) {
+            if (amHost) {
+                patch["gameData/phase"] = DosukoiPhase.DOSUKOI
+                patch["gameData/starter"] = aGame.starter
+                patch["gameData/round"] = aGame.round
+                if (bGame.char.isNotEmpty()) patch["gameData/char"] = null
+                if (bGame.count != null) patch["gameData/count"] = null
+                if (bGame.total > 0) patch["gameData/total"] = null
+                if (bGame.numbers.isNotEmpty()) patch["gameData/numbers"] = null
+                if (bGame.answers.isNotEmpty()) patch["gameData/answers"] = null
+                if (bGame.departedWords.isNotEmpty()) patch["gameData/departedWords"] = null
+                if (bGame.loserId.isNotEmpty()) patch["gameData/loserId"] = null
+                if (bGame.loserName.isNotEmpty()) patch["gameData/loserName"] = null
+            }
+            return ReconcilePatchResult(patch)
+        }
+
+        // 親の引き継ぎ（旧親不在時）
+        if (bGame.starter != aGame.starter && bGame.starter !in afterPlayers) {
+            patch["gameData/starter"] = aGame.starter
+        }
+        // 頭文字の決定（親本人）
+        if (bGame.char != aGame.char && aGame.char.isNotEmpty() && bGame.starter == uid) {
+            patch["gameData/char"] = aGame.char
+        }
+        // フェーズ遷移
+        if (bGame.phase != aGame.phase) {
+            patch["gameData/phase"] = aGame.phase
+        }
+        // 数字選択フェーズの count（dosukoi -> number 同時ではなく既に number のときに更新）
+        if (bGame.phase == DosukoiPhase.NUMBER && bGame.count != aGame.count && aGame.count != null) {
+            patch["gameData/count"] = aGame.count
+        }
+        if (bGame.total != aGame.total && aGame.total > 0 && aGame.phase == DosukoiPhase.WORD) {
+            patch["gameData/total"] = aGame.total
+        }
+        if (bGame.numbers.isNotEmpty() && aGame.numbers.isEmpty()) {
+            patch["gameData/numbers"] = null
+        } else {
+            for (id in bGame.numbers.keys) {
+                if (id !in aGame.numbers) patch["gameData/numbers/$id"] = null
+            }
+            for ((id, value) in aGame.numbers) {
+                if (bGame.numbers[id] != value && id == uid) {
+                    patch["gameData/numbers/$id"] = value
+                }
+            }
+        }
+
+        // 回答・投票・退出者単語・却下語
+        for ((key, ba) in bGame.answers) {
+            val aa = aGame.answers[key]
+            if (aa == null) {
+                patch["gameData/answers/$key"] = null
+                continue
+            }
+            for (vid in ba.votes.keys) {
+                if (vid !in aa.votes && (vid !in afterPlayers || vid == uid)) {
+                    patch["gameData/answers/$key/votes/$vid"] = null
+                }
+            }
+            for ((vid, vVal) in aa.votes) {
+                if (ba.votes[vid] != vVal && vid == uid) {
+                    patch["gameData/answers/$key/votes/$vid"] = vVal
+                }
+            }
+            if (ba.status != aa.status) {
+                patch["gameData/answers/$key/status"] = aa.status
+            }
+        }
+        // 新規回答は個別フィールドパスで書き込み、個別 .write ルールを厳格適用する
+        for ((key, aa) in aGame.answers) {
+            if (key !in bGame.answers && aa.peerId == uid) {
+                patch["gameData/answers/$key/peerId"] = aa.peerId
+                patch["gameData/answers/$key/word"] = aa.word
+                patch["gameData/answers/$key/status"] = aa.status
+                patch["gameData/answers/$key/timestamp"] = SERVER_TIMESTAMP
+            }
+        }
+        for ((key, word) in aGame.departedWords) {
+            if (key !in bGame.departedWords) {
+                patch["gameData/departedWords/$key"] = word
+            }
+        }
+        // RTDB ルールは rejectedWords/$id に対して更新前 data の status === 'rejected' を検査するため、
+        // 既に確定済みのものだけ即時パッチへ含め、今回 rejected に遷移するものは次段パッチへ分離する。
+        for ((key, word) in after.rejectedWords) {
+            if (key !in before.rejectedWords) {
+                if (bGame.answers[key]?.status == "rejected") {
+                    patch["rejectedWords/$key"] = word
+                } else {
+                    deferredRejected[key] = word
+                }
+            }
+        }
+        if (bGame.loserId != aGame.loserId && aGame.loserId.isNotEmpty()) {
+            patch["gameData/loserId"] = aGame.loserId
+        }
+        if (bGame.loserName != aGame.loserName && aGame.loserName.isNotEmpty()) {
+            patch["gameData/loserName"] = aGame.loserName
+        }
+
+        return ReconcilePatchResult(patch, deferredRejected)
+    }
+
+    /** 参加順（`joinedAt` 昇順 → `peerId` 辞書順）でメンバーのインデックスを返す。 */
+    fun joinedOrderIndex(players: Map<String, DosukoiPlayer>, targetId: String): Int {
+        val sorted = players.entries.sortedWith(
+            compareBy<Map.Entry<String, DosukoiPlayer>>({ it.value.joinedAt }, { it.key }),
+        )
+        return sorted.indexOfFirst { it.key == targetId }
+    }
+
     /** 投票キューを返す（未勝ち抜け優先 → 送信順）。 */
     fun voteQueue(answers: Collection<DosukoiAnswer>, myPeerId: String): List<DosukoiAnswer> {
         val cleared = answers.filter { it.status == "approved" }.map { it.peerId }.toSet()
@@ -432,6 +629,7 @@ internal object DosukoiRules {
                 selectedNumber = numbersMap[id],
                 hasSubmittedWord = id in approvedPeers,
                 status = p.optString("status", "online"),
+                joinedAt = p.optLong("joinedAt", 0L),
             )
         }
         if (playersMap.isEmpty()) return null
@@ -470,7 +668,7 @@ internal object DosukoiRules {
                 val k = keys.next()
                 val m = phObj.optJSONObject(k) ?: continue
                 phrasesMap[k] = DosukoiPhraseMessage(
-                    seq = m.optLong("seq", 0L),
+                    id = k,
                     choice = m.optInt("choice", -1),
                     senderId = m.optString("sender", ""),
                     atMillis = m.optLong("at", 0L),
@@ -488,7 +686,6 @@ internal object DosukoiRules {
                 numbers = numbersMap,
                 total = g.optInt("total", 0),
                 answers = answersMap,
-                answerSequence = if (g.has("answerSequence") && !g.isNull("answerSequence")) g.optLong("answerSequence") else null,
                 departedWords = departedMap,
                 loserId = g.optString("loserId", ""),
                 loserName = g.optString("loserName", ""),
@@ -503,109 +700,87 @@ internal object DosukoiRules {
             offline = offlineMap,
             rejectedWords = rejectedMap,
             phrases = phrasesMap,
-            phraseSequence = obj.optLong("phraseSequence", 0L),
             gameData = parsedGame,
         )
     }
 
-    /** `DosukoiRoomState` を Firebase RTDB 互換の JSON オブジェクトへシリアライズする。 */
-    fun toRoomJson(room: DosukoiRoomState): JSONObject {
-        val root = JSONObject()
-        root.put("hostId", room.hostId)
-        room.createdAt?.let { root.put("createdAt", it) }
-        root.put("gameStatus", room.gameStatus)
+    /** `DosukoiRoomState` を新セキュリティルール互換の純粋 Map 構造へ変換する（JVM 単体テスト対応）。 */
+    fun toRoomMap(room: DosukoiRoomState): Map<String, Any?> {
+        val root = LinkedHashMap<String, Any?>()
+        root["hostId"] = room.hostId
+        room.createdAt?.let { root["createdAt"] = it }
+        root["gameStatus"] = room.gameStatus
 
-        val playersObj = JSONObject()
+        val playersMap = LinkedHashMap<String, Any?>()
         room.players.forEach { (id, p) ->
-            playersObj.put(
-                id,
-                JSONObject().apply {
-                    put("name", p.name)
-                    put("icon", p.icon)
-                    put("peerId", id)
-                    put("status", p.status)
-                },
-            )
+            playersMap[id] = LinkedHashMap<String, Any?>().apply {
+                put("name", p.name)
+                put("icon", p.icon)
+                put("peerId", id)
+                put("status", p.status)
+                if (p.joinedAt > 0L) put("joinedAt", p.joinedAt)
+            }
         }
-        root.put("players", playersObj)
+        root["players"] = playersMap
 
         if (room.offline.isNotEmpty()) {
-            val offObj = JSONObject()
-            room.offline.forEach { (k, v) -> offObj.put(k, v) }
-            root.put("offline", offObj)
+            root["offline"] = LinkedHashMap<String, Any?>(room.offline)
         }
-
         if (room.rejectedWords.isNotEmpty()) {
-            val rejObj = JSONObject()
-            room.rejectedWords.forEach { (k, v) -> rejObj.put(k, v) }
-            root.put("rejectedWords", rejObj)
-        }
-
-        if (room.phraseSequence > 0L) {
-            root.put("phraseSequence", room.phraseSequence)
+            root["rejectedWords"] = LinkedHashMap<String, Any?>(room.rejectedWords)
         }
         if (room.phrases.isNotEmpty()) {
-            val phObj = JSONObject()
+            val phMap = LinkedHashMap<String, Any?>()
             room.phrases.forEach { (k, m) ->
-                phObj.put(
-                    k,
-                    JSONObject().apply {
-                        put("seq", m.seq)
-                        put("choice", m.choice)
-                        put("sender", m.senderId)
-                        put("at", m.atMillis)
-                    },
+                phMap[k] = linkedMapOf(
+                    "choice" to m.choice,
+                    "sender" to m.senderId,
+                    "at" to m.atMillis,
                 )
             }
-            root.put("phrases", phObj)
+            root["phrases"] = phMap
         }
-
         room.gameData?.let { g ->
-            val gObj = JSONObject().apply {
+            val gMap = LinkedHashMap<String, Any?>().apply {
                 put("phase", g.phase)
                 if (g.starter.isNotEmpty()) put("starter", g.starter)
                 if (g.round.isNotEmpty()) put("round", g.round)
                 if (g.char.isNotEmpty()) put("char", g.char)
                 g.count?.let { put("count", it) }
                 if (g.total > 0) put("total", g.total)
-                g.answerSequence?.let { put("answerSequence", it) }
                 if (g.loserId.isNotEmpty()) put("loserId", g.loserId)
                 if (g.loserName.isNotEmpty()) put("loserName", g.loserName)
-                if (g.numbers.isNotEmpty()) {
-                    val numObj = JSONObject()
-                    g.numbers.forEach { (k, v) -> numObj.put(k, v) }
-                    put("numbers", numObj)
-                }
-                if (g.departedWords.isNotEmpty()) {
-                    val depObj = JSONObject()
-                    g.departedWords.forEach { (k, v) -> depObj.put(k, v) }
-                    put("departedWords", depObj)
-                }
+                if (g.numbers.isNotEmpty()) put("numbers", LinkedHashMap<String, Any?>(g.numbers))
+                if (g.departedWords.isNotEmpty()) put("departedWords", LinkedHashMap<String, Any?>(g.departedWords))
                 if (g.answers.isNotEmpty()) {
-                    val ansObj = JSONObject()
+                    val ansMap = LinkedHashMap<String, Any?>()
                     g.answers.forEach { (k, a) ->
-                        ansObj.put(
-                            k,
-                            JSONObject().apply {
-                                put("peerId", a.peerId)
-                                put("word", a.word)
-                                put("status", a.status)
-                                put("timestamp", a.timestamp)
-                                if (a.votes.isNotEmpty()) {
-                                    val vObj = JSONObject()
-                                    a.votes.forEach { (vk, vv) -> vObj.put(vk, vv) }
-                                    put("votes", vObj)
-                                }
-                            },
-                        )
+                        ansMap[k] = LinkedHashMap<String, Any?>().apply {
+                            put("peerId", a.peerId)
+                            put("word", a.word)
+                            put("status", a.status)
+                            put("timestamp", a.timestamp)
+                            if (a.votes.isNotEmpty()) put("votes", LinkedHashMap<String, Any?>(a.votes))
+                        }
                     }
-                    put("answers", ansObj)
+                    put("answers", ansMap)
                 }
             }
-            root.put("gameData", gObj)
+            root["gameData"] = gMap
         }
-
         return root
+    }
+
+    /** `DosukoiRoomState` を Firebase RTDB 互換の JSON オブジェクトへシリアライズする。 */
+    fun toRoomJson(room: DosukoiRoomState): JSONObject = mapToJsonObject(toRoomMap(room))
+
+    private fun mapToJsonObject(map: Map<*, *>): JSONObject {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            val key = k?.toString() ?: return@forEach
+            obj.put(key, if (v is Map<*, *>) mapToJsonObject(v) else (v ?: JSONObject.NULL))
+        }
+        return obj
     }
 
     /** 新しいランダムIDを生成する。 */

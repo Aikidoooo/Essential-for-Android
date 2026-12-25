@@ -1,6 +1,7 @@
 package jp.essential.app.feature.run
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -15,8 +16,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -41,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -76,6 +77,8 @@ import jp.essential.app.ui.GlisseControlSize
 import jp.essential.app.ui.GlisseSegmentedControl
 import jp.essential.app.ui.LocalSystemMotionScale
 import jp.essential.app.ui.scaledSpringStiffness
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** チャート見出し（未選択サマリー ↔ 選択中吹き出し）の遷移で直前エントリを保持し点滅を防ぐ状態。 */
@@ -246,13 +249,56 @@ internal fun HealthBarChart(
     val activeEntry = safeIndex?.let { entries.getOrNull(it) }
     val motionScale = LocalSystemMotionScale.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val chartDragOffsetPx = remember { Animatable(0f) }
+    val maxDragPx = with(density) { 28.dp.toPx() }
+    val swipeThresholdPx = with(density) { 34.dp.toPx() }
+    val flickMinDistancePx = with(density) { 14.dp.toPx() }
+    val flickVelocityPxPerSec = with(density) { 460.dp.toPx() }
+    val settleSpring = remember(motionScale) {
+        spring<Float>(dampingRatio = 0.86f, stiffness = scaledSpringStiffness(400f, motionScale))
+    }
+
+    val currentOffsetShift by rememberUpdatedState(onPeriodOffsetChange)
+    val currentPeriodOffset by rememberUpdatedState(data.periodOffset)
+    val currentCanGoNext by rememberUpdatedState(data.canGoNext)
+    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentEntriesSize by rememberUpdatedState(entries.size)
 
     fun triggerOffsetShift(delta: Int) {
-        val cb = onPeriodOffsetChange ?: return
-        val next = (data.periodOffset + delta).coerceAtMost(0)
-        if (next != data.periodOffset) {
+        val cb = currentOffsetShift ?: return
+        val next = (currentPeriodOffset + delta).coerceAtMost(0)
+        if (next != currentPeriodOffset) {
             selectedIndex = null
             cb(next)
+            // 遷移方向に合わせて軽く反対側へ寄せてからスプリングで着地させる。
+            if (motionScale > 0f) {
+                val entryOffset = if (delta < 0) -maxDragPx * 0.65f else maxDragPx * 0.65f
+                scope.launch {
+                    chartDragOffsetPx.snapTo(entryOffset)
+                    chartDragOffsetPx.animateTo(0f, settleSpring)
+                }
+            }
+        }
+    }
+
+    fun updateRubberBandOffset(totalDx: Float) {
+        if (motionScale <= 0f) return
+        val resisted = when {
+            totalDx < 0f && !currentCanGoNext -> totalDx * 0.25f
+            else -> totalDx * 0.55f
+        }.coerceIn(-maxDragPx, maxDragPx)
+        scope.launch { chartDragOffsetPx.snapTo(resisted) }
+    }
+
+    fun settleChartDrag() {
+        if (chartDragOffsetPx.value == 0f) return
+        scope.launch {
+            if (motionScale > 0f) {
+                chartDragOffsetPx.animateTo(0f, settleSpring)
+            } else {
+                chartDragOffsetPx.snapTo(0f)
+            }
         }
     }
 
@@ -304,9 +350,6 @@ internal fun HealthBarChart(
             )
             val clampedLeftPx = (centerX - calloutWidthPx / 2f)
                 .coerceIn(0f, (chartWidthPx - calloutWidthPx).coerceAtLeast(0f))
-            val currentOffsetShift by rememberUpdatedState(onPeriodOffsetChange)
-            val currentCanGoNext by rememberUpdatedState(data.canGoNext)
-            val swipeThresholdPx = with(density) { 34.dp.toPx() }
 
             AnimatedContent(
                 targetState = HealthChartHeaderState(
@@ -342,9 +385,11 @@ internal fun HealthBarChart(
                                 .fillMaxHeight()
                                 .then(
                                     if (onPeriodOffsetChange != null) {
-                                        Modifier.pointerInput(data.period, data.periodOffset, swipeThresholdPx) {
+                                        Modifier.pointerInput(swipeThresholdPx) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false)
+                                                val velocityTracker = VelocityTracker()
+                                                velocityTracker.addPosition(down.uptimeMillis, down.position)
                                                 var totalDx = 0f
                                                 var totalDy = 0f
                                                 var lockedHorizontal = false
@@ -352,25 +397,45 @@ internal fun HealthBarChart(
                                                 while (true) {
                                                     val event = awaitPointerEvent()
                                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                    if (!change.pressed) break
+                                                    if (!change.pressed) {
+                                                        if (lockedHorizontal && !triggered) {
+                                                            val vx = velocityTracker.calculateVelocity().x
+                                                            if ((totalDx >= flickMinDistancePx && vx >= flickVelocityPxPerSec) || totalDx >= swipeThresholdPx) {
+                                                                triggered = true
+                                                                triggerOffsetShift(-1)
+                                                            } else if (currentCanGoNext && ((totalDx <= -flickMinDistancePx && vx <= -flickVelocityPxPerSec) || totalDx <= -swipeThresholdPx)) {
+                                                                triggered = true
+                                                                triggerOffsetShift(+1)
+                                                            } else {
+                                                                settleChartDrag()
+                                                            }
+                                                        } else if (!triggered) {
+                                                            settleChartDrag()
+                                                        }
+                                                        break
+                                                    }
+                                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
                                                     val delta = change.position - change.previousPosition
                                                     totalDx += delta.x
                                                     totalDy += delta.y
-                                                    if (!lockedHorizontal && kotlin.math.abs(totalDx) > viewConfiguration.touchSlop) {
-                                                        if (kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy) * 1.15f) {
+                                                    if (!lockedHorizontal && abs(totalDx) > viewConfiguration.touchSlop) {
+                                                        if (abs(totalDx) > abs(totalDy) * 1.15f) {
                                                             lockedHorizontal = true
-                                                        } else if (kotlin.math.abs(totalDy) > viewConfiguration.touchSlop) {
+                                                        } else if (abs(totalDy) > viewConfiguration.touchSlop) {
                                                             break
                                                         }
                                                     }
                                                     if (lockedHorizontal) {
                                                         change.consume()
-                                                        if (!triggered && kotlin.math.abs(totalDx) >= swipeThresholdPx) {
-                                                            triggered = true
-                                                            if (totalDx > 0f) {
+                                                        if (!triggered) {
+                                                            if (totalDx >= swipeThresholdPx) {
+                                                                triggered = true
                                                                 triggerOffsetShift(-1)
-                                                            } else if (currentCanGoNext && currentOffsetShift != null) {
+                                                            } else if (totalDx <= -swipeThresholdPx && currentCanGoNext && currentOffsetShift != null) {
+                                                                triggered = true
                                                                 triggerOffsetShift(+1)
+                                                            } else {
+                                                                updateRubberBandOffset(totalDx)
                                                             }
                                                         }
                                                     }
@@ -578,57 +643,189 @@ internal fun HealthBarChart(
             }
         }
 
-        // 吹き出し下端とグラフ本体の余白（選択時はヘアラインが貫通する）
-        BoxWithConstraints(
+        // 中段・下段（棒グラフ本体・Y軸・X軸の黒い背景エリア全体）：
+        // 未選択時の横スライドで期間を左右移動（指追従＋弾性抵抗＋フリック速度判定）、
+        // 選択中の横ドラッグでバー追従スクラブ、タップで詳細吹き出しを表示／解除する。
+        // `Column` 内の Y/X 軸領域の横スワイプも捕捉できるよう、子（Canvas）が消費済みの場合は親で二重処理しない。
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp),
+                .graphicsLayer { translationX = chartDragOffsetPx.value }
+                .then(
+                    if (onPeriodOffsetChange != null) {
+                        Modifier.pointerInput(swipeThresholdPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val velocityTracker = VelocityTracker()
+                                velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var lockedHorizontal = false
+                                var triggered = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (change.isConsumed) break
+                                    if (!change.pressed) {
+                                        if (lockedHorizontal && !triggered) {
+                                            val vx = velocityTracker.calculateVelocity().x
+                                            if ((totalDx >= flickMinDistancePx && vx >= flickVelocityPxPerSec) || totalDx >= swipeThresholdPx) {
+                                                triggered = true
+                                                triggerOffsetShift(-1)
+                                            } else if (currentCanGoNext && ((totalDx <= -flickMinDistancePx && vx <= -flickVelocityPxPerSec) || totalDx <= -swipeThresholdPx)) {
+                                                triggered = true
+                                                triggerOffsetShift(+1)
+                                            } else {
+                                                settleChartDrag()
+                                            }
+                                        } else if (!triggered) {
+                                            settleChartDrag()
+                                        }
+                                        break
+                                    }
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val delta = change.position - change.previousPosition
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+                                    if (!lockedHorizontal && abs(totalDx) > viewConfiguration.touchSlop) {
+                                        if (abs(totalDx) > abs(totalDy) * 1.15f) {
+                                            lockedHorizontal = true
+                                        } else if (abs(totalDy) > viewConfiguration.touchSlop) {
+                                            break
+                                        }
+                                    }
+                                    if (lockedHorizontal) {
+                                        change.consume()
+                                        if (!triggered) {
+                                            if (totalDx >= swipeThresholdPx) {
+                                                triggered = true
+                                                triggerOffsetShift(-1)
+                                            } else if (totalDx <= -swipeThresholdPx && currentCanGoNext && currentOffsetShift != null) {
+                                                triggered = true
+                                                triggerOffsetShift(+1)
+                                            } else {
+                                                updateRubberBandOffset(totalDx)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
-            val chartWidthPx = with(density) { (maxWidth - yAxisWidth).toPx().coerceAtLeast(1f) }
-            if (safeIndex != null && entries.isNotEmpty()) {
-                val xPx = ((safeIndex + 0.5f) / entries.size.toFloat()) * chartWidthPx
-                Canvas(Modifier.fillMaxSize()) {
-                    drawLine(
-                        color = hairline,
-                        start = Offset(xPx, 0f),
-                        end = Offset(xPx, size.height),
-                        strokeWidth = 1.2.dp.toPx(),
-                    )
+            // 吹き出し下端とグラフ本体の余白（選択時はヘアラインが貫通する）
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp),
+            ) {
+                val chartWidthPx = with(density) { (maxWidth - yAxisWidth).toPx().coerceAtLeast(1f) }
+                if (safeIndex != null && entries.isNotEmpty()) {
+                    val xPx = ((safeIndex + 0.5f) / entries.size.toFloat()) * chartWidthPx
+                    Canvas(Modifier.fillMaxSize()) {
+                        drawLine(
+                            color = hairline,
+                            start = Offset(xPx, 0f),
+                            end = Offset(xPx, size.height),
+                            strokeWidth = 1.2.dp.toPx(),
+                        )
+                    }
                 }
             }
-        }
 
-        // 中段：縦棒グラフ本体 + 右側 Y 軸ラベル
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(228.dp),
-        ) {
-            Canvas(
+            // 中段：縦棒グラフ本体 + 右側 Y 軸ラベル
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .testTag("health-bar-chart-canvas")
-                    .pointerInput(data.period, data.periodOffset, entries.size) {
-                        if (entries.isEmpty()) return@pointerInput
-                        detectTapGestures { offset ->
-                            val idx = ((offset.x / size.width.coerceAtLeast(1)) * entries.size)
-                                .toInt()
-                                .coerceIn(0, entries.lastIndex)
-                            selectedIndex = if (selectedIndex == idx) null else idx
-                        }
-                    }
-                    .pointerInput(data.period, data.periodOffset, entries.size) {
-                        if (entries.isEmpty()) return@pointerInput
-                        detectHorizontalDragGestures { change, _ ->
-                            val idx = ((change.position.x / size.width.coerceAtLeast(1)) * entries.size)
-                                .toInt()
-                                .coerceIn(0, entries.lastIndex)
-                            selectedIndex = idx
-                            change.consume()
-                        }
-                    },
+                    .fillMaxWidth()
+                    .height(228.dp),
             ) {
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("health-bar-chart-canvas")
+                        .pointerInput(swipeThresholdPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val velocityTracker = VelocityTracker()
+                                velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                val scrubMode = currentSelectedIndex != null || currentOffsetShift == null
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var lockedHorizontal = false
+                                var cancelledByVertical = false
+                                var triggered = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        val count = currentEntriesSize
+                                        if (!lockedHorizontal && !cancelledByVertical && count > 0) {
+                                            // タップ：該当バーの詳細吹き出しを表示／同一バーなら解除
+                                            val idx = ((change.position.x / size.width.coerceAtLeast(1)) * count)
+                                                .toInt()
+                                                .coerceIn(0, count - 1)
+                                            selectedIndex = if (currentSelectedIndex == idx) null else idx
+                                        } else if (lockedHorizontal && !scrubMode && !triggered) {
+                                            val vx = velocityTracker.calculateVelocity().x
+                                            if ((totalDx >= flickMinDistancePx && vx >= flickVelocityPxPerSec) || totalDx >= swipeThresholdPx) {
+                                                triggered = true
+                                                triggerOffsetShift(-1)
+                                            } else if (currentCanGoNext && ((totalDx <= -flickMinDistancePx && vx <= -flickVelocityPxPerSec) || totalDx <= -swipeThresholdPx)) {
+                                                triggered = true
+                                                triggerOffsetShift(+1)
+                                            } else {
+                                                settleChartDrag()
+                                            }
+                                        } else if (!triggered) {
+                                            settleChartDrag()
+                                        }
+                                        break
+                                    }
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val delta = change.position - change.previousPosition
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+                                    if (!lockedHorizontal && abs(totalDx) > viewConfiguration.touchSlop) {
+                                        if (abs(totalDx) > abs(totalDy) * 1.15f) {
+                                            lockedHorizontal = true
+                                        } else if (abs(totalDy) > viewConfiguration.touchSlop) {
+                                            cancelledByVertical = true
+                                            break
+                                        }
+                                    } else if (!lockedHorizontal && abs(totalDy) > viewConfiguration.touchSlop) {
+                                        cancelledByVertical = true
+                                        break
+                                    }
+                                    if (lockedHorizontal) {
+                                        change.consume()
+                                        val count = currentEntriesSize
+                                        if (scrubMode) {
+                                            if (count > 0) {
+                                                val idx = ((change.position.x / size.width.coerceAtLeast(1)) * count)
+                                                    .toInt()
+                                                    .coerceIn(0, count - 1)
+                                                selectedIndex = idx
+                                            }
+                                        } else if (!triggered) {
+                                            if (totalDx >= swipeThresholdPx) {
+                                                triggered = true
+                                                triggerOffsetShift(-1)
+                                            } else if (totalDx <= -swipeThresholdPx && currentCanGoNext && currentOffsetShift != null) {
+                                                triggered = true
+                                                triggerOffsetShift(+1)
+                                            } else {
+                                                updateRubberBandOffset(totalDx)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                ) {
                 val w = size.width
                 val h = size.height
                 val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
@@ -805,6 +1002,7 @@ internal fun HealthBarChart(
                     }
                 }
             }
+        }
         }
     }
 }

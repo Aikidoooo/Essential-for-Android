@@ -116,7 +116,7 @@ class AppProgressStore(context: Context) {
             if (targetMinXp > 0 && currentXp < targetMinXp) {
                 currentXp = targetMinXp
                 editor.putInt(KEY_TOTAL_XP, currentXp)
-                // Debug の自動 LV60 引き上げ時は未読通知バッジを乱発させず解放状態のみ記録する。
+                // Debug の自動 LV70 引き上げ時は未読通知バッジを乱発させず解放状態のみ記録する。
                 val allRewardLevels = appRewards.map { it.level.toString() }.toSet()
                 val seen = preferences.getStringSet(KEY_NOTICE_SEEN, emptySet()).orEmpty()
                 val claimed = preferences.getStringSet(KEY_CLAIMED_REWARDS, emptySet()).orEmpty()

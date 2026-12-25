@@ -13,6 +13,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -20,8 +21,11 @@ import java.util.TimeZone
 import java.util.UUID
 
 /**
- * Web版 `Dosukoi.html` と 100% 互換のネイティブ Firebase Realtime Database REST クライアント。
- * ブラウザ / WebView を一切使用せず、匿名認証・ETag 楽観ロックトランザクション・SSE リアルタイム購読を行う。
+ * Web版 `Dosukoi.html`（2026-12-25 新セキュリティルール・最大15人対応）と完全互換の
+ * ネイティブ Firebase Realtime Database REST + SSE クライアント。
+ * - 匿名認証（`localId`）を `peerId` / `auth.uid` として統一し、なりすまし・部外者閲覧を遮断
+ * - ルーム全体上書き `PUT` を廃止し、ルール適合の最小差分マルチパス `PATCH` を使用
+ * - `players/$uid` / `createdAt` / `answers/$id/timestamp` / `phrases/$uuid/at` にサーバー時刻を使用
  */
 internal class DosukoiFirebaseClient {
 
@@ -30,14 +34,22 @@ internal class DosukoiFirebaseClient {
         const val API_KEY = "AIzaSyDOd2nrk_SYnEbbkKcjy7CBtQj9OHTjaEM"
         const val DATABASE_URL = "https://dosukoi-d6bed-default-rtdb.firebaseio.com"
         const val AUTH_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$API_KEY"
+        const val TOKEN_REFRESH_URL = "https://securetoken.googleapis.com/v1/token?key=$API_KEY"
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 15_000
         const val SSE_READ_TIMEOUT_MS = 45_000
-        const val MAX_TX_RETRIES = 6
+        const val HTTP_PERMISSION_DENIED_MIN = 401
+        const val HTTP_PERMISSION_DENIED_MAX = 403
     }
 
     @Volatile
     private var idToken: String? = null
+
+    @Volatile
+    private var refreshToken: String? = null
+
+    @Volatile
+    private var authUid: String = ""
 
     @Volatile
     private var tokenExpiresAtMs: Long = 0L
@@ -54,19 +66,40 @@ internal class DosukoiFirebaseClient {
     var currentRoomCode: String? = null
         private set
 
+    @Volatile
+    private var latestRoom: DosukoiRoomState? = null
+
+    @Volatile
+    private var reconnecting: Boolean = false
+
     private var sseJob: Job? = null
     private var sseConnection: HttpURLConnection? = null
     private var expiryJob: Job? = null
 
     fun serverNowMs(): Long = System.currentTimeMillis() + clockOffsetMs
 
-    /** 匿名認証トークンを取得（有効期限内なら再利用）する。 */
+    /** 匿名認証トークンを取得する。既存トークン期限切れ時は同一 UID を維持するためリフレッシュする。 */
     suspend fun ensureAuthenticated(): String = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val cached = idToken
-        if (!cached.isNullOrBlank() && now < tokenExpiresAtMs - 60_000L) {
+        if (!cached.isNullOrBlank() && authUid.isNotBlank() && now < tokenExpiresAtMs - 60_000L) {
             return@withContext cached
         }
+        // 在室中を含め同一 UID を保つため、refreshToken がある場合はまず更新を試みる。
+        val existingRefresh = refreshToken
+        if (!existingRefresh.isNullOrBlank() && authUid.isNotBlank()) {
+            val refreshed = runCatching { refreshIdToken(existingRefresh) }.getOrNull()
+            if (!refreshed.isNullOrBlank()) {
+                return@withContext refreshed
+            }
+            if (currentRoomCode != null) {
+                error("認証トークンの更新に失敗しました")
+            }
+        }
+        signInAnonymously()
+    }
+
+    private fun signInAnonymously(): String {
         val conn = (URL(AUTH_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = CONNECT_TIMEOUT_MS
@@ -84,23 +117,63 @@ internal class DosukoiFirebaseClient {
                 ?.use { it.readText() }
                 .orEmpty()
             if (code !in 200..299) {
-                // 匿名認証が制限されている場合でもDBルールが公開なら継続試行するため空ではなく例外通知
                 error("匿名認証に失敗しました ($code)")
             }
             val json = JSONObject(body)
             val token = json.getString("idToken")
+            val uid = json.getString("localId")
+            val refresh = json.optString("refreshToken", "")
             val expiresSec = json.optString("expiresIn", "3600").toLongOrNull() ?: 3600L
             idToken = token
+            authUid = uid
+            refreshToken = refresh.ifBlank { null }
             tokenExpiresAtMs = System.currentTimeMillis() + expiresSec * 1000L
-            token
+            return token
         } finally {
             conn.disconnect()
         }
     }
 
-    /** 認証なしで初期化確認または匿名認証を行う。 */
+    private fun refreshIdToken(currentRefreshToken: String): String {
+        val conn = (URL(TOKEN_REFRESH_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+        }
+        try {
+            val encoded = URLEncoder.encode(currentRefreshToken, StandardCharsets.UTF_8.name())
+            val payload = "grant_type=refresh_token&refresh_token=$encoded".toByteArray(StandardCharsets.UTF_8)
+            conn.outputStream.use { it.write(payload) }
+            updateClockOffset(conn)
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(StandardCharsets.UTF_8)
+                ?.use { it.readText() }
+                .orEmpty()
+            if (code !in 200..299) {
+                error("トークン更新に失敗しました ($code)")
+            }
+            val json = JSONObject(body)
+            val token = json.getString("id_token")
+            val uid = json.optString("user_id", authUid)
+            val newRefresh = json.optString("refresh_token", currentRefreshToken)
+            val expiresSec = json.optString("expires_in", "3600").toLongOrNull() ?: 3600L
+            idToken = token
+            authUid = uid
+            refreshToken = newRefresh
+            tokenExpiresAtMs = System.currentTimeMillis() + expiresSec * 1000L
+            return token
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** 匿名認証を初期化する。 */
     suspend fun initialize(): Result<Unit> = runCatching {
         ensureAuthenticated()
+        peerId = authUid
         Unit
     }
 
@@ -159,61 +232,143 @@ internal class DosukoiFirebaseClient {
         onNetwork: (DosukoiConnectionStatus) -> Unit,
         onRemoved: () -> Unit,
     ) {
-        if (code.length != 6) error("6桁のルームコードを入力してください")
+        if (code.length != 6) error("6桁の英数字コードを入力してください")
         leaveRoom()
         onNetwork(DosukoiConnectionStatus.Connecting)
         val token = ensureAuthenticated()
-        val myId = "user_${UUID.randomUUID()}"
-        val now = serverNowMs()
+        val myId = authUid.ifBlank { error("認証に失敗しました。もう一度お試しください") }
+        val playerPayload = JSONObject().apply {
+            put("name", name.trim().take(50))
+            put("icon", icon.ifBlank { "😊" }.take(20))
+            put("peerId", myId)
+            put("status", "online")
+            put("joinedAt", serverTimestamp())
+        }
 
-        val initialState = runTransactionWithCode(code, token) { current ->
-            val cleaned = current?.let { DosukoiRules.expireOffline(it, now).first }
+        val initialState = withContext(Dispatchers.IO) {
             if (creating) {
-                if (cleaned != null && cleaned.players.isNotEmpty()) return@runTransactionWithCode null
-                val created = DosukoiRoomState(
-                    hostId = myId,
-                    createdAt = now,
-                    gameStatus = "waiting",
-                    players = mapOf(
-                        myId to DosukoiPlayer(peerId = myId, name = name, icon = icon, isHost = true),
-                    ),
-                )
-                DosukoiRules.reconcile(created)
+                val createPatch = JSONObject().apply {
+                    put("hostId", myId)
+                    put("createdAt", serverTimestamp())
+                    put("gameStatus", "waiting")
+                    put("players/$myId", playerPayload)
+                }
+                val createCode = sendPatch(code, token, createPatch)
+                if (createCode !in 200..299) {
+                    if (isPermissionDenied(createCode)) {
+                        error("もう一度作成してください")
+                    }
+                    error("ルームの作成に失敗しました ($createCode)")
+                }
             } else {
-                if (cleaned == null || cleaned.players.isEmpty()) {
-                    error("ルームが見つかりません")
+                // 部外者は入室前に rooms/$code を読み取れないため、自己レコード登録の成否で存在を判定する。
+                val putCode = sendPutPlayer(code, myId, token, playerPayload)
+                if (putCode !in 200..299) {
+                    if (isPermissionDenied(putCode)) {
+                        error("ルームが見つかりません")
+                    }
+                    error("入室に失敗しました ($putCode)")
                 }
-                if (cleaned.players.size >= DosukoiRules.MAX_PLAYERS) {
-                    error("ルームが満員です")
-                }
-                val nextPlayers = cleaned.players.toMutableMap()
-                nextPlayers[myId] = DosukoiPlayer(peerId = myId, name = name, icon = icon)
-                val nextOffline = cleaned.offline.toMutableMap().apply { remove(myId) }
-                DosukoiRules.reconcile(cleaned.copy(players = nextPlayers, offline = nextOffline))
             }
-        } ?: error(if (creating) "ルームを作成できませんでした。もう一度お試しください" else "ルームが見つからないか満員です")
+
+            val fetched = fetchRoom(code, token)
+            if (fetched == null || myId !in fetched.players) {
+                runCatching { deletePlayer(code, myId, token) }
+                error("ルームが見つかりません")
+            }
+
+            if (!creating) {
+                val index = DosukoiRules.joinedOrderIndex(fetched.players, myId)
+                if (index >= DosukoiRules.MAX_PLAYERS) {
+                    runCatching { deletePlayer(code, myId, token) }
+                    error("満員です（最大${DosukoiRules.MAX_PLAYERS}人）")
+                }
+            }
+            fetched
+        }
 
         peerId = myId
         currentRoomCode = code
+        latestRoom = initialState
+        reconnecting = false
         onNetwork(DosukoiConnectionStatus.Online)
-        onState(initialState)
+        val normalized = DosukoiRules.reconcile(initialState) ?: initialState
+        onState(normalized)
         startSseSubscription(code, myId, scope, onState, onNetwork, onRemoved)
     }
 
-    /** 現在のルームに対して ETag 楽観ロックでトランザクション更新を適用する。 */
+    /**
+     * 現在のルーム状態に対して最小差分マルチパス `PATCH` を送信する。
+     * 却下確定に伴う `rejectedWords` の追加がある場合は、RTDB ルール評価仕様に合わせて 2 段目で送信する。
+     */
     suspend fun change(edit: (DosukoiRoomState, DosukoiGameData?, String) -> DosukoiRoomState?): Boolean {
         val code = currentRoomCode ?: return false
         val myId = peerId
-        if (myId.isBlank()) return false
-        val token = runCatching { ensureAuthenticated() }.getOrNull()
-        val result = runCatching {
-            runTransactionWithCode(code, token) { current ->
-                if (current == null || myId !in current.players) return@runTransactionWithCode null
-                val edited = edit(current, current.gameData, myId) ?: return@runTransactionWithCode null
-                DosukoiRules.reconcile(edited)
-            }
-        }.getOrNull()
-        return result != null
+        val before = latestRoom ?: return false
+        if (myId.isBlank() || reconnecting || myId !in before.players) return false
+        val edited = edit(before, before.gameData, myId) ?: return false
+        val after = DosukoiRules.reconcile(edited)
+        val patchResult = DosukoiRules.buildReconcilePatch(before, after, myId)
+        if (patchResult.patch.isEmpty() && patchResult.deferredRejectedWords.isEmpty()) return false
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val token = ensureAuthenticated()
+                if (patchResult.patch.isNotEmpty()) {
+                    val statusCode = sendPatch(code, token, patchMapToJson(patchResult.patch))
+                    if (statusCode !in 200..299) {
+                        if (isPermissionDenied(statusCode)) return@runCatching false
+                        return@runCatching false
+                    }
+                }
+                if (patchResult.deferredRejectedWords.isNotEmpty()) {
+                    val rejPatch = JSONObject()
+                    patchResult.deferredRejectedWords.forEach { (key, word) ->
+                        rejPatch.put("rejectedWords/$key", word)
+                    }
+                    sendPatch(code, token, rejPatch)
+                }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /** 定型文を UUID キー＋サーバータイムスタンプで送信する（`phraseSequence` は使用しない）。 */
+    suspend fun sendPhrase(choice: Int): Boolean {
+        val code = currentRoomCode ?: return false
+        val myId = peerId
+        val room = latestRoom ?: return false
+        if (myId.isBlank() || reconnecting || myId !in room.players) return false
+        if (room.gameStatus != "playing" || room.gameData == null) return false
+        if (choice !in 0..DosukoiRules.PHRASES.lastIndex) return false
+        val msgId = UUID.randomUUID().toString()
+        val payload = JSONObject().apply {
+            put("choice", choice)
+            put("sender", myId)
+            put("at", serverTimestamp())
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val token = ensureAuthenticated()
+                val url = URL("$DATABASE_URL/rooms/$code/phrases/$msgId.json?auth=${encodeQuery(token)}")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PUT"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+                try {
+                    val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    conn.outputStream.use { it.write(bytes) }
+                    val resp = conn.responseCode
+                    updateClockOffset(conn)
+                    resp in 200..299
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(false)
+        }
     }
 
     /** ホストによるゲーム開始／次ラウンド開始。 */
@@ -245,12 +400,14 @@ internal class DosukoiFirebaseClient {
         }
     }
 
-    /** 明示退出処理。購読を止めて自分の参加レコードを削除し、残りの状態を調停する。 */
+    /** 明示退出処理。最後の1人が退出する場合は部屋メタデータも同時に削除する。 */
     suspend fun leaveRoom() {
         val code = currentRoomCode
         val myId = peerId
+        val lastRoom = latestRoom
         currentRoomCode = null
-        peerId = ""
+        latestRoom = null
+        reconnecting = false
         sseJob?.cancel()
         sseJob = null
         expiryJob?.cancel()
@@ -259,15 +416,7 @@ internal class DosukoiFirebaseClient {
         sseConnection = null
         if (code.isNullOrBlank() || myId.isBlank()) return
         withContext(Dispatchers.IO) {
-            runCatching {
-                val token = ensureAuthenticated()
-                runTransactionWithCode(code, token) { current ->
-                    if (current == null || myId !in current.players) return@runTransactionWithCode null
-                    val nextPlayers = current.players.toMutableMap().apply { remove(myId) }
-                    val nextOffline = current.offline.toMutableMap().apply { remove(myId) }
-                    DosukoiRules.reconcile(current.copy(players = nextPlayers, offline = nextOffline))
-                }
-            }
+            performLeaveRequest(code, myId, lastRoom)
         }
     }
 
@@ -275,8 +424,10 @@ internal class DosukoiFirebaseClient {
     fun closeAsync(scope: CoroutineScope) {
         val code = currentRoomCode
         val myId = peerId
+        val lastRoom = latestRoom
         currentRoomCode = null
-        peerId = ""
+        latestRoom = null
+        reconnecting = false
         sseJob?.cancel()
         sseJob = null
         expiryJob?.cancel()
@@ -285,15 +436,30 @@ internal class DosukoiFirebaseClient {
         sseConnection = null
         if (!code.isNullOrBlank() && myId.isNotBlank()) {
             scope.launch(Dispatchers.IO) {
-                runCatching {
-                    val token = ensureAuthenticated()
-                    runTransactionWithCode(code, token) { current ->
-                        if (current == null || myId !in current.players) return@runTransactionWithCode null
-                        val nextPlayers = current.players.toMutableMap().apply { remove(myId) }
-                        val nextOffline = current.offline.toMutableMap().apply { remove(myId) }
-                        DosukoiRules.reconcile(current.copy(players = nextPlayers, offline = nextOffline))
-                    }
-                }
+                performLeaveRequest(code, myId, lastRoom)
+            }
+        }
+    }
+
+    private suspend fun performLeaveRequest(code: String, myId: String, lastRoom: DosukoiRoomState?) {
+        runCatching {
+            val token = ensureAuthenticated()
+            val patch = JSONObject().apply {
+                put("players/$myId", JSONObject.NULL)
+                put("offline/$myId", JSONObject.NULL)
+            }
+            val remainingIds = lastRoom?.players?.keys?.filter { it != myId }.orEmpty()
+            if (lastRoom != null && remainingIds.isEmpty()) {
+                if (lastRoom.hostId.isNotEmpty()) patch.put("hostId", JSONObject.NULL)
+                if (lastRoom.createdAt != null) patch.put("createdAt", JSONObject.NULL)
+                if (lastRoom.gameStatus.isNotEmpty()) patch.put("gameStatus", JSONObject.NULL)
+                if (lastRoom.gameData != null) patch.put("gameData", JSONObject.NULL)
+                if (lastRoom.phrases.isNotEmpty()) patch.put("phrases", JSONObject.NULL)
+                if (lastRoom.rejectedWords.isNotEmpty()) patch.put("rejectedWords", JSONObject.NULL)
+            }
+            val resp = sendPatch(code, token, patch)
+            if (resp !in 200..299) {
+                deletePlayer(code, myId, token)
             }
         }
     }
@@ -324,19 +490,28 @@ internal class DosukoiFirebaseClient {
                     sseConnection = conn
                     val respCode = conn.responseCode
                     updateClockOffset(conn)
-                    if (respCode == 401 || respCode == 403) {
-                        idToken = null
-                        tokenExpiresAtMs = 0L
-                        delay(800L)
-                        continue
+                    if (isPermissionDenied(respCode)) {
+                        // トークン期限切れの可能性に備えリフレッシュを試み、失敗または拒否が続けば退室扱いとする。
+                        val existingRefresh = refreshToken
+                        if (!existingRefresh.isNullOrBlank()) {
+                            val refreshed = runCatching { refreshIdToken(existingRefresh) }.getOrNull()
+                            if (!refreshed.isNullOrBlank()) {
+                                delay(400L)
+                                continue
+                            }
+                        }
+                        withContext(Dispatchers.Main) { onRemoved() }
+                        return@launch
                     }
                     if (respCode !in 200..299) {
+                        reconnecting = true
                         onNetwork(DosukoiConnectionStatus.Reconnecting)
                         delay(retryMs)
                         retryMs = (retryMs * 2L).coerceAtMost(8_000L)
                         continue
                     }
                     retryMs = 1_000L
+                    reconnecting = false
                     onNetwork(DosukoiConnectionStatus.Online)
 
                     var currentEvent = ""
@@ -363,7 +538,6 @@ internal class DosukoiFirebaseClient {
                                     }
                                     if (currentEvent == "cancel" || currentEvent == "auth_revoked") {
                                         if (currentEvent == "auth_revoked") {
-                                            idToken = null
                                             tokenExpiresAtMs = 0L
                                         }
                                         break
@@ -376,17 +550,34 @@ internal class DosukoiFirebaseClient {
                                             cachedRoomJson = applySseEvent(cachedRoomJson, path, data, currentEvent == "patch")
                                             val parsed = DosukoiRules.parseRoomJson(cachedRoomJson)
                                             if (parsed == null || myId !in parsed.players) {
-                                                withContext(Dispatchers.Main) { onRemoved() }
-                                                return@launch
+                                                if (!reconnecting) {
+                                                    withContext(Dispatchers.Main) { onRemoved() }
+                                                    return@launch
+                                                }
+                                                currentEvent = ""
+                                                continue
                                             }
+                                            latestRoom = parsed
                                             scheduleOfflineExpiry(parsed, code, myId, scope)
                                             val normalized = DosukoiRules.reconcile(parsed)
                                             if (normalized != null) {
                                                 withContext(Dispatchers.Main) { onState(normalized) }
-                                                // 他人の切断等で調停結果が変わった場合のみバックグラウンドで書き戻す。
-                                                if (normalized != parsed) {
+                                                val patchResult = DosukoiRules.buildReconcilePatch(parsed, normalized, myId)
+                                                if (patchResult.patch.isNotEmpty() || patchResult.deferredRejectedWords.isNotEmpty()) {
                                                     scope.launch(Dispatchers.IO) {
-                                                        change { r, _, _ -> DosukoiRules.reconcile(r) }
+                                                        runCatching {
+                                                            val authTok = ensureAuthenticated()
+                                                            if (patchResult.patch.isNotEmpty()) {
+                                                                sendPatch(code, authTok, patchMapToJson(patchResult.patch))
+                                                            }
+                                                            if (patchResult.deferredRejectedWords.isNotEmpty()) {
+                                                                val rejPatch = JSONObject()
+                                                                patchResult.deferredRejectedWords.forEach { (k, w) ->
+                                                                    rejPatch.put("rejectedWords/$k", w)
+                                                                }
+                                                                sendPatch(code, authTok, rejPatch)
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -401,6 +592,7 @@ internal class DosukoiFirebaseClient {
                     throw ce
                 } catch (_: Exception) {
                     if (isActive && currentRoomCode == code) {
+                        reconnecting = true
                         onNetwork(DosukoiConnectionStatus.Reconnecting)
                         delay(retryMs)
                         retryMs = (retryMs * 2L).coerceAtMost(8_000L)
@@ -486,81 +678,113 @@ internal class DosukoiFirebaseClient {
         }
     }
 
-    /** ETag を用いた楽観ロック PUT によるトランザクション実装。 */
-    private suspend fun runTransactionWithCode(
-        code: String,
-        token: String?,
-        transform: (DosukoiRoomState?) -> DosukoiRoomState?,
-    ): DosukoiRoomState? = withContext(Dispatchers.IO) {
-        val urlStr = buildRoomUrl(code, token)
-        repeat(MAX_TX_RETRIES) { attempt ->
-            val getConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("X-Firebase-ETag", "true")
-            }
-            val (currentJson, etag) = try {
-                val respCode = getConn.responseCode
-                updateClockOffset(getConn)
-                if (respCode !in 200..299) {
-                    if (respCode == 401 || respCode == 403) error("アクセスが拒否されました ($respCode)")
-                    error("ルーム情報の取得に失敗しました ($respCode)")
-                }
-                val tag = getConn.getHeaderField("ETag") ?: ""
-                val text = getConn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }.trim()
-                val parsed = if (text.isEmpty() || text == "null") null else JSONObject(text)
-                parsed to tag
-            } finally {
-                getConn.disconnect()
-            }
-
-            val currentState = DosukoiRules.parseRoomJson(currentJson)
-            val nextState = transform(currentState) ?: return@withContext null
-
-            val bodyBytes = DosukoiRules.toRoomJson(nextState).toString().toByteArray(StandardCharsets.UTF_8)
-            val putConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "PUT"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                if (etag.isNotBlank()) {
-                    setRequestProperty("If-Match", etag)
-                }
-            }
-            val putCode = try {
-                putConn.outputStream.use { it.write(bodyBytes) }
-                val c = putConn.responseCode
-                updateClockOffset(putConn)
-                c
-            } finally {
-                putConn.disconnect()
-            }
-
-            if (putCode in 200..299) {
-                return@withContext nextState
-            }
-            if (putCode == 412) {
-                // 他端末の同時更新と競合したためリトライする。
-                delay((40L * (attempt + 1)).coerceAtMost(240L))
-                return@repeat
-            }
-            if (putCode == 401 || putCode == 403) {
-                error("書き込み権限がありません ($putCode)")
-            }
-            error("同期に失敗しました ($putCode)")
+    private fun fetchRoom(code: String, token: String): DosukoiRoomState? {
+        val conn = (URL(buildRoomUrl(code, token)).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
         }
-        null
-    }
-
-    private fun buildRoomUrl(code: String, token: String?): String {
-        return if (!token.isNullOrBlank()) {
-            "$DATABASE_URL/rooms/$code.json?auth=$token"
-        } else {
-            "$DATABASE_URL/rooms/$code.json"
+        return try {
+            val respCode = conn.responseCode
+            updateClockOffset(conn)
+            if (respCode !in 200..299) {
+                if (isPermissionDenied(respCode)) error("ルームが見つかりません")
+                error("ルーム情報の取得に失敗しました ($respCode)")
+            }
+            val text = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }.trim()
+            if (text.isEmpty() || text == "null") null else DosukoiRules.parseRoomJson(JSONObject(text))
+        } finally {
+            conn.disconnect()
         }
     }
+
+    /** Android `HttpURLConnection` が標準で `PATCH` 非対応のため `POST` + `X-HTTP-Method-Override: PATCH` を使用する。 */
+    private fun sendPatch(code: String, token: String, patchBody: JSONObject): Int {
+        val conn = (URL(buildRoomUrl(code, token)).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        }
+        return try {
+            val bytes = patchBody.toString().toByteArray(StandardCharsets.UTF_8)
+            conn.outputStream.use { it.write(bytes) }
+            val resp = conn.responseCode
+            updateClockOffset(conn)
+            resp
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun sendPutPlayer(code: String, playerId: String, token: String, playerPayload: JSONObject): Int {
+        val url = URL("$DATABASE_URL/rooms/$code/players/$playerId.json?auth=${encodeQuery(token)}")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        }
+        return try {
+            val bytes = playerPayload.toString().toByteArray(StandardCharsets.UTF_8)
+            conn.outputStream.use { it.write(bytes) }
+            val resp = conn.responseCode
+            updateClockOffset(conn)
+            resp
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun deletePlayer(code: String, playerId: String, token: String): Int {
+        val url = URL("$DATABASE_URL/rooms/$code/players/$playerId.json?auth=${encodeQuery(token)}")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+        }
+        return try {
+            val resp = conn.responseCode
+            updateClockOffset(conn)
+            resp
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun patchMapToJson(patch: Map<String, Any?>): JSONObject {
+        val obj = JSONObject()
+        patch.forEach { (k, v) ->
+            obj.put(k, toJsonValue(v))
+        }
+        return obj
+    }
+
+    private fun toJsonValue(value: Any?): Any = when (value) {
+        null -> JSONObject.NULL
+        is Map<*, *> -> JSONObject().apply {
+            value.forEach { (k, v) ->
+                val key = k?.toString() ?: return@forEach
+                put(key, toJsonValue(v))
+            }
+        }
+        else -> value
+    }
+
+    private fun serverTimestamp(): JSONObject = JSONObject().put(".sv", "timestamp")
+
+    private fun isPermissionDenied(statusCode: Int): Boolean =
+        statusCode in HTTP_PERMISSION_DENIED_MIN..HTTP_PERMISSION_DENIED_MAX
+
+    private fun buildRoomUrl(code: String, token: String): String {
+        return "$DATABASE_URL/rooms/$code.json?auth=${encodeQuery(token)}"
+    }
+
+    private fun encodeQuery(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
     private fun updateClockOffset(conn: HttpURLConnection) {
         val dateHeader = conn.getHeaderField("Date") ?: return

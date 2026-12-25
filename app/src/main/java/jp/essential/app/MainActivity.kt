@@ -7,8 +7,11 @@ import android.os.Bundle
 import android.service.quicksettings.TileService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.unit.dp
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +27,8 @@ class MainActivity : ComponentActivity() {
     private val sharedUrl = mutableStateOf<String?>(null)
     private val sharedPhotoUri = mutableStateOf<String?>(null)
     private val sharedPhotoRevision = mutableIntStateOf(0)
+    private val pendingInviteUrl = mutableStateOf<String?>(null)
+    private val pendingWebLoginTicket = mutableStateOf<String?>(null)
     private val requestedFeature = mutableStateOf<String?>(null)
     private val motionFps = mutableStateOf(120)
     private val homeShortcut = mutableStateOf(FEATURE_DOWNLOADER)
@@ -139,7 +144,96 @@ class MainActivity : ComponentActivity() {
             android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         applyAutomaticMotionRate()
-        handleIntent(intent)
+        val handledAppLink = handleIntent(intent)
+        // アプリ更新や再起動後もログイン状態とプロフィール同期を自動復元する（App Links 受信時は二重処理を避ける）。
+        val accountServices = jp.essential.app.feature.account.AccountServiceLocator.get(applicationContext)
+        jp.essential.app.feature.chat.EssentialChatNotificationHelper.ensureChannel(applicationContext)
+        lifecycleScope.launch(Dispatchers.IO) {
+            accountServices.authRepository.authState.collect { state ->
+                when (state) {
+                    is jp.essential.app.feature.account.AccountAuthState.SignedIn -> {
+                        val needsAvatarUpload = jp.essential.app.feature.account.AccountProfileSync.applyRemoteProfileToLocal(
+                            applicationContext,
+                            state.me,
+                        )
+                        // サーバー側にアイコン未登録かつローカルに設定済み画像がある場合は自動でWeb版へ反映する。
+                        if (needsAvatarUpload) {
+                            jp.essential.app.feature.account.AccountProfileSync.pushLocalProfileToServer(
+                                context = applicationContext,
+                                force = false,
+                                clearAvatarWhenMissing = false,
+                            )
+                        }
+                        if (state.hasChatScope && state.hasChatRole) {
+                            jp.essential.app.feature.chat.EssentialChatNotificationHelper.scheduleBackgroundCheck(
+                                applicationContext,
+                            )
+                        } else {
+                            jp.essential.app.feature.chat.EssentialChatNotificationHelper.cancelBackgroundCheck(
+                                applicationContext,
+                            )
+                        }
+                    }
+                    jp.essential.app.feature.account.AccountAuthState.SignedOut,
+                    is jp.essential.app.feature.account.AccountAuthState.SessionExpired,
+                    -> jp.essential.app.feature.chat.EssentialChatNotificationHelper.cancelBackgroundCheck(
+                        applicationContext,
+                    )
+                    else -> Unit
+                }
+            }
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            accountServices.authRepository.chatState.collect { cState ->
+                if (cState is jp.essential.app.feature.account.ChatAccessState.Ready) {
+                    jp.essential.app.feature.chat.EssentialChatNotificationHelper.notifyNewMessagesIfNeeded(
+                        context = applicationContext,
+                        peers = cState.users,
+                        activePeerId = jp.essential.app.feature.chat.EssentialChatNotificationHelper.currentlyOpenPeerId,
+                    )
+                }
+            }
+        }
+        // フォアグラウンド表示中のみ適応型間隔で新着確認（バックグラウンド・画面オフ時は即時停止して電力ゼロ）。
+        lifecycleScope.launch(Dispatchers.IO) {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                jp.essential.app.feature.chat.EssentialChatNotificationHelper.isAppForeground = true
+                try {
+                    val powerManager = getSystemService(android.os.PowerManager::class.java)
+                    // 復帰直後の 1 回だけ確認（60 秒間隔制限・オフライン時スキップ）。
+                    val initialAuth = accountServices.authRepository.authState.value
+                    if (initialAuth is jp.essential.app.feature.account.AccountAuthState.SignedIn &&
+                        initialAuth.hasChatScope && initialAuth.hasChatRole &&
+                        powerManager?.isInteractive != false &&
+                        jp.essential.app.feature.chat.EssentialChatNotificationHelper.hasValidatedNetwork(applicationContext) &&
+                        accountServices.authRepository.chatState.value !is jp.essential.app.feature.account.ChatAccessState.RateLimited
+                    ) {
+                        accountServices.accountRepository.syncChatDirectory(force = false)
+                    }
+                    while (true) {
+                        val waitMs = jp.essential.app.feature.chat.EssentialChatNotificationHelper
+                            .computeForegroundPollDelayMs(applicationContext)
+                        kotlinx.coroutines.delay(waitMs)
+                        val auth = accountServices.authRepository.authState.value
+                        if (auth is jp.essential.app.feature.account.AccountAuthState.SignedIn &&
+                            auth.hasChatScope && auth.hasChatRole &&
+                            powerManager?.isInteractive != false &&
+                            jp.essential.app.feature.chat.EssentialChatNotificationHelper.hasValidatedNetwork(applicationContext) &&
+                            accountServices.authRepository.chatState.value !is jp.essential.app.feature.account.ChatAccessState.RateLimited
+                        ) {
+                            accountServices.accountRepository.syncChatDirectory(force = false)
+                        }
+                    }
+                } finally {
+                    jp.essential.app.feature.chat.EssentialChatNotificationHelper.isAppForeground = false
+                }
+            }
+        }
+        if (!handledAppLink) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                accountServices.authRepository.restoreSession()
+            }
+        }
         val startedBefore = preferences.getBoolean(KEY_APP_STARTED, false)
         val firstSetup = !startedBefore &&
             !preferences.getBoolean("home_shortcut_configured", false) &&
@@ -170,6 +264,68 @@ class MainActivity : ComponentActivity() {
                         .putBoolean("home_shortcut_configured", true).apply()
                 },
             )
+            // Web 版 QR / ワンタップログイン承認ダイアログ（Essential アプリログイン済み時に即承認）
+            pendingWebLoginTicket.value?.let { ticket ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pendingWebLoginTicket.value = null },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    title = { androidx.compose.material3.Text("Web 版にログインしますか？") },
+                    text = {
+                        androidx.compose.material3.Text(
+                            "Essential Account のログイン状態を使って、Web 版 Essential Chat にログインします。",
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                pendingWebLoginTicket.value = null
+                                val services = jp.essential.app.feature.account.AccountServiceLocator.get(applicationContext)
+                                lifecycleScope.launch {
+                                    val res = services.accountRepository.approveWebLogin(ticket)
+                                    val msg = when (res) {
+                                        is jp.essential.app.feature.account.AccountCallResult.Success ->
+                                            "Web 版のログインを承認しました。ブラウザへ戻ってください。"
+                                        is jp.essential.app.feature.account.AccountCallResult.Failure ->
+                                            res.error.userMessage
+                                    }
+                                    android.widget.Toast.makeText(applicationContext, msg, android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            },
+                        ) { androidx.compose.material3.Text("承認してログイン") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = { pendingWebLoginTicket.value = null },
+                        ) { androidx.compose.material3.Text("キャンセル") }
+                    },
+                )
+            }
+            // 招待リンクを App Links で受け取った際に、Essential アプリ側で確認してから安全に参加手続きへ進める。
+            pendingInviteUrl.value?.let { inviteUrl ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pendingInviteUrl.value = null },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    title = { androidx.compose.material3.Text("Essential Account への招待") },
+                    text = {
+                        androidx.compose.material3.Text(
+                            "招待リンクを受け取りました。安全な認証フローで Essential Account に参加しますか？",
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                pendingInviteUrl.value = null
+                                openInviteInExternalBrowser(inviteUrl)
+                            },
+                        ) { androidx.compose.material3.Text("参加を続行") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = { pendingInviteUrl.value = null },
+                        ) { androidx.compose.material3.Text("キャンセル") }
+                    },
+                )
+            }
         }
     }
 
@@ -208,8 +364,62 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun handleIntent(intent: Intent?) {
-        if (intent == null) return
+    private fun handleIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+
+        // Essential Account App Links コールバック受信（scheme/host/port/path 一致時のみ処理し、URL は絶対にログ出力しない）。
+        val incomingData = intent.data
+        val expectedOrigin = runCatching {
+            jp.essential.app.feature.account.AccountEndpointConfig(BuildConfig.ACCOUNT_ORIGIN)
+        }.getOrNull()
+        val incomingPort = when {
+            incomingData == null -> -1
+            incomingData.port != -1 -> incomingData.port
+            incomingData.scheme.equals("https", ignoreCase = true) -> 443
+            else -> 80
+        }
+        if (intent.action == Intent.ACTION_VIEW && incomingData != null && expectedOrigin != null &&
+            incomingData.scheme.equals(expectedOrigin.expectedScheme, ignoreCase = true) &&
+            incomingData.host.equals(expectedOrigin.expectedHost, ignoreCase = true) &&
+            incomingPort == expectedOrigin.expectedPort &&
+            incomingData.path == jp.essential.app.feature.account.ANDROID_CALLBACK_PATH
+        ) {
+            val rawUrl = incomingData.toString()
+            intent.data = null
+            val services = jp.essential.app.feature.account.AccountServiceLocator.get(applicationContext)
+            lifecycleScope.launch {
+                services.authRepository.handleCallbackUrl(rawUrl)
+            }
+            return true
+        }
+        // 招待リンク・フレンドリンク（/#<code> / /#friend-...）をアプリで最優先受信（秘密保護のためログ出力禁止）。
+        if (intent.action == Intent.ACTION_VIEW && incomingData != null && expectedOrigin != null &&
+            incomingData.scheme.equals(expectedOrigin.expectedScheme, ignoreCase = true) &&
+            incomingData.host.equals(expectedOrigin.expectedHost, ignoreCase = true) &&
+            incomingPort == expectedOrigin.expectedPort &&
+            (incomingData.path.isNullOrEmpty() || incomingData.path == "/")
+        ) {
+            val fragment = incomingData.fragment.orEmpty()
+            val fullUrl = incomingData.toString()
+            intent.data = null
+            if (fragment.startsWith("weblogin-") && fragment.length >= 41) {
+                pendingWebLoginTicket.value = fragment.removePrefix("weblogin-")
+                return false
+            } else if (fragment.startsWith("friend-") && fragment.length >= 43) {
+                requestedFeature.value = FEATURE_CHAT
+                val services = jp.essential.app.feature.account.AccountServiceLocator.get(applicationContext)
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val added = services.accountRepository.addFriendByCode(fragment)
+                    if (added is jp.essential.app.feature.account.AccountCallResult.Success) {
+                        services.accountRepository.syncChatDirectory(force = true)
+                    }
+                }
+                return true
+            } else if (fragment.length >= 16) {
+                pendingInviteUrl.value = fullUrl
+                return false
+            }
+        }
 
         requestedFeature.value = intent.getStringExtra(EXTRA_OPEN_FEATURE)
         if (intent.action == TileService.ACTION_QS_TILE_PREFERENCES) {
@@ -234,10 +444,29 @@ class MainActivity : ComponentActivity() {
                 requestedFeature.value = FEATURE_PHOTO_EDIT
             }
         }
+        return false
     }
 
     private fun extractFirstHttpUrl(text: String): String? =
         URL_PATTERN.find(text)?.value
+
+    /**
+     * App Links の自己再入（無限ループ）を防ぎつつ、招待リンクを Essential 以外のシステムブラウザで安全に開く。
+     */
+    private fun openInviteInExternalBrowser(url: String) {
+        val baseIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val probeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val browserPkg = packageManager.queryIntentActivities(probeIntent, 0)
+            .firstOrNull { it.activityInfo.packageName != packageName }
+            ?.activityInfo
+            ?.packageName
+        if (browserPkg != null) {
+            baseIntent.setPackage(browserPkg)
+        }
+        runCatching { startActivity(baseIntent) }
+    }
 
     /** 廃止したClassi機能の秘密情報、Cookie、ブラウザキャッシュだけを端末から回収する。 */
     private fun cleanupRetiredClassiData() {
@@ -259,6 +488,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_FEATURE = "open_feature"
         const val FEATURE_DOWNLOADER = "downloader"
+        const val FEATURE_CHAT = "chat"
         const val FEATURE_QR_SCANNER = "scanner"
         const val FEATURE_PHOTO_EDIT = "photo_edit"
 

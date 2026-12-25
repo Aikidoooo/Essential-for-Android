@@ -37,7 +37,10 @@ internal object TabMotionParameters {
 
 /** 操作元に関わらず、画面・背景・選択枠で一つの物理状態を共有する。 */
 @Stable
-internal class TabMotionState(initialPage: Int) {
+internal class TabMotionState(
+    initialPage: Int,
+    val maxPage: Int = 2,
+) {
     var position by mutableFloatStateOf(initialPage.toFloat())
         private set
     var targetPage by mutableIntStateOf(initialPage)
@@ -52,7 +55,7 @@ internal class TabMotionState(initialPage: Int) {
     private var animation: Job? = null
     private var generation = 0
     private var dragMinimum = -1f
-    private var dragMaximum = 2f
+    private var dragMaximum = maxPage.toFloat()
     var transitionSourcePage by mutableIntStateOf(initialPage)
         private set
     val previewProgress: Float get() = (-position).coerceIn(0f, 1f)
@@ -66,7 +69,7 @@ internal class TabMotionState(initialPage: Int) {
         progressivePage = null
         val origin = position.roundToInt()
         dragMinimum = if (multiplePages) 0f else (origin - 1).coerceAtLeast(-1).toFloat()
-        dragMaximum = if (multiplePages) 2f else (origin + 1).coerceAtMost(2).toFloat()
+        dragMaximum = if (multiplePages) maxPage.toFloat() else (origin + 1).coerceAtMost(maxPage).toFloat()
     }
 
     fun dragBy(delta: Float, allowPreview: Boolean) {
@@ -93,7 +96,7 @@ internal class TabMotionState(initialPage: Int) {
         animation?.cancel()
         dragging = false
         // 離れたタブへの移動でも、途中にある別画面は表示しない。
-        transitionSourcePage = position.roundToInt().coerceIn(0, 2)
+        transitionSourcePage = position.roundToInt().coerceIn(0, maxPage)
         // 背景鑑賞からは項目を再入場させず、ホーム全体を元の姿へ戻す。
         val playProgressive = progressive && !(page == 0 && (targetPage == -1 || position < 0f))
         targetPage = page
@@ -122,7 +125,7 @@ internal class TabMotionState(initialPage: Int) {
                         visibilityThreshold = 0.01f,
                     ),
                 ) {
-                    position = (startPos + delta * value).coerceIn(-1f, 2f)
+                    position = (startPos + delta * value).coerceIn(-1f, maxPage.toFloat())
                     this@TabMotionState.velocity = this.velocity * delta
                 }
                 position = targetPos
@@ -181,7 +184,7 @@ internal fun TabMotionPages(state: TabMotionState, selectedPage: Int, content: @
             if (state.animating && !state.dragging) {
                 listOf(state.transitionSourcePage, state.targetPage.coerceAtLeast(0)).distinct()
             } else {
-                (0..2).filter { abs(it - state.position.coerceAtLeast(0f)) < 1f || it == selectedPage }
+                (0..state.maxPage).filter { abs(it - state.position.coerceAtLeast(0f)) < 1f || it == selectedPage }
             }
         }
     }

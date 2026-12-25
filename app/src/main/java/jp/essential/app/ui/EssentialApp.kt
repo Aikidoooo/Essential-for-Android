@@ -193,6 +193,7 @@ private val LocalEssentialLauncherIcon = androidx.compose.runtime.staticComposit
 
 private enum class Destination(val label: String, val symbol: EssentialSymbol) {
     Home("ホーム", EssentialSymbol.Home),
+    Chat("Chat", EssentialSymbol.Chat),
     Health("Health", EssentialSymbol.Run),
     Profile("プロフィール", EssentialSymbol.Profile),
 }
@@ -202,6 +203,7 @@ private enum class ProfilePanel {
     Arrange,
     Settings,
     Updates,
+    Account,
     Notices,
 }
 
@@ -210,6 +212,7 @@ private val NAVIGATION_CONTENT_CLEARANCE = 12.8.dp
 
 private enum class EssentialSymbol {
     Home,
+    Chat,
     Grid,
     Settings,
     Edit,
@@ -374,7 +377,7 @@ private fun EssentialApp(
         mutableStateOf(if (initialSetupRequired) Destination.Profile else Destination.Home)
     }
     val scope = rememberCoroutineScope()
-    val tabMotion = remember { TabMotionState(destination.ordinal) }
+    val tabMotion = remember { TabMotionState(destination.ordinal, maxPage = Destination.entries.lastIndex) }
     val tabMotionCycles = remember { mutableStateMapOf(destination to 1L) }
     val tabEntryDirections = remember { mutableStateMapOf(destination to 0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -415,6 +418,10 @@ private fun EssentialApp(
         }
     }
     var activeFeature by rememberSaveable { mutableStateOf<FeatureRoute?>(null) }
+    var isChatDmOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(destination) {
+        if (destination != Destination.Chat) isChatDmOpen = false
+    }
     var dosukoiActive by rememberSaveable { mutableStateOf(false) }
     var homeShortcut by rememberSaveable {
         mutableStateOf(featureRouteFromId(initialHomeShortcut) ?: FeatureRoute.Downloader)
@@ -446,7 +453,10 @@ private fun EssentialApp(
     }
 
     LaunchedEffect(requestedFeature, sharedUrl, sharedPhotoUri, sharedPhotoRevision) {
-        featureRouteFromId(requestedFeature)?.let { route ->
+        if (requestedFeature == jp.essential.app.MainActivity.FEATURE_CHAT) {
+            activeFeature = null
+            selectDestination(Destination.Chat)
+        } else featureRouteFromId(requestedFeature)?.let { route ->
             if (route == FeatureRoute.Run) {
                 activeFeature = null
                 selectDestination(Destination.Health)
@@ -551,7 +561,7 @@ private fun EssentialApp(
                 Box(Modifier.fillMaxSize().background(jp.essential.app.feature.run.HealthPalette.screenBackground(darkTheme)))
             } else {
                 val settingsPaused = destination == Destination.Profile &&
-                    profilePanelState.value in listOf(ProfilePanel.Settings, ProfilePanel.Updates)
+                    profilePanelState.value in listOf(ProfilePanel.Settings, ProfilePanel.Updates, ProfilePanel.Account)
                 // 56秒の微小グラデーション揺らぎは静止描画にして常時再描画による電力消費を排除する。
                 val backgroundMotion = false
                 // テーマ固有の装飾モーションも設定画面・省電力時は完全停止する。
@@ -604,7 +614,7 @@ private fun EssentialApp(
                 }
                 val profileBackdropWeight = when {
                     activeFeature != null -> 0f
-                    else -> (tabMotion.position - 1f).coerceIn(0f, 1f)
+                    else -> (1f - kotlin.math.abs(tabMotion.position.coerceAtLeast(0f) - Destination.Profile.ordinal)).coerceIn(0f, 1f)
                 }
                 if (profileBackdropWeight > 0.001f && healthBackdropWeight < 0.999f) {
                     val profileTint = if (darkTheme) Color(0x140E1320) else Color(0x1A6B89C4)
@@ -642,17 +652,34 @@ private fun EssentialApp(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (activeFeature == null) {
-                    EssentialNavigationBar(
-                        selected = destination,
-                        profileIcon = navigationProfileIcon,
-                        profileImagePath = navigationProfileImagePath,
-                        hasUnreadNotices = rewardNotices.any { !it.read },
-                        onSelected = ::selectDestination,
-                        motionState = tabMotion,
-                        onDragCommitted = { page, progressive -> commitDestination(Destination.entries[page], progressive) },
-                        backdrop = navigationContent,
-                        backdropOrigin = navigationContentOrigin,
-                    )
+                    val accountServices = remember(context) { jp.essential.app.feature.account.AccountServiceLocator.get(context) }
+                    val chatStateForBadge by accountServices.authRepository.chatState.collectAsState()
+                    val badgeRev by jp.essential.app.feature.chat.EssentialChatNotificationHelper.badgeRevision.collectAsState()
+                    val chatLocalStore = remember(context) { jp.essential.app.feature.chat.EssentialChatLocalStore(context) }
+                    val unreadChatCount = remember(chatStateForBadge, badgeRev) {
+                        val muted = chatLocalStore.getMutedPeerIds()
+                        (chatStateForBadge as? jp.essential.app.feature.account.ChatAccessState.Ready)
+                            ?.users
+                            ?.filterNot { it.id in muted }
+                            ?.sumOf { it.unreadCount } ?: 0
+                    }
+                    LiquidDropletNavBarContainer(
+                        hidden = destination == Destination.Chat && isChatDmOpen,
+                        dark = LocalEssentialDark.current,
+                    ) {
+                        EssentialNavigationBar(
+                            selected = destination,
+                            profileIcon = navigationProfileIcon,
+                            profileImagePath = navigationProfileImagePath,
+                            hasUnreadNotices = rewardNotices.any { !it.read },
+                            unreadChatCount = unreadChatCount,
+                            onSelected = ::selectDestination,
+                            motionState = tabMotion,
+                            onDragCommitted = { page, progressive -> commitDestination(Destination.entries[page], progressive) },
+                            backdrop = navigationContent,
+                            backdropOrigin = navigationContentOrigin,
+                        )
+                    }
                 }
             },
         ) { innerPadding ->
@@ -769,6 +796,15 @@ private fun EssentialApp(
                                 hasHomeArtwork = homeBackgroundEnabled,
                                 listState = homeScrollState,
                                 contentBottomPadding = innerPadding.calculateBottomPadding(),
+                            )
+                            Destination.Chat -> jp.essential.app.feature.chat.EssentialChatScreen(
+                                bottomPadding = innerPadding.calculateBottomPadding() + NAVIGATION_CONTENT_CLEARANCE,
+                                dmBottomPadding = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding(),
+                                onRoomOpenChanged = { isChatDmOpen = it },
+                                onOpenAccount = {
+                                    selectDestination(Destination.Profile)
+                                    profilePanelState.value = ProfilePanel.Account
+                                },
                             )
                             Destination.Health -> jp.essential.app.feature.run.HealthScreen(
                                 onBack = { selectDestination(Destination.Home) },
@@ -1610,7 +1646,12 @@ private fun ProfileScreen(
             onNoticesRead(rewardNotices.filter { !it.read }.map { it.id }.toSet())
         }
     }
-    BackHandler(enabled = panel != ProfilePanel.Main) { panel = if (panel == ProfilePanel.Updates) ProfilePanel.Settings else ProfilePanel.Main }
+    BackHandler(enabled = panel != ProfilePanel.Main) {
+        panel = when (panel) {
+            ProfilePanel.Updates, ProfilePanel.Account -> ProfilePanel.Settings
+            else -> ProfilePanel.Main
+        }
+    }
     var cropUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var cropBanner by remember { mutableStateOf(false) }
     var cropHome by remember { mutableStateOf(false) }
@@ -1635,7 +1676,18 @@ private fun ProfileScreen(
                 if (path != null) {
                     if (home) onHomeBackgroundChange(path)
                     else if (banner) profileBannerPath = path
-                    else { profileImagePath = path; onProfileImagePathChange(path) }
+                    else {
+                        profileImagePath = path
+                        onProfileImagePathChange(path)
+                        // Essential 内で変更したアイコン画像を Essential Account / Web 版へ自動反映する。
+                        withContext(Dispatchers.IO) {
+                            jp.essential.app.feature.account.AccountProfileSync.pushLocalProfileToServer(
+                                context = context,
+                                force = true,
+                                clearAvatarWhenMissing = false,
+                            )
+                        }
+                    }
                 } else {
                     android.widget.Toast.makeText(context, "画像を保存できませんでした。もう一度お試しください。", android.widget.Toast.LENGTH_LONG).show()
                 }
@@ -1669,7 +1721,7 @@ private fun ProfileScreen(
             },
     ) {
     IconWindowContent(
-        targetState = if (panel == ProfilePanel.Settings || panel == ProfilePanel.Updates) true else null,
+        targetState = if (panel == ProfilePanel.Settings || panel == ProfilePanel.Updates || panel == ProfilePanel.Account) true else null,
         icon = { EssentialSymbol(EssentialSymbol.Settings, MaterialTheme.colorScheme.onBackground, Modifier.fillMaxSize(), null) },
         sharedOrigin = profileWindowOrigin,
         modifier = Modifier.fillMaxSize(),
@@ -1875,8 +1927,69 @@ private fun ProfileScreen(
             }
         }
         }
+        item(key = "profile-settings-chat-background") {
+            val chatCtx = LocalContext.current
+            val chatLocalStore = remember(chatCtx) { jp.essential.app.feature.chat.EssentialChatLocalStore(chatCtx) }
+            val chatBgRev by jp.essential.app.feature.chat.EssentialChatLocalStore.chatBgRevision.collectAsState()
+            var chatBgPath by remember(chatBgRev) { mutableStateOf(chatLocalStore.getChatBackgroundPath()) }
+            val chatBgPicker = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                settingsScope.launch {
+                    val saved = withContext(Dispatchers.IO) { chatLocalStore.saveChatBackgroundFromUri(uri) }
+                    if (saved != null) chatBgPath = saved
+                }
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().glassSurface(28.dp).padding(19.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("トーク背景", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (chatBgPath != null) {
+                        TextButton(onClick = {
+                            settingsScope.launch {
+                                withContext(Dispatchers.IO) { chatLocalStore.clearChatBackground() }
+                                chatBgPath = null
+                            }
+                        }) { Text("標準背景に戻す") }
+                    }
+                }
+                val defaultChatBg = if (LocalEssentialDark.current) Color.Black else Color.White
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(132.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(defaultChatBg)
+                        .clickable { chatBgPicker.launch("image/*") }
+                        .testTag("chat-background-picker"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val currentPath = chatBgPath
+                    if (currentPath != null) {
+                        ProfileBanner(currentPath, Modifier.fillMaxSize())
+                    }
+                    Text(
+                        text = if (currentPath != null) "タップで画像を変更" else "デフォルト（黒） · タップで画像を選択",
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        color = Color.White.copy(alpha = 0.90f),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
         }
         if (settingsCategory == "すべて" || settingsCategory == "管理") {
+        progressiveItem(7, keyPrefix = "profile-settings-account") {
+            jp.essential.app.feature.account.AccountSettingsEntryCard(
+                onOpen = { panel = ProfilePanel.Account },
+            )
+        }
         progressiveItem(8, keyPrefix = "profile-settings-health") {
             HealthSettingsCard()
         }
@@ -1986,6 +2099,24 @@ private fun ProfileScreen(
             onBack = { panel = ProfilePanel.Settings }, bottomPadding = contentBottomPadding + NAVIGATION_CONTENT_CLEARANCE)
     }
     IconWindowContent(
+        targetState = if (panel == ProfilePanel.Account) true else null,
+        sharedOrigin = profileWindowOrigin,
+        icon = { EssentialSymbol(EssentialSymbol.Profile, MaterialTheme.colorScheme.primary, Modifier.fillMaxSize(), null) },
+        modifier = Modifier.fillMaxSize(),
+    ) { accountVisible ->
+        if (accountVisible == true) {
+            GlassBackdropScope(Modifier.fillMaxSize(), background = {
+                AnimatedBackdrop(appIcon, motionEnabled = appIcon.id == "rose" || !lightweightGlass)
+                ThemeMotifBackground(appIcon.id, darkTheme, motionEnabled = appIcon.id in setOf("reference", "rose", "ruby") || !lightweightGlass)
+            }) {
+                jp.essential.app.feature.account.EssentialAccountScreen(
+                    onBack = { panel = ProfilePanel.Settings },
+                    bottomPadding = contentBottomPadding + NAVIGATION_CONTENT_CLEARANCE,
+                )
+            }
+        }
+    }
+    IconWindowContent(
         targetState = if (panel == ProfilePanel.Notices) true else null,
         sharedOrigin = profileWindowOrigin,
         icon = { EssentialSymbol(EssentialSymbol.Notification, MaterialTheme.colorScheme.primary, Modifier.fillMaxSize(), null) },
@@ -2042,11 +2173,27 @@ private fun ProfileScreen(
                 profileStore.clearBanner()
                 profileBannerPath = null
             },
-            onDone = { panel = ProfilePanel.Main },
+            onDone = {
+                panel = ProfilePanel.Main
+                settingsScope.launch(Dispatchers.IO) {
+                    jp.essential.app.feature.account.AccountProfileSync.pushLocalProfileToServer(
+                        context = context,
+                        force = false,
+                        clearAvatarWhenMissing = false,
+                    )
+                }
+            },
             onClearImage = {
                 profileStore.clearImage()
                 profileImagePath = null
                 onProfileImagePathChange(null)
+                settingsScope.launch(Dispatchers.IO) {
+                    jp.essential.app.feature.account.AccountProfileSync.pushLocalProfileToServer(
+                        context = context,
+                        force = true,
+                        clearAvatarWhenMissing = true,
+                    )
+                }
             },
             onIconSelected = { icon ->
                 profileIcon = icon
@@ -2055,6 +2202,13 @@ private fun ProfileScreen(
                 profileImagePath = null
                 onProfileIconChange(icon)
                 onProfileImagePathChange(null)
+                settingsScope.launch(Dispatchers.IO) {
+                    jp.essential.app.feature.account.AccountProfileSync.pushLocalProfileToServer(
+                        context = context,
+                        force = true,
+                        clearAvatarWhenMissing = true,
+                    )
+                }
             },
         )
         }
@@ -2358,7 +2512,7 @@ private fun ProfileLevelCard(totalXp: Int, level: AppLevel) {
     ) {
         Text("LV ${level.level}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black)
         Text(
-            if (level.level >= 60) "次のLVまで 0 XP（最大レベル）"
+            if (level.level >= jp.essential.app.profile.MAX_APP_LEVEL || level.pointsForNextLevel <= 0) "次のLVまで 0 XP（最大レベル）"
             else "次のLVまで ${level.pointsForNextLevel - level.pointsInLevel} XP",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2928,12 +3082,157 @@ private fun SettingValue(label: String, value: String) {
     }
 }
 
+/**
+ * トーク画面の開閉に連動して、下部タブバーを水滴・表面張力のように底面へ吸い込み／吸い上げるコンテナ。
+ * - 開く（`hidden = true`）: 落下しながら縦に伸び、底面接地で表面張力により横へ広がり薄く吸い込まれて消失。
+ * - 戻る（`hidden = false`）: 底面の液膜から中央へ凝集し、縦にわずかに伸びて浮上後ぷるんと収束。
+ * - `Animatable`＋`Spring` で速度・現在位置を引き継ぐため、連打や途中反転でも絶対に飛ばない。
+ */
+@Composable
+private fun LiquidDropletNavBarContainer(
+    hidden: Boolean,
+    dark: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val absorb = remember { androidx.compose.animation.core.Animatable(if (hidden) 1f else 0f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dropPx = with(density) { 86.dp.toPx() }
+    val animatorsEnabled = remember { android.animation.ValueAnimator.areAnimatorsEnabled() }
+
+    LaunchedEffect(hidden) {
+        val target = if (hidden) 1f else 0f
+        if (!animatorsEnabled) {
+            absorb.snapTo(target)
+        } else {
+            val spec = if (hidden) {
+                spring<Float>(dampingRatio = 0.88f, stiffness = 195f)
+            } else {
+                spring<Float>(dampingRatio = 0.70f, stiffness = 225f)
+            }
+            absorb.animateTo(targetValue = target, animationSpec = spec)
+        }
+    }
+
+    val rawP = absorb.value
+    val fullyGone = hidden && rawP >= 0.992f
+    // 非表示時はヒット領域を解放し、背面のトーク入力バーを即座に操作できるようにする。
+    val passThrough = hidden && rawP > 0.08f
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (passThrough) Modifier.clearAndSetSemantics {} else Modifier),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        if (!fullyGone) {
+            // 接地前後で表面張力により横へ広がる底面メニスカス（液膜）を描画
+            val p = rawP.coerceIn(0f, 1f)
+            val meniscusVisibility = when {
+                p < 0.28f -> 0f
+                p < 0.52f -> (p - 0.28f) / 0.24f
+                p < 0.96f -> (1f - (p - 0.52f) / 0.44f).coerceIn(0f, 1f)
+                else -> 0f
+            }
+            if (meniscusVisibility > 0.01f) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .align(Alignment.BottomCenter),
+                ) {
+                    val spread = if (p < 0.46f) {
+                        0.42f + 0.34f * (p / 0.46f)
+                    } else {
+                        val u = ((p - 0.46f) / 0.54f).coerceIn(0f, 1f)
+                        0.76f + 0.30f * (1f - (1f - u) * (1f - u))
+                    }
+                    val halfW = size.width * 0.5f * spread
+                    val cx = size.width * 0.5f
+                    val baseY = size.height
+                    val peakH = with(density) { (18.dp * (1f - ((p - 0.46f).coerceAtLeast(0f) / 0.54f) * 0.72f)).toPx() }
+                    val path = Path().apply {
+                        moveTo(cx - halfW, baseY)
+                        cubicTo(
+                            cx - halfW * 0.55f, baseY,
+                            cx - halfW * 0.28f, baseY - peakH,
+                            cx, baseY - peakH,
+                        )
+                        cubicTo(
+                            cx + halfW * 0.28f, baseY - peakH,
+                            cx + halfW * 0.55f, baseY,
+                            cx + halfW, baseY,
+                        )
+                        close()
+                    }
+                    val fillColor = if (dark) {
+                        Color(0xFFFFFFFF).copy(alpha = 0.14f * meniscusVisibility)
+                    } else {
+                        Color(0xFFFFFFFF).copy(alpha = 0.58f * meniscusVisibility)
+                    }
+                    val rimColor = if (dark) {
+                        Color(0xFFFFFFFF).copy(alpha = 0.24f * meniscusVisibility)
+                    } else {
+                        Color(0xFFFFFFFF).copy(alpha = 0.78f * meniscusVisibility)
+                    }
+                    drawPath(path = path, color = fillColor)
+                    drawPath(
+                        path = path,
+                        color = rimColor,
+                        style = Stroke(width = with(density) { 1.dp.toPx() }),
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val contact = 0.46f
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1.0f)
+                        when {
+                            rawP < 0f -> {
+                                // 浮上直後のぷるんとした弾性オーバーシュート
+                                val over = (-rawP).coerceAtMost(0.18f)
+                                translationY = -dropPx * 0.28f * over
+                                scaleY = 1f + over * 0.30f
+                                scaleX = 1f - over * 0.18f
+                                alpha = 1f
+                            }
+                            rawP < contact -> {
+                                // Phase A: 重力風の加速落下＋体積保存の縦伸び（液滴ネック）
+                                val t = rawP / contact
+                                val stretch = kotlin.math.sin(t * kotlin.math.PI.toFloat() * 0.5f)
+                                translationY = dropPx * 0.68f * (t * t)
+                                scaleY = 1f + 0.18f * stretch
+                                scaleX = 1f - 0.10f * stretch
+                                alpha = 1f
+                            }
+                            else -> {
+                                // Phase B: 底面に接地→表面張力で横へ広がりながら薄く潰れて吸収
+                                val u = ((rawP - contact) / (1f - contact)).coerceIn(0f, 1f)
+                                val spread = 1f - (1f - u) * (1f - u)
+                                val squash = Math.pow((1.0 - u), 1.55).toFloat()
+                                translationY = dropPx * (0.68f + 0.42f * u * u)
+                                scaleX = 0.90f + 0.56f * spread
+                                scaleY = 0.06f + 1.12f * squash
+                                alpha = if (rawP <= 0.56f) 1f else (1f - (rawP - 0.56f) / 0.42f).coerceIn(0f, 1f)
+                            }
+                        }
+                    },
+            ) {
+                content()
+            }
+        }
+    }
+}
+
 @Composable
 private fun EssentialNavigationBar(
     selected: Destination,
     profileIcon: String,
     profileImagePath: String?,
     hasUnreadNotices: Boolean,
+    unreadChatCount: Int = 0,
     onSelected: (Destination) -> Unit,
     motionState: TabMotionState,
     onDragCommitted: (Int, Boolean) -> Unit,
@@ -3086,7 +3385,8 @@ private fun EssentialNavigationBar(
             )
             // 操作・アニメーション中の水滴リムのみ動的シマーを描く。
             if (waterMotion > .001f) {
-                val lightX = left + width * (.25f + .5f * displayedPosition / 2f)
+                val maxIndex = Destination.entries.lastIndex.coerceAtLeast(1).toFloat()
+                val lightX = left + width * (.25f + .5f * displayedPosition / maxIndex)
                 drawRoundRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .85f * waterMotion),
                     Color(0xFFBFEAFF).copy(alpha = .40f * waterMotion), Color.Transparent),
                     Offset(lightX, top), width * .68f), Offset(left, top), Size(width, height), radius,
@@ -3127,6 +3427,24 @@ private fun EssentialNavigationBar(
                             badge = {
                                 if (destination == Destination.Profile && hasUnreadNotices) {
                                     UnreadNoticeDot("profile-tab-unread")
+                                } else if (destination == Destination.Chat && unreadChatCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .testTag("chat-tab-unread")
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFE11D48))
+                                            .padding(horizontal = if (unreadChatCount > 9) 5.dp else 4.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (unreadChatCount > 99) "99+" else unreadChatCount.toString(),
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = 12.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             },
                         ) {
@@ -3256,6 +3574,21 @@ private fun EssentialSymbol(
         when (symbol) {
             EssentialSymbol.Home,
             EssentialSymbol.Download -> Unit
+            EssentialSymbol.Chat -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(size.width * 0.14f, size.height * 0.18f),
+                    size = Size(size.width * 0.72f, size.height * 0.52f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.minDimension * 0.22f),
+                    style = stroke,
+                )
+                val tailPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(size.width * 0.30f, size.height * 0.70f)
+                    lineTo(size.width * 0.22f, size.height * 0.86f)
+                    lineTo(size.width * 0.45f, size.height * 0.70f)
+                }
+                drawPath(tailPath, color = tint, style = stroke)
+            }
             EssentialSymbol.Grid -> {
                 val itemSize = size.minDimension * 0.25f
                 listOf(0.18f to 0.18f, 0.57f to 0.18f, 0.18f to 0.57f, 0.57f to 0.57f).forEach { (x, y) ->

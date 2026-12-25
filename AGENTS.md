@@ -8,6 +8,7 @@
 
 - Geminiなど別のエージェントへ移るときは [引き継ぎ文書](docs/gemini-handoff.md) と `Work history.txt` の末尾を照合する。
 - Antigravityへ渡す残作業は [Antigravity引き継ぎ](docs/antigravity-handoff.md) を参照する。
+- Essential Account / Essential Chat 連携の作業前には、`D:\#AI開発\ブラウザ\Webサイト\Essential Chat\TEAM_STATE.md`（担当状況の正本）と `TEAM.md`（交代手順）、および [ANDROID_HANDOFF.md](ANDROID_HANDOFF.md) 第9節を確認する。通常時は分担（Codex=Web/Account/API/DB/Worker/共有仕様/台帳、Antigravity=Android）。交代時は必ず `TEAM.md` の世代更新・返却待ち・受領手順に従い、外部公開・課金・支払い方法登録は禁止する。
 
 ## 開発対象のDebug統一（Codex・Antigravity・Gemini共通）
 

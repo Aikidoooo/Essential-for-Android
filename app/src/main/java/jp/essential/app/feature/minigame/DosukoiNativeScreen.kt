@@ -117,7 +117,7 @@ private val DosukoiEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /** 表示用の定型文エントリ。 */
 private data class VisiblePhraseItem(
-    val seq: Long,
+    val id: String,
     val senderName: String,
     val text: String,
     val expiresAtMs: Long,
@@ -167,7 +167,7 @@ internal fun DosukoiNativeScreen(
     var statusText by remember { mutableStateOf("") }
 
     var lastPhaseKey by remember { mutableStateOf("") }
-    var lastPhraseSeq by remember { mutableStateOf(0L) }
+    val seenPhraseIds = remember { mutableSetOf<String>() }
     var previousAnswers by remember { mutableStateOf<Map<String, DosukoiAnswer>>(emptyMap()) }
     var nextRoundCountdownKey by remember { mutableStateOf("") }
     val visiblePhrases = remember { mutableStateListOf<VisiblePhraseItem>() }
@@ -215,18 +215,20 @@ internal fun DosukoiNativeScreen(
         val game = nextRoom.gameData
         val phase = game?.phase ?: DosukoiPhase.WAITING
 
-        // 定型文の受信反映（最新3件・10秒表示）
+        // 定型文の受信反映（UUID重複除外・サーバー時刻展開待ち再評価・最新3件・10秒表示）
         val nowMs = client.serverNowMs()
-        val sortedPhrases = nextRoom.phrases.values.sortedBy { it.seq }
+        val sortedPhrases = nextRoom.phrases.entries
+            .map { (key, value) -> if (value.id.isNotEmpty()) value else value.copy(id = key) }
+            .sortedWith(compareBy<DosukoiPhraseMessage>({ it.atMillis }, { it.id }))
         for (msg in sortedPhrases) {
-            if (msg.seq <= lastPhraseSeq) continue
-            lastPhraseSeq = msg.seq
+            if (msg.id.isEmpty() || msg.id in seenPhraseIds || msg.atMillis <= 0L) continue
+            seenPhraseIds.add(msg.id)
             val sender = nextRoom.players[msg.senderId] ?: continue
             val text = DosukoiRules.PHRASES.getOrNull(msg.choice) ?: continue
-            if (msg.atMillis > 0L && nowMs - msg.atMillis < DosukoiRules.PHRASE_TTL_MS) {
+            if (nowMs - msg.atMillis < DosukoiRules.PHRASE_TTL_MS) {
                 visiblePhrases.add(
                     VisiblePhraseItem(
-                        seq = msg.seq,
+                        id = msg.id,
                         senderName = sender.name,
                         text = text,
                         expiresAtMs = msg.atMillis + DosukoiRules.PHRASE_TTL_MS,
@@ -240,6 +242,7 @@ internal fun DosukoiNativeScreen(
             stage = DosukoiScreenStage.Waiting
             lastPhaseKey = "${roomCode.orEmpty()}/waiting"
             previousAnswers = emptyMap()
+            seenPhraseIds.clear()
             visiblePhrases.clear()
             showPhraseMenu = false
             return
@@ -345,7 +348,7 @@ internal fun DosukoiNativeScreen(
             dosukoiCharInput = ""
             wordInput = ""
             lastPhaseKey = ""
-            lastPhraseSeq = 0L
+            seenPhraseIds.clear()
             previousAnswers = emptyMap()
             visiblePhrases.clear()
             showPhraseMenu = false
@@ -641,11 +644,19 @@ internal fun DosukoiNativeScreen(
                                         ) {
                                             return@change null
                                         }
-                                        val nextSeq = (g.answerSequence ?: g.answers.values.maxOfOrNull { it.timestamp } ?: -1L) + 1L
                                         val nextAns = g.answers.toMutableMap().apply {
-                                            put(key, DosukoiAnswer(id = key, peerId = id, word = submitted, status = "pending", timestamp = nextSeq))
+                                            put(
+                                                key,
+                                                DosukoiAnswer(
+                                                    id = key,
+                                                    peerId = id,
+                                                    word = submitted,
+                                                    status = "pending",
+                                                    timestamp = client.serverNowMs(),
+                                                ),
+                                            )
                                         }
-                                        r.copy(gameData = g.copy(answerSequence = nextSeq, answers = nextAns))
+                                        r.copy(gameData = g.copy(answers = nextAns))
                                     }
                                     if (!ok && wordInput.isEmpty()) {
                                         wordInput = submitted
@@ -695,22 +706,7 @@ internal fun DosukoiNativeScreen(
                                 showPhraseMenu = false
                                 audio.playTap()
                                 scope.launch {
-                                    val ok = client.change { r, g, id ->
-                                        if (r.gameStatus != "playing" || g == null) return@change null
-                                        val seq = r.phraseSequence + 1L
-                                        val nextPhrases = r.phrases.toMutableMap().apply {
-                                            put(
-                                                "m${seq % 5}",
-                                                DosukoiPhraseMessage(
-                                                    seq = seq,
-                                                    choice = choiceIdx,
-                                                    senderId = id,
-                                                    atMillis = client.serverNowMs(),
-                                                ),
-                                            )
-                                        }
-                                        r.copy(phraseSequence = seq, phrases = nextPhrases)
-                                    }
+                                    val ok = client.sendPhrase(choiceIdx)
                                     if (!ok) flashNotice("送信できませんでした")
                                 }
                             },
