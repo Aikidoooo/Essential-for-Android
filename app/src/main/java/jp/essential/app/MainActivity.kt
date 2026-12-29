@@ -489,6 +489,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_FEATURE = "open_feature"
         const val FEATURE_DOWNLOADER = "downloader"
         const val FEATURE_CHAT = "chat"
+        const val FEATURE_WEATHER = "weather"
         const val FEATURE_QR_SCANNER = "scanner"
         const val FEATURE_PHOTO_EDIT = "photo_edit"
 

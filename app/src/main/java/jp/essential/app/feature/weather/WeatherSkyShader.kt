@@ -41,61 +41,68 @@ internal object WeatherSkyShader {
         uniform float uLightningIntensity;
         uniform float2 uLightningPos;
 
-        float hash21(float2 p) {
-            p = fract(p * float2(123.34, 456.21));
-            p += dot(p, p + 45.32);
-            return fract(p.x * p.y);
+        // 最後の 1/255 バンディング防止ディザー専用（大きな座標でも FP16 オーバーフローしない低倍率計算）。
+        float ditherHash(float2 frag) {
+            float2 q = mod(frag, 16.0);
+            float h = sin(q.x * 1.137 + q.y * 2.713) * 11.41;
+            return fract(h) - 0.5;
         }
 
-        float noise(float2 p) {
-            float2 i = floor(p);
-            float2 f = fract(p);
-            f = f * f * (3.0 - 2.0 * f);
-            float a = hash21(i);
-            float b = hash21(i + float2(1.0, 0.0));
-            float c = hash21(i + float2(0.0, 1.0));
-            float d = hash21(i + float2(1.0, 1.0));
-            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        // 格子 (floor) も大きな乗算ハッシュも使わない、Adreno 等のモバイル GPU (FP16) で絶対に割れない
+        // 非対称 3 波合成の滑らか波動ノイズ（値域 -1.0..1.0、X字パターンを抑止）。
+        float organicWave(float2 p) {
+            float a = sin(p.x * 1.13 + sin(p.y * 0.87 + 0.6) * 0.95);
+            float b = cos(p.y * 1.29 - cos(p.x * 0.93 - 1.1) * 0.90);
+            float c = sin((p.x * 0.72 + p.y * 0.69) + cos(p.x * 0.58 - p.y * 0.61) * 0.85);
+            return (a + b + c) * 0.3333;
         }
 
-        // 近景主役雲用 4 オクターブ（5 オクターブ同等の立体感を低負荷で再現）
+        // 近景主役雲・天の川用 5 オクターブ渦ドメインワープ FBM（三角形割れゼロ・モクモク立体雲）
         float fbm4(float2 p) {
             float v = 0.0;
-            float a = 0.54;
-            mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-            for (int i = 0; i < 4; i++) {
-                v += a * noise(p);
-                p = rot * p * 2.06 + float2(11.3, 7.1);
-                a *= 0.48;
+            float a = 0.50;
+            float norm = 0.0;
+            mat2 rot = mat2(0.76, 0.65, -0.65, 0.76);
+            for (int i = 0; i < 5; i++) {
+                float g = organicWave(p);
+                v += a * (g * 0.5 + 0.5);
+                norm += a;
+                p = rot * p * 1.94 + float2(g * 1.15 + 1.9, -g * 0.92 + 2.7);
+                a *= 0.52;
             }
-            return v;
+            return v / max(norm, 0.0001);
         }
 
-        // 遠景雲・ドメインワープ用 3 オクターブ（大幅省電力）
+        // 遠景雲・ドメインワープ・ダストレーン用 3 オクターブ FBM（低負荷・FP16 完全安全）
         float fbm3(float2 p) {
             float v = 0.0;
-            float a = 0.56;
-            mat2 rot = mat2(0.82, -0.57, 0.57, 0.82);
+            float a = 0.54;
+            float norm = 0.0;
+            mat2 rot = mat2(0.78, -0.62, 0.62, 0.78);
             for (int i = 0; i < 3; i++) {
-                v += a * noise(p);
-                p = rot * p * 2.04 + float2(4.7, 9.2);
-                a *= 0.48;
+                float g = organicWave(p);
+                v += a * (g * 0.5 + 0.5);
+                norm += a;
+                p = rot * p * 1.90 + float2(g * 0.95 - 1.4, g * 0.82 + 2.1);
+                a *= 0.50;
             }
-            return v;
+            return v / max(norm, 0.0001);
         }
 
         float cloudNear(float2 uv, float depthScale, float speed, float timeOffset, float coverage) {
-            float2 p = float2((uv.x - 0.5) * depthScale, (uv.y + uCloudHeightBias) * depthScale * 0.94);
+            float2 p = float2((uv.x - 0.5) * depthScale * 1.9, (uv.y + uCloudHeightBias) * depthScale * 1.7);
             p.x += uTime * speed + timeOffset;
-            float warp = fbm3(p * 0.52 + float2(uTime * speed * 0.25, 2.1));
-            float base = fbm4(p + float2(warp * 0.62, -warp * 0.34));
-            return smoothstep(coverage, coverage + 0.44, base);
+            float w1 = fbm3(p * 0.62 + float2(uTime * speed * 0.18, 1.4)) - 0.5;
+            float w2 = fbm3(p * 0.62 + float2(-2.3, uTime * speed * 0.14 + 0.8)) - 0.5;
+            float base = fbm4(p + float2(w1 * 1.55, w2 * 1.25));
+            return smoothstep(coverage, coverage + 0.42, base);
         }
 
         float cloudFar(float2 uv, float depthScale, float speed, float timeOffset, float coverage) {
-            float2 p = float2((uv.x - 0.5) * depthScale, (uv.y + uCloudHeightBias) * depthScale * 0.94);
+            float2 p = float2((uv.x - 0.5) * depthScale * 1.8, (uv.y + uCloudHeightBias) * depthScale * 1.6);
             p.x += uTime * speed + timeOffset;
-            float base = fbm3(p + float2(0.4, -0.2));
+            float w = fbm3(p * 0.55 + float2(-0.8, 1.3)) - 0.5;
+            float base = fbm3(p + float2(w * 1.1 + 0.5, -w * 0.85 - 0.3));
             return smoothstep(coverage, coverage + 0.38, base);
         }
 
@@ -130,50 +137,49 @@ internal object WeatherSkyShader {
                 float2 mr = float2(mc.x * ca - mc.y * sa, mc.x * sa + mc.y * ca);
                 float my = mr.y / 0.145;
                 float bandEnv = exp(-(my * my)) * smoothstep(0.82, 0.06, abs(mr.x));
-                float neb = fbm4(mr * float2(4.0, 8.2) + float2(3.1, 1.7));
-                float dust = smoothstep(0.40, 0.68, fbm3(mr * float2(6.8, 13.5) + float2(8.4, 2.9)));
-                float mw = bandEnv * smoothstep(0.26, 0.80, neb) * (1.0 - dust * 0.64);
+                float neb = fbm4(mr * float2(5.2, 9.8) + float2(1.9, 1.1));
+                float dust = smoothstep(0.40, 0.72, fbm3(mr * float2(7.8, 14.2) + float2(2.8, 1.6)));
+                float mw = bandEnv * smoothstep(0.26, 0.82, neb) * (1.0 - dust * 0.60);
                 // 銀河中心（やや右寄りの暖かな琥珀コア）
                 float cDist = length((mr - float2(0.08, 0.01)) * float2(2.6, 5.2));
                 float coreWarm = exp(-(cDist * cDist));
                 sky += float3(0.42, 0.58, 0.98) * mw * uMilkyWayStrength * 0.34;
                 sky += float3(0.92, 0.72, 0.58) * mw * coreWarm * uMilkyWayStrength * 0.24;
-                sky += float3(0.78, 0.86, 1.0) * bandEnv * pow(max(neb, 0.0), 2.4) * uMilkyWayStrength * 0.18;
+                sky += float3(0.78, 0.86, 1.0) * bandEnv * pow(max(neb, 0.0001), 2.4) * uMilkyWayStrength * 0.18;
             }
 
-            // 3) 太陽（光学 Mie 前方散乱＋多重コロナ＋滑らかな溶け込みディスク＋朝夕地平線照り）
+            // 3) 太陽（光学 Mie 前方散乱＋加算のみ白熱芯 — 目玉焼き輪っか・朝夕白飛びを完全解消）
             float2 sunP = float2((uSunPos.x - 0.5) * aspect, uSunPos.y);
             float2 toSun = p - sunP;
             float sunDist = length(toSun);
             if (uSunIntensity > 0.001) {
-                // 物理的な逆減衰に近い光学グレアで、太陽円盤から空へ段差なく溶け出すようにする。
-                float glare = (0.0155 / (sunDist * sunDist * 26.0 + 0.022)) * 0.44;
-                float wideHalo = exp(-sunDist * 2.7) * 0.22;
-                float midCorona = exp(-sunDist * 8.5) * 0.28;
-                float tightCorona = exp(-sunDist * 21.0) * 0.46;
+                float twDim = mix(1.0, 0.64, uTwilightStrength);
+                float glare = (0.011 / (sunDist * sunDist * 28.0 + 0.026)) * 0.34 * twDim;
+                float wideHalo = exp(-sunDist * 2.8) * 0.16 * twDim;
+                float midCorona = exp(-sunDist * 9.0) * 0.22 * twDim;
+                float tightCorona = exp(-sunDist * 22.0) * 0.36;
                 sky += uSunColor * (wideHalo + midCorona) * uSunIntensity;
-                sky += mix(uSunColor, float3(1.0, 0.99, 0.96), 0.58) * (tightCorona + glare) * uSunIntensity;
+                sky += mix(uSunColor, float3(1.0, 0.99, 0.95), 0.68) * (tightCorona + glare) * uSunIntensity;
 
-                // 朝夕は太陽の真下の地平線帯へ温かい散乱光を集め、空全体と一体化する。
+                // 朝夕は太陽真下の地平線帯へ控えめな温色を足し、空全体と一体化する。
                 if (uTwilightStrength > 0.001) {
-                    float dxH = (uv.x - uSunPos.x) / 0.34;
-                    float dyH = (uv.y - max(uSunPos.y + 0.08, 0.44)) / 0.16;
-                    sky += uSunColor * exp(-(dxH * dxH + dyH * dyH)) * uTwilightStrength * 0.34;
+                    float dxH = (uv.x - uSunPos.x) / 0.38;
+                    float dyH = (uv.y - max(uSunPos.y + 0.08, 0.46)) / 0.18;
+                    sky += uSunColor * exp(-(dxH * dxH + dyH * dyH)) * uTwilightStrength * 0.18;
                 }
 
-                // 輪郭の硬い円盤（ステッカー感）を廃し、強烈な光芯として空へ自然に融和させる。
-                float coreR = 0.032;
-                float coreSoft = exp(-(sunDist * sunDist) / (coreR * coreR * 0.62));
-                float coreCrisp = smoothstep(coreR * 1.15, coreR * 0.32, sunDist);
-                float3 coreColor = mix(uSunColor * float3(1.0, 0.88, 0.72), float3(1.0, 0.995, 0.97), coreSoft);
-                sky = mix(sky, coreColor, clamp((coreCrisp * 0.82 + coreSoft * 0.42) * uSunIntensity, 0.0, 0.98));
+                // 加算ベースの純白〜淡金の太陽芯（オレンジの輪っかが出ないようにする）
+                float coreR = 0.030;
+                float coreSoft = exp(-(sunDist * sunDist) / (coreR * coreR * 0.58));
+                float coreCrisp = smoothstep(coreR * 1.10, coreR * 0.30, sunDist);
+                sky += float3(1.0, 0.985, 0.94) * (coreCrisp * 0.72 + coreSoft * 0.46) * uSunIntensity;
 
                 if (uRayStrength > 0.001) {
-                    float ang = atan(toSun.y, toSun.x);
+                    float ang = atan(toSun.y + 0.0001, toSun.x + 0.0001);
                     float beamNoise = 0.5 + 0.5 * sin(ang * 7.0 + uTime * 0.28 + fbm3(float2(ang * 2.0, uTime * 0.14)) * 1.6);
                     float radialFade = smoothstep(0.038, 0.20, sunDist) * smoothstep(0.92, 0.16, sunDist);
                     float lowerMask = smoothstep(-0.08, 0.88, sin(ang)) * radialFade;
-                    float rays = pow(max(beamNoise, 0.0), 4.6) * lowerMask * exp(-sunDist * 1.8);
+                    float rays = pow(max(beamNoise, 0.0001), 4.6) * lowerMask * exp(-sunDist * 1.8);
                     sky += uSunColor * rays * uRayStrength * 0.14;
                 }
 
@@ -235,8 +241,8 @@ internal object WeatherSkyShader {
                 float dNear = cloudNear(perspUv, 1.85, 0.28, 11.4, covNear);
                 float dNearLit = cloudFar(perspUv + lightDir * 1.6, 1.85, 0.28, 11.4, covNear);
 
-                float litDiff = (dNear - dNearLit) * 2.9;
-                float selfShadow = clamp(0.24 + litDiff + smoothstep(0.34, -0.02, uv.y) * 0.38, 0.06, 1.0);
+                float litDiff = (dNear - dNearLit) * 1.45;
+                float selfShadow = clamp(0.28 + litDiff + smoothstep(0.36, -0.02, uv.y) * 0.34, 0.10, 0.96);
                 float rimLight = exp(-sunDist * 4.4) * (1.0 - dNear * 0.72) * smoothstep(0.08, 0.65, dNear) * uSunIntensity;
                 float moonRimLight = exp(-moonDist * 4.6) * (1.0 - dNear * 0.68) * smoothstep(0.08, 0.66, dNear) * uMoonIntensity;
                 float3 nearColor = mix(uCloudShadow, uCloudLit, selfShadow);
@@ -264,20 +270,20 @@ internal object WeatherSkyShader {
 
             // 5) 3D ボリューメトリック渦霧・雲海
             if (uFogStrength > 0.001) {
-                float2 fUv1 = float2(uv.x * 2.0 + uTime * 0.20, uv.y * 3.2);
-                float2 fUv2 = float2(uv.x * 3.1 - uTime * 0.13 + 4.3, uv.y * 4.5 + 1.9);
+                float2 fUv1 = float2(uv.x * 3.8 + uTime * 0.20, uv.y * 5.2);
+                float2 fUv2 = float2(uv.x * 5.4 - uTime * 0.13 + 2.3, uv.y * 6.8 + 1.4);
                 float f1 = fbm3(fUv1);
                 float f2 = fbm3(fUv2);
-                float fogMask = smoothstep(0.06, 0.94, uv.y) * smoothstep(0.26, 0.82, f1 * 0.60 + f2 * 0.48);
+                float fogMask = smoothstep(0.06, 0.94, uv.y) * smoothstep(0.28, 0.80, f1 * 0.58 + f2 * 0.46);
                 float lowMist = smoothstep(0.34, 1.0, uv.y) * (0.35 + 0.65 * f2);
                 float3 fogColor = mix(uSkyBottom, uCloudLit, 0.58);
                 sky = mix(sky, fogColor, clamp((fogMask * 0.62 + lowMist * 0.34) * uFogStrength, 0.0, 0.78));
             }
 
-            // 6) ごく繊細なシネマティック・ビネット & バンディング防止ディザー
+            // 6) ごく繊細なシネマティック・ビネット & FP16 安全ディザー
             float vig = smoothstep(0.95, 0.22, length((uv - 0.5) * float2(1.05, 0.88)));
             sky *= mix(0.84, 1.0, vig);
-            sky += (hash21(fragCoord) - 0.5) * (1.0 / 255.0);
+            sky += ditherHash(fragCoord) * (1.0 / 255.0);
 
             return half4(clamp(sky, 0.0, 1.0), 1.0);
         }
@@ -392,8 +398,10 @@ internal object WeatherSkyShader {
         else if (timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.PartlyCloudy) 0.42f
         else 0.0f
 
+        // uTime を長周期のまま丸めて、長時間表示時のモバイル GPU 浮動小数点精度低下を防止。
+        val wrappedTime = timeSeconds % 628.3185f
         shader.setFloatUniform("uResolution", width.coerceAtLeast(1f), height.coerceAtLeast(1f))
-        shader.setFloatUniform("uTime", timeSeconds)
+        shader.setFloatUniform("uTime", wrappedTime)
         shader.setFloatUniform("uSkyTop", palette.top.red, palette.top.green, palette.top.blue)
         shader.setFloatUniform("uSkyMid", palette.middle.red, palette.middle.green, palette.middle.blue)
         shader.setFloatUniform("uSkyBottom", palette.bottom.red, palette.bottom.green, palette.bottom.blue)

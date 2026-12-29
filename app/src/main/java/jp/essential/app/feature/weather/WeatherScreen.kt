@@ -123,6 +123,7 @@ fun WeatherScreen(
             repository.fetchWeather(city).fold(
                 onSuccess = { data ->
                     if (city == selectedCity) snapshot = data
+                    WeatherWidgetUpdater.updateAllFromCache(context)
                 },
                 onFailure = {
                     if (city == selectedCity) errorMessage = "天気を取得できませんでした"

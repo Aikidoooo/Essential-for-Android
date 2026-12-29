@@ -30,18 +30,18 @@ jobs:
             is_beta="false"
             display_version="${BASH_REMATCH[1]}"
             expected_norm="$display_version"
-          elif [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-beta\.?|\.β)([1-9][0-9]*)$ ]]; then
+          elif [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(\.beta|-beta\.?|\.β)([1-9][0-9]*)$ ]]; then
             is_beta="true"
             base="${BASH_REMATCH[1]}"
             num="${BASH_REMATCH[3]}"
-            display_version="$base.β$num"
+            display_version="$base.beta$num"
             expected_norm="$base-beta.$num"
           else
             echo "不正なリリースタグ形式です: $RELEASE_TAG" >&2
             exit 1
           fi
           gradle_version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
-          gradle_norm=$(printf '%s' "$gradle_version" | sed -E 's/\.β([0-9]+)$/-beta.\1/')
+          gradle_norm=$(printf '%s' "$gradle_version" | sed -E 's/(\.beta|\.β)([0-9]+)$/-beta.\2/')
           test "$gradle_norm" = "$expected_norm"
           echo "is_beta=$is_beta" >> "$GITHUB_OUTPUT"
           echo "display_version=$display_version" >> "$GITHUB_OUTPUT"

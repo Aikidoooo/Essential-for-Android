@@ -2,7 +2,7 @@ package jp.essential.app.update
 
 import java.net.URI
 
-/** 解析済みのバージョン（安定版とベータ版 `0.9.0.β1` / `0.9.0-beta.1` の双方に対応）。 */
+/** 解析済みのバージョン（安定版とベータ版 `0.9.0.beta1` / `0.9.0-beta.1` / `0.9.0.β1` に対応）。 */
 internal data class ParsedAppVersion(
     val major: Int,
     val minor: Int,
@@ -11,9 +11,9 @@ internal data class ParsedAppVersion(
 ) : Comparable<ParsedAppVersion> {
     val isBeta: Boolean get() = beta != null
 
-    /** 表示用の正規化文字列（ベータ版は常に `X.Y.Z.βN` 表記）。 */
+    /** 表示用の正規化文字列（ベータ版は常に `X.Y.Z.betaN` 表記）。 */
     fun toDisplayString(): String = if (beta != null) {
-        "$major.$minor.$patch.β$beta"
+        "$major.$minor.$patch.beta$beta"
     } else {
         "$major.$minor.$patch"
     }
@@ -22,7 +22,7 @@ internal data class ParsedAppVersion(
         if (major != other.major) return major.compareTo(other.major)
         if (minor != other.minor) return minor.compareTo(other.minor)
         if (patch != other.patch) return patch.compareTo(other.patch)
-        // 要件: 0.9.0 → 0.9.0.β1 → 0.9.0.β2 → 0.9.1 の順で新旧を判定する。
+        // 要件: 0.9.0 → 0.9.0.beta1 → 0.9.0.beta2 → 0.9.1 の順で新旧を判定する。
         return (beta ?: 0).compareTo(other.beta ?: 0)
     }
 }
@@ -30,7 +30,7 @@ internal data class ParsedAppVersion(
 /** 配信バージョンの検証・比較・APK選定ポリシー。 */
 internal object UpdatePolicy {
     private val stableRegex = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
-    private val betaRegex = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:\\.β|-beta\\.?)(\\d+)$", RegexOption.IGNORE_CASE)
+    private val betaRegex = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:\\.beta|\\.β|-beta\\.?)(\\d+)$", RegexOption.IGNORE_CASE)
 
     /** 安定版のみを厳密に解析する（不正な形式・プレリリースを拒否）。 */
     fun version(value: String): List<Int> {
@@ -73,7 +73,7 @@ internal object UpdatePolicy {
     fun isBetaVersion(value: String): Boolean =
         runCatching { parseVersion(value, allowBeta = true).isBeta }.getOrDefault(false)
 
-    /** 表示用バージョン文字列（ベータ版は `0.9.0.β1` 形式）へ整形する。 */
+    /** 表示用バージョン文字列（ベータ版は `0.9.0.beta1` 形式）へ整形する。 */
     fun displayVersion(value: String): String =
         runCatching { parseVersion(value, allowBeta = true).toDisplayString() }
             .getOrElse { value.removePrefix("v").removeSuffix("-debug") }

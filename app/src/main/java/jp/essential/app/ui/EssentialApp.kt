@@ -501,6 +501,9 @@ private fun EssentialApp(
         if (requestedFeature == jp.essential.app.MainActivity.FEATURE_CHAT) {
             activeFeature = null
             selectDestination(Destination.Chat)
+        } else if (requestedFeature == jp.essential.app.MainActivity.FEATURE_WEATHER) {
+            activeFeature = null
+            selectDestination(Destination.Weather)
         } else featureRouteFromId(requestedFeature)?.let { route ->
             if (route == FeatureRoute.Run) {
                 activeFeature = null

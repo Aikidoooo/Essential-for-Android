@@ -14,4 +14,15 @@
     <string name="health_widget_2x2_light_description">ライトモード固定の 2×2 歩数ウィジェットを省電力表示します</string>
     <string name="health_widget_2x2_dark_label">Health 歩数 2×2（ダーク）</string>
     <string name="health_widget_2x2_dark_description">ダークモード固定の 2×2 歩数ウィジェットを省電力表示します</string>
+    <string name="weather_widget_content_desc">Essential 天気ウィジェット</string>
+    <string name="weather_widget_large_label">天気予報 4×4</string>
+    <string name="weather_widget_large_description">現在気温・6時間予報・5日間予報を一覧表示します</string>
+    <string name="weather_widget_hourly_label">天気・時間別 4×2</string>
+    <string name="weather_widget_hourly_description">現在気温と6時間分の天気予報を表示します</string>
+    <string name="weather_widget_weekly_label">天気・週間 4×2</string>
+    <string name="weather_widget_weekly_description">現在気温と5日間の天気予報を横並び表示します</string>
+    <string name="weather_widget_compact_label">天気 2×2</string>
+    <string name="weather_widget_compact_description">現在気温・状態・空気質・空背景をコンパクト表示します</string>
+    <string name="weather_widget_slim_label">天気ミニ 4×1</string>
+    <string name="weather_widget_slim_description">現在気温と天気状態をスリムな横長バーで表示します</string>
 </resources>

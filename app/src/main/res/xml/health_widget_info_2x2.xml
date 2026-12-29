@@ -4,6 +4,7 @@
     android:initialLayout="@layout/widget_health_steps_2x2"
     android:minWidth="110dp"
     android:minHeight="110dp"
+    android:previewImage="@drawable/health_widget_preview_2x2_auto"
     android:previewLayout="@layout/widget_health_steps_2x2"
     android:resizeMode="horizontal|vertical"
     android:targetCellWidth="2"

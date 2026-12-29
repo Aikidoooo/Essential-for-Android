@@ -164,6 +164,7 @@ internal class GitHubUpdateRepository(private val context: Context) : AppUpdateR
             add("v$version")
             val parsed = runCatching { UpdatePolicy.parseVersion(version, allowBeta = true) }.getOrNull()
             if (parsed?.isBeta == true) {
+                add("v${parsed.major}.${parsed.minor}.${parsed.patch}.beta${parsed.beta}")
                 add("v${parsed.major}.${parsed.minor}.${parsed.patch}-beta.${parsed.beta}")
                 add("v${parsed.major}.${parsed.minor}.${parsed.patch}.β${parsed.beta}")
             }

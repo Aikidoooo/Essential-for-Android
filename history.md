@@ -13587,3 +13587,109 @@ ightProgress を追加し、WeatherScreen.kt で currentMinutes・sunriseMinutes
 - .github/release-notes/v0.9.4.md: 5タブ化・天気タブ（気象庁／Open-Meteo・AGSL 3D 天気背景・実写満月テクスチャ・時刻連動太陽／月軌道・全11ウィジェット・プル更新1回目抑止・線消失修正・UV指数現在値修正）・Chat 画像／動画サムネ＆フルスクリーンビューア・アカウント画面整理をまとめたリリースノートを作成。
 - 事前検証: :app:testDebugUnitTest（全件）・:app:lintDebug → **BUILD SUCCESSFUL**（PRE_RELEASE_CHECK_OK）。
 - 未追跡のローカル作業フォルダ（docs/, scripts/, CameraStyleAI_*, sample/, promo-v070/）はステージング対象から除外。
+## 追補92 (2026-12-30): Xiaomi 17 Ultra (Adreno 840) での雲・天の川アーティファクト修正（FP16 安全・グリッドレス FBM 刷新）
+- **対象**: pp/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt
+- **原因**: Xiaomi 17 Ultra 実機スクリーンショットで確認された三角形・四角形の直線割れは、AGSL の hash21（123.34 / 456.21 乗算＋dot(p, p + 45.32)＋ract）および loor() グリッドベースの 
+oise / bm が、Adreno 840（mediump / FP16）で桁落ち・量子化されたことが原因。
+- **修正内容**:
+  - hash21・loor() グリッドノイズを完全撤廃し、**格子を持たない非対称 3 波合成ノイズ（organicWave）＋ 5/3 オクターブ渦ドメインワープ自己変調 FBM（bm4 / bm3）** へ刷新。値域が小さく境界不連続がないため、Adreno / Mali 等の FP16 GPU でも三角形割れ・四角モザイクが数学的に発生しない。
+  - ディザーも mod(frag, 16.0)＋低倍率 ditherHash へ変更し、高解像度端末（ragCoord > 1000）での FP16 オーバーフローを防止。
+  - uTime を Kotlin 側で 	imeSeconds % 628.3185f にラップし、長時間表示時の精度低下も防止。pow(max(x, 0.0001), n)・tan(toSun.y + 0.0001, toSun.x + 0.0001) で NaN 保護を追加。
+  - 全 18 パターン実描画確認で見つかった太陽のオレンジ輪っか・朝夕白飛びを、加算ベースの純白太陽芯＋	wDim 調整で解消。雲の自己遮蔽エッジ（litDiff * 1.45）も滑らかに改善。
+- **検証結果**:
+  - :app:assembleDebug / :app:assembleDebugAndroidTest → **BUILD SUCCESSFUL**。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk: 7b8edfde7a386054b52be8a1786a4ead7e5bc0bd1a68a8bf40476962a63f30f0
+    - pp-arm64-v8a-debug.apk: 790f7f53091b1582d1cdf325f1bbffe3fa84c65967874e22881c2b48d80c2b7
+  - WeatherAtmosphereGalleryTest（全 18 パターン実描画）→ **OK (1 test, 41.082s)**。
+  - erify_fp16_v2_sheet1.png / erify_fp16_v2_sheet2.png 全 18 シーン目視確認: 三角形割れ・X字帯・目玉焼き輪っかすべて解消し、滑らかで重厚な 3D 雲・太陽・月・天の川・雨・雷雨・雪を確認。
+  - GitHub への次バージョン（0.9.5 等）の commit / tag / push はユーザー確認待ちのため未実施。
+## 追補93 (2026-12-30): 天気ホーム画面ウィジェット 5 種類の実装（AppWidget / 省電力 JobScheduler / 実写月面対応）
+- **新規ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherWidgets.kt: 5 種の AppWidgetProvider（WeatherForecastLargeWidgetProvider 4×4、WeatherHourlyWidgetProvider 4×2、WeatherWeeklyWidgetProvider 4×2、WeatherCompactWidgetProvider 2×2、WeatherSlimWidgetProvider 4×1）、WeatherWidgetSyncJobService（JOB_ID 4308/4309、30分周期、未配置時は即解除）、WeatherWidgetUpdater、WeatherWidgetRenderer（高精細 Canvas 描画＋天候×時間帯空グラデーション＋2×2夜空の実写月面 SCREEN 合成＋疑似乱数星空＋立体天気アイコン＋気温レンジバー）。
+  - pp/src/main/res/layout/widget_weather_canvas.xml & widget_weather_preview_{large,hourly,weekly,compact,slim}.xml
+  - pp/src/main/res/xml/weather_widget_info_{large,hourly,weekly,compact,slim}.xml
+  - pp/src/main/res/drawable-nodpi/weather_widget_preview_{large,hourly,weekly,compact,slim}.png（実描画レンダラー出力から生成）
+  - pp/src/androidTest/java/jp/essential/app/feature/weather/WeatherWidgetRenderTest.kt
+- **既存ファイル更新**:
+  - pp/src/main/java/jp/essential/app/MainActivity.kt: FEATURE_WEATHER = "weather" 追加。
+  - pp/src/main/java/jp/essential/app/ui/EssentialApp.kt: ウィジェットタップ（EXTRA_OPEN_FEATURE = "weather"）で天気タブへ直接遷移。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt: etchWeather 成功時に WeatherWidgetUpdater.updateAllFromCache(context) で即時反映。
+  - pp/src/main/res/values/strings.xml / pp/src/main/AndroidManifest.xml: 5 種のラベル・説明文・レシーバー・ジョブサービスを登録。
+- **検証結果**:
+  - 単体テスト jp.essential.app.feature.weather.* → **PASS**。
+  - :app:assembleDebug / :app:assembleDebugAndroidTest → **BUILD SUCCESSFUL**。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk: 1cd0906a06e3fe6931dde06beadd26884ca7ba724e4458b77cd24871c25d7f72
+    - pp-arm64-v8a-debug.apk: d60eef58fee2beb3aecb4386bb568a6c7b8395e7b9b322523eea9ee15dfdf5a6
+  - WeatherWidgetRenderTest → **OK (1 test, 10.772s)**。erify_weather_widgets_board_v2.png で全 5 種の文字配置・星空ランダム分布・実写月面・気温レンジバー・立体アイコンを確認。
+  - emulator-5554 への最終 Debug APK インストール完了。GitHub への次バージョン（0.9.5 等）の commit / tag / push はユーザー確認待ちのため未実施。
+## 追補94 (2026-12-30): Health 2×2 ウィジェット刷新（3重リング＋更新ボタン）と天気ウィジェット全サイズの時間・天気連動対応
+- **Health 2×2 ウィジェット刷新**（HealthStepWidget.kt, widget_health_steps_2x2{,_dark,_light}.xml, AndroidManifest.xml）:
+  - 参考画像準拠の 3 重アクティビティリング型 540×540 Bitmap（enderActivityRings2x2Bitmap）へ刷新：外側リング（青: 歩数）・中間リング（紫: 距離）・内側リング（赤: カロリー）、中央歩行者アイコン、右上 3 色凡例、グリーン更新矢印ボタン（↻）、太字 3 行カラー数値（歩数/目標 歩・距離/目標m・kcal/目標kcal）、最下部 更新 MM月dd日 HH:mm:ss。
+  - ACTION_HEALTH_WIDGET_REFRESH ブロードキャストと右上タップ領域を追加し、本体タップで Health タブ起動、更新アイコンタップで即時再取得＆再描画。ダーク／ライト／自動 3 種すべて対応。既存の 4×2 Health ウィジェットは維持。
+- **天気ウィジェット全サイズの時間・天気変化対応**（WeatherWidgets.kt）:
+  - 4×4・4×2 時間別・4×2 週間・2×2・4×1 すべてで、25 分超のキャッシュ時は LocalTime.now() へフォールバックして時間帯判定（Dawn / Day / Dusk / Night）を最新化。
+  - 夜×晴れ/薄曇り: 天の川＋疑似乱数星空＋時刻連動位置の実写月面（SCREEN 合成、右上アイコンと調和する透明度）。
+  - 朝夕: ビーナスベルト＋地平線グロー＋低空太陽コロナ / 昼: 太陽位置連動コロナ / 霧: 水平ミスト層 / 雷雨: 雲内青白発光＋上部ソフトグロー分岐稲妻 / 雪: 柔らかいボケ玉。
+  - 右上天気アイコンの昼夜判定も 	imeOfDay != SkyTimeOfDay.Night に統一。
+- **検証結果**:
+  - :app:assembleDebug / :app:assembleDebugAndroidTest → **BUILD SUCCESSFUL**。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk: 5a7e80d04d3dbee7e3f6454b1ac9f86e4ca589f90c26175c886c8fbf9e6059d7
+    - pp-arm64-v8a-debug.apk: 7af90c9682ad815b182d05132fbc3afca7cd2bcaf0d18c239daccdbe32e8861c
+  - エミュレーター内一時スクショを掃除して空き 1.0G を確保後、最新 APK をインストールし WeatherWidgetRenderTest → **OK (1 test, 2.651s)**。
+  - erify_health_and_weather_widgets_v2.png 目視確認済み。GitHub への次バージョン（0.9.5 等）の commit / tag / push はユーザー確認待ちのため未実施。
+## 追補95 (2026-12-30): Health 歩数 2×2 ウィジェットのプレビュー空表示修正
+- **原因**: `widget_health_steps_2x2{,_dark,_light}.xml` の `<ImageView>` に `android:src` が未指定、かつ `health_widget_info_2x2{,_light,_dark}.xml` に `android:previewImage` が未指定だったため、ランチャーのウィジェット追加ピッカーでプレビューが空表示になっていた。
+- **対応内容**:
+  - 実描画出力を元に 360×360 のプレビュー PNG を作成・配置:
+    - `app/src/main/res/drawable-nodpi/health_widget_preview_2x2_dark.png`（78,265 bytes）
+    - `app/src/main/res/drawable-nodpi/health_widget_preview_2x2_light.png`（65,788 bytes）
+    - `app/src/main/res/drawable-nodpi/health_widget_preview_2x2_auto.png`（65,788 bytes / ライト版）
+    - `app/src/main/res/drawable-night-nodpi/health_widget_preview_2x2_auto.png`（78,265 bytes / ダーク版）
+  - `app/src/main/res/layout/widget_health_steps_2x2{,_dark,_light}.xml` の `widget_health_2x2_image` に `android:src` を追加。
+  - `app/src/main/res/xml/health_widget_info_2x2{,_light,_dark}.xml` に `android:previewImage` を追加。
+- **検証結果**:
+  - `:app:assembleDebug` クリーンビルド → **BUILD SUCCESSFUL in 54s**。
+  - APK SHA-256:
+    - `app-x86_64-debug.apk`: `f4117b682f9c891ca5bbc419218ec2257bc470f98bcec91083e8e0bbeea6980e`
+    - `app-arm64-v8a-debug.apk`: `3ccdd628296b9434f0eac133737a1397c2d87ce9acd1e32e97733abf581c64fc`
+  - `emulator-5554` へインストール（`/data` 空き 1.1G）し、ホーム画面ウィジェットピッカー（Essential Debug 11件）を実画面スクリーンショットで確認:
+    - `Health 歩数 2×2`（自動 / ライト / ダーク）の3種すべてで3重アクティビティリング・歩行者アイコン・凡例・更新ボタン・3色数値・更新日時が正常表示されることを確認（`v_w4.png`, `v_w_health2x2_full.png`）。
+    - 天気ウィジェット全5種（`4×4`, `4×2 時間別`, `4×2 週間`, `2×2`, `4×1`）も正常表示されることを確認（`v_w3.png`, `v_w4.png`, `v_w_bottom.png`）。
+  - GitHub への次バージョン（`v0.9.5` 等）の commit / tag / push はユーザー確認待ちのため未実施。
+## 追補96 (2026-12-30): Health 歩数 2×2 ウィジェットの余白拡張・リログアイコン削除・主従整理
+- **依頼**: 「2×2の歩数計がなんか狭い感じがする。リログアイコンは消していいよ。」
+- **変更ファイル**:
+  - `app/src/main/java/jp/essential/app/feature/run/HealthStepWidget.kt`:
+    - 右上のグリーン更新矢印（↻）描画および `widget_health_2x2_refresh` のクリック配線、未使用の `cos`/`sin` import を削除（本体タップで Health タブを開く単一アクションに統一）。
+    - 外周余白を `40f` → `48f` へ拡張。
+    - 3 重アクティビティリングを `radius 96 / 72 / 48`・`stroke 16.5f` に引き締め、トラック間の隙間と上段の呼吸感を改善（中心 `(156f, 158f)`、歩行者アイコンも連動調整）。
+    - 凡例をリング中心（`rcy = 158f`）へ垂直揃え・行間 `46f` でゆったり配置。丸ドットのみ系列カラー、ラベルは落ち着いたニュートラル色にして下段との色重複を解消。
+    - 下段 3 行を主数値（`46f`, `sans-serif-medium`, 系列カラー, `tabular-nums`）と分母・単位（`26f`, `sans-serif`, セカンダリトーン, `tabular-nums`）に分離して左右の余白と一瞥視認性を両立（行間 `58f`）。
+    - 更新日時フォーマットを `MM月dd日 HH:mm:ss` → `MM/dd HH:mm`（`22f`, ミュートトーン）へ短縮。
+  - `app/src/main/res/layout/widget_health_steps_2x2{,_dark,_light}.xml`: 右上の透明タップ領域 `widget_health_2x2_refresh` を削除。
+  - `app/src/main/res/drawable-nodpi/health_widget_preview_2x2_{dark,light,auto}.png` および `app/src/main/res/drawable-night-nodpi/health_widget_preview_2x2_auto.png`: 新描画から 360×360 で再生成。
+  - `app/src/androidTest/java/jp/essential/app/feature/weather/WeatherWidgetRenderTest.kt`: サンプル時刻文字列を `12/30 02:20` に更新。
+- **検証結果**:
+  - `WeatherWidgetRenderTest` → **OK (1 test, 2.453s)**。`health_2x2_dark.png` / `health_2x2_light.png` 目視確認済み。
+  - `:app:assembleDebug` 再ビルド → **BUILD SUCCESSFUL in 17s**。
+  - 最終 APK SHA-256:
+    - `app-x86_64-debug.apk`: `333ad0f13900f3efbfba672a343c4267847cb8b61f9c3e599105867cab32ed42`
+    - `app-arm64-v8a-debug.apk`: `54423e61b2f9b79277c1bbbf49c3cd4c954d6cb6adb0ec9d8f90c0dc8ad5f766`
+  - `emulator-5554` へインストールし、ウィジェットピッカー（`v_h2x2_v2_final.png`）で新レイアウトの自動 / ライト / ダーク表示を確認済み。
+  - GitHub への次バージョン（`v0.9.5` 等）の commit / tag / push はユーザー確認待ちのため未実施。
+## 追補97 (2026-12-30): v0.9.4.beta1 リリース公開とベータ表記 `beta` 統一
+- **依頼**: 「v0.9.4.β1で出して。あとこれから表記をβじゃなくてbetaにして つまりv0.9.4.beta1」
+- **変更ファイル**:
+  - `app/build.gradle.kts`: `versionCode = 54`, `versionName = "0.9.4.beta1"`。
+  - `.github/workflows/release.yml`: タグ正規表現を `(\.beta|-beta\.?|\.β)` へ拡張、`display_version="$base.beta$num"` へ変更、`gradle_norm` も `.beta` / `.β` 双方を `-beta.` へ正規化。
+  - `app/src/main/java/jp/essential/app/update/UpdatePolicy.kt`: `betaRegex` に `\.beta` を追加、`toDisplayString()` を `X.Y.Z.betaN` 表記へ統一。
+  - `app/src/main/java/jp/essential/app/update/GitHubUpdateRepository.kt`: `installedReleaseNotes()` 候補の先頭に `vX.Y.Z.betaN` を追加（過去の `-beta.N` / `.βN` も維持）。
+  - `app/src/test/java/jp/essential/app/update/UpdatePolicyTest.kt`: `.beta1` / `-beta.1` / `.β2` 全形式のテストを追加・期待値更新。
+  - `.github/release-notes/v0.9.4.beta1.md`: 追補92〜96・`beta` 表記統一・旧 `v0.9.4` からの初回手動更新注意書きを含むリリースノートを作成。
+- **検証**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.update.*" --tests "jp.essential.app.feature.weather.*"` → **BUILD SUCCESSFUL in 36s**。
+  - `release.yml` のタグ・`versionName` 正規化スクリプトを Git Bash で実検証 → `v0.9.4.beta1` / `v0.9.4-beta.1` / `v0.9.4.β1` / `v0.9.5` すべて一致確認（`MATCHED OK`）。
+- **備考**: 旧 `v0.9.4` 以前のアプリ内アップデータは `.beta1` 形式に未対応のため、`v0.9.4.beta1` への初回更新のみ GitHub Releases からの手動インストールが必要（`v0.9.4.beta1` 以降および次期正式版 `v0.9.5` からは自動検知対応）。
