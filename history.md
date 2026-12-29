@@ -13693,3 +13693,11 @@ oise / bm が、Adreno 840（mediump / FP16）で桁落ち・量子化された
   - `:app:testDebugUnitTest --tests "jp.essential.app.update.*" --tests "jp.essential.app.feature.weather.*"` → **BUILD SUCCESSFUL in 36s**。
   - `release.yml` のタグ・`versionName` 正規化スクリプトを Git Bash で実検証 → `v0.9.4.beta1` / `v0.9.4-beta.1` / `v0.9.4.β1` / `v0.9.5` すべて一致確認（`MATCHED OK`）。
 - **備考**: 旧 `v0.9.4` 以前のアプリ内アップデータは `.beta1` 形式に未対応のため、`v0.9.4.beta1` への初回更新のみ GitHub Releases からの手動インストールが必要（`v0.9.4.beta1` 以降および次期正式版 `v0.9.5` からは自動検知対応）。
+## 追補98 (2026-12-30): GitHub側表示を `β` に戻し、タグ `v0.9.4-beta.1` で再発行
+- **依頼**: 「あ、いやGitHub側はβのままでいいよん。説明文とアプリ内のバージョン表記をbetaにして」
+- **変更内容**:
+  - 旧 Actions Run `52576576400` をキャンセルし、未公開の旧タグ `v0.9.4.beta1` をローカル・リモートから削除。
+  - `.github/workflows/release.yml`: `display_version="$base.β$num"` に戻し、GitHub Release タイトルを `Essential v0.9.4.β1 (Beta)` に維持（`gradle_norm` の `.beta`/`.β` 両対応は維持）。
+  - `.github/release-notes/v0.9.4.beta1.md` を削除し、既存タグ規則に一致する `.github/release-notes/v0.9.4-beta.1.md` を作成（説明文中のバージョン表記は `0.9.4.beta1`）。
+  - アプリ内 `versionName = "0.9.4.beta1"` および `UpdatePolicy.toDisplayString()` の `beta` 表記は維持。
+  - 既存規則と同じタグ `v0.9.4-beta.1` を作成して push。

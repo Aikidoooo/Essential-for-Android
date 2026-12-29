@@ -34,7 +34,7 @@ jobs:
             is_beta="true"
             base="${BASH_REMATCH[1]}"
             num="${BASH_REMATCH[3]}"
-            display_version="$base.beta$num"
+            display_version="$base.β$num"
             expected_norm="$base-beta.$num"
           else
             echo "不正なリリースタグ形式です: $RELEASE_TAG" >&2
