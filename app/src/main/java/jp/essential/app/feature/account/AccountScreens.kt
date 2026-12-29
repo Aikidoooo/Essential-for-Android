@@ -571,12 +571,12 @@ private fun AccountSignInContent(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "ブラウザでサインイン",
+                        text = "Essential Account にサインイン",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "システムブラウザでログインと利用許可を行います。アプリ内にパスワードは入力しません。",
+                        text = "ブラウザでログインして「許可して戻る」をタップするだけです。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -592,7 +592,7 @@ private fun AccountSignInContent(
                     onClick = onSignInWithChat,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Essential Chat を含めてサインイン", fontWeight = FontWeight.SemiBold)
+                    Text("サインイン（Chat を含む）", fontWeight = FontWeight.SemiBold)
                 }
                 GlassOutlinedButton(
                     onClick = onSignInAccountOnly,
@@ -615,9 +615,9 @@ private fun AccountSignInContent(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Web 版での設定", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("初めて参加する方", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "パスワード・二段階認証の設定やチャット鍵の作成は Web 版で行います。",
+                    text = "管理者の招待リンクから参加（鍵作成・パスワード設定）を済ませると、上のボタンでそのままサインインできます。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -658,7 +658,7 @@ private fun AccountPendingBrowserContent(
                 CircularProgressIndicator(strokeWidth = 2.5.dp)
                 Text("ブラウザで確認中", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "「$scopeLabel」の確認が完了すると、このアプリへ自動で戻ります。",
+                    text = "ブラウザでログインして「許可して戻る」を押すと自動で復帰します（$scopeLabel）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

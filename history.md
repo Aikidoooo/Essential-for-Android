@@ -13192,3 +13192,398 @@ emulator-5554の導入済み版はPhotoshop 1.7.0.2308、Lightroom 11.6.11、Pre
   - `EssentialApp.kt`: `navigationProfileImagePath` / `ProfileScreen` の両方で `profileRevision` を監視して即時再読込。
   - `app/build.gradle.kts`: `versionCode = 52` / `versionName = "0.9.3.β2"`。
   - `.github/release-notes/v0.9.3-beta.2.md` を作成。
+
+## 2026-12-27 JST (追補69) — 初回アカウント作成の全機能デフォルト利用者化・/v1/authorize 画面内ログイン（別タブ往復廃止）・招待参加同時パスワード設定
+- **全機能デフォルト利用者化（`account.mjs`, `public/account.html`, `public/account.js`）**:
+  - `register()` の `windows` デフォルトを `none` → `member` へ変更。
+  - `/v1/manage` `op=create` を `chatCount(q) < 10` のとき `register(q, row.id, true)` に変更し、全 4 機能（Account / Chat / Android / Windows）をデフォルトで利用者（`member`）に統一。Chat 10 人上限時のみ Chat を `none` にして `chat_full: true` を通知。
+- **初回ログイン／認可フロー簡略化・成功率向上（`account.mjs`, `service.mjs`, `public/index.html`, `public/app.js`, `AccountScreens.kt`）**:
+  - `/v1/authorize` 未ログイン時に別タブ＋手動リロードを廃止し、**同一画面内のログインフォーム**（ID / パスワード / 2FA 必要時のみ 6 桁コード）から既存 `run()` 認証処理へ連携 → 成功時は `Set-Cookie` ＋ `303` で元の `/v1/authorize?...` へ即遷移。ライト／ダーク自動対応のカード UI へ刷新。
+  - `authCodes` の有効期限を 1 分 → **5 分** へ延長（PKCE `S256`・`state`・単回消費は厳格維持）。
+  - 招待参加（`#join`）で任意のログインパスワード（8〜128 文字）を同時設定可能にし（検証は `users.pub` 更新・`links` 消費より前に実施）、参加完了後の復旧コード画面に明確な 2 ステップ案内を表示。
+  - Web 通常ログイン（`#signin`）の 2FA を `prompt()` からインライン 6 桁入力欄（`#signinOtp`）へ改善。
+  - Android `AccountScreens.kt` のサインイン画面・ブラウザ確認中画面の文言とボタン階層を整理。
+
+## 2026-12-27 JST (追補70) — Essential Chat 画像・動画のサムネ表示化 & 参照画像準拠の純黒フルスクリーンビューア実装（Web / Android）
+- **Web 版（`public/index.html`, `public/app.js`, `public/conversation.js`, `browser-test.py`）**:
+  - トーク画面の添付画像・動画から「画像を見る」「保存する」テキスト・ファイル名表示を廃止し、角丸 `16px` サムネイル（動画は中央再生アイコン）のみ表示。`12MB` 以下は `hydrateThumbnails()` で E2EE 復号＋メモリキャッシュ。
+  - `#imageDialog` を純黒フルスクリーンへ刷新（上部: 戻る・送信者名・日時・グリッド一覧 / 中央: 画像 `canvas`・動画 `video` / 下部: 動画再生・経過・シーク・総時間＋削除・共有・保存の 3 ボタン）。タップで上下バー表示切替、閉じる際に `URL.revokeObjectURL`・`canvas` 解放。
+- **Android 版（`EssentialChatScreen.kt`, `qr_image_paths.xml`）**:
+  - 画像・動画の添付バブルを角丸 `16.dp` サムネイルのみ表示（動画は再生アイコン＋長さピル、`24MB` 以下をバックグラウンドで 1 回だけサムネ抽出・キャッシュ）。
+  - `ChatMediaViewerDialog`（純黒・エッジ・トゥ・エッジ）を新規追加：上部オーバーレイバー（戻る・送信者名・日時・トーク内メディアグリッド一覧）、画像ピンチ／ダブルタップズーム、動画 `VideoView`＋カスタム再生／一時停止／シークバー、下部 3 ボタン（削除・`FileProvider` 共有・`MediaStore` 保存）。閉じる際に一時動画ファイルを必ず削除。
+
+## 2026-12-29 JST (追補71) — 下部タブへの「天気」追加（5タブ化）・アイコン専用化と選択時シャドウ強化・Ruler of Death 瞬き時のタブアイコン線消失修正
+- **下部タブに「天気」を追加（Chat と Health の間）**:
+  - EssentialApp.kt: Destination を 5 タブ（Home / Chat / Weather / Health / Profile）へ拡張し、EssentialSymbol.Weather を追加。
+  - pp/src/main/java/jp/essential/app/feature/weather/ を新規追加:
+    - WeatherModels.kt: 都市・天候種別・時間別／7日間予報・主要都市プリセット（東京・横浜・大阪・名古屋・札幌・仙台・京都・広島・福岡・那覇）。
+    - WeatherJsonParser.kt: 外部依存なし・JVM単体テスト対応の軽量 JSON パーサ。
+    - WeatherRepository.kt: Open-Meteo Forecast API / Geocoding API（HTTPS・APIキー不要・追加権限不要）＋ SharedPreferences キャッシュ（15分内は再通信抑制・オフライン時キャッシュ維持）。
+    - WeatherIcons.kt: Stroke 付き Path を避け、円・円弧・角丸矩形・線分のみで構成した天候別アイコン。
+    - WeatherScreen.kt: 不要な説明文や装飾を省いた Liquid Glass UI（都市選択／検索シート、更新ボタン、ヒーロー気温、時間別横スクロール、7日間気温レンジバー、2×2指標タイル、ローディング・エラー・再試行状態）。
+- **アイコン専用化 & 選択中の立体シャドウ設計（EssentialApp.kt, NavigationWaterLens.kt）**:
+  - タブラベル Text(destination.label) を削除してアイコン中央配置に統一し、semantics { contentDescription = destination.label } と Role.Tab は維持。
+  - バー高さを 74.dp → 64.dp、左右パディングを 26.dp → 24.dp、アイコン／アバターを 28.dp に最適化。
+  - NavigationWaterLens.kt と EssentialNavigationBar のインセット（横 10.dp・縦 12.dp）を完全一致させ、5タブ時の水滴レンズ座標ズレを防止。
+  - 選択中ピルに Blur / setShadowLayer 非依存の 3 層方向性ソフトシャドウ（広域アンビエント影・方向性ドロップシャドウ・接地コンタクトシャドウ）＋上端キャッチライト／下端厚み影の異方性リムを設計（ドラッグ／押下 expansion に連動して浮遊感が変化）。
+  - 選択中アイコンにスケール（1.07f）・透明度（選択 1.0 / 非選択  .62）・直下の微細な接地影を追加し、ProfileAvatar にも選択時 shadowElevation を付与。
+  - 下部タブバー外郭にもダーク／ライト別 mbientShadowColor・spotShadowColor 付きシャドウを付与。
+- **Ruler of Death 瞬き時に下部タブアイコンの線が消える不具合の恒久修正**:
+  - RulerEye.kt: 極端な非等方スケール canvas.scale(width, height * openness) と clipPath 内の scale(w/h) を撤廃し、開口パス・虹彩・32本のレイを等方ピクセル座標で直接構築。閉眼付近（openness <= 0.12f）では極薄 clipPath とレイ描画を省略し、save()/estoreToCount() でキャンバス状態を厳密復元。
+  - RulerOfDeathBackground.kt: 64粒の発光ダストの save/scale/restore 64回を Matrix の setLocalMatrix 再利用に置き換えて描画安定性を向上。
+  - 統一 VectorDrawable アイコン（24dp, strokeWidth 2.1, round cap/join）を新規追加し、Home（ic_home_outline.xml）と同じ描画経路へ統一（ネスト描画層での Stroke Path 欠落を根絶）:
+    - pp/src/main/res/drawable/ic_chat_outline.xml
+    - pp/src/main/res/drawable/ic_weather_outline.xml
+    - pp/src/main/res/drawable/ic_health_outline.xml
+- **テスト・ビルド結果**:
+  - NavigationWaterLensTest.kt: 5タブ座標一致・対称拡大テストへ更新。
+  - WeatherRepositoryTest.kt: WMOコード分類・URL生成・予報JSONパース・ジオコーディングJSONパースの 4 テストを新規作成。
+  - MainTabAndIconSettingsTest.kt: アイコン専用化（ホーム / Chat / 天気 のテキスト非表示）と 天気 タブ表示アサーションへ更新。
+  - 単体テスト（Q: 仮想ドライブ経由、JDK 23）: NavigationWaterLensTest **3/3 PASS**、WeatherRepositoryTest **4/4 PASS**（合計 **7/7 PASS**, failures=0, errors=0）。
+  - :app:assembleDebug → **BUILD SUCCESSFUL**。
+    - pp-arm64-v8a-debug.apk SHA-256: 8B4409B41CA278E5BA96316C1E9C030812A137EB17FB7833BD991464A129048F
+    - pp-x86_64-debug.apk SHA-256: B862B9903CB08958FB6E96A7D09E3574BB8BD443CD6349F551B0031146FE605E
+  - **残る確認事項（制約）**: db.exe の既定ポート 5037 が別プロセス（PID 14264）に占有され protocol fault となり、別ポート -P 5038 でも応答停止したため、端末／エミュレーターへの APK 反映・実画面スクリーンショット検証（Ruler of Death 瞬き録画・天気タブ実表示）は未実施。
+## 2026-12-29 JST (追補72) — emulator-5554 反映・実画面確認 & 天気タブ視覚ブラッシュアップ
+- **エミュレーター接続方式**: 既定ポート 5037 / 5038 を Antigravity 本体が使用中のため、空きポート 55037 の一時 ADB サーバー経由で emulator-5554（x86_64, 1080x2424）へ jp.essential.app.debug を反映（他プロセスは非操作）。
+- **実画面スクリーンショット確認による追加改善**:
+  - WeatherScreen.kt: ヒーロー表示（状態名・現在気温・最高／最低／体感）を eadableGlassCard(28.dp) へ収め、Ruler of Death の赤い眼やイラスト上でも高い可読性を確保。
+  - WeatherIcons.kt: 夜の月アイコンを drawArc（248°）から 2 円差分 Fill Path の三日月シルエット＋小さな星へ刷新し、読み込みスピナーに見える誤認を解消。
+- **検証結果**:
+  - :app:assembleDebug → **BUILD SUCCESSFUL**
+  - emulator-5554 インストール成功・SHA-256 一致（7e60ec0fc5908fe61a1dbc4ca79c157245c326d4c9f034ff7ba9442d66cb37d8, SHA256_MATCH=True）
+  - pp-arm64-v8a-debug.apk SHA-256: 8950e519a04b5604143fb787fc000e662757808286c4cb779ad2d321dfdc22a4
+  - 実機スクリーンショット確認:
+    - ホーム画面: Ruler of Death 閉眼時・開眼時の両方で 5 タブ（ホーム／Chat／天気／Health／プロフィール）全アイコンの線欠落なし、3 層ソフトシャドウと選択アイコン接地影を確認。
+    - 天気タブ上部・下部: ヒーロー温度 7° の視認性、三日月シルエット、時間別・7日間レンジバー・2×2指標タイル（降水確率／湿度／風速／UV最大）の正常表示を確認。
+## 2026-12-29 JST (追補73) — エミュレーターでのタブ操作ラグ解消（再コンポーズ隔離・Ruler背景キャッシュ化）
+- **原因（実測特定）**:
+  1. RulerOfDeathBackground.kt が 4 本の独立 ememberDecorativePhase タイマーと毎フレームの RadialGradient.setLocalMatrix × 64、RulerEye.kt の irisShader.setLocalMatrix + 32 本 drawLine、24×36 メッシュ（原寸 1.93MB/1.06MB WebP）を 20fps で再描画しており、エミュレーター静止中でも jp.essential.app.debug **CPU 100%**（RenderThread **81.4%**）、surfaceflinger **96.8%** で張り付いていた。
+  2. EssentialApp.kt の healthBackdropWeight / profileBackdropWeight と EssentialNavigationBar の expansion / waterMotion がコンポーズ本体で毎フレーム読まれていた。
+  3. WeatherIcons.kt の drawMoon が描画のたびに Path.combine(PathOperation.Difference, ...) を再計算していた。
+- **修正**:
+  - EssentialApp.kt: 背景クロスフェード重み計算を graphicsLayer（描画フェーズ）内へ移動。EssentialNavigationBar の expansion / waterMotion を State<Float> 参照へ隔離。タブ移動中およびエミュレーター（lightweightGlass）での他タブ裏の背景モーションを停止。
+  - DecorativeMotion.kt: rameIntervalMillis 引数を追加（既定 50L）。
+  - RulerOfDeathBackground.kt: 4 本のタイマーを単一 30,000ms クロックへ統合（エミュレーター 100ms / 実機 50ms）。発光粒子を 64×64 スプライト Bitmap 1 枚に事前ベイク。キャラクター・眼を最大辺制限付きで縮小キャッシュ（エミュレーター 900px/768px、実機 1280px/1080px）。メッシュを 12×18 へ最適化。
+  - RulerEye.kt: 虹彩グラデーション＋32 本レイ＋光沢十字を 256×256 Bitmap へ事前ベイク。
+  - WeatherIcons.kt: 三日月 Path.combine を drawWithCache でサイズ確定時 1 回のみ生成。
+- **実測結果（emulator-5554 / x86_64, SHA256_MATCH=True）**:
+  - 静止時 CPU 使用率（HOME / WEATHER）:
+    - アプリ: 100%（RenderThread 81.4%）→ ** .0%**（RenderThread 0.0%）
+    - surfaceflinger: 96.8% → **3.4%**
+  - タブ切替時（WEATHER → HOME）gfxinfo: p50=93ms, gpu p50=7ms（初回起動直後の dex2oat 負荷終了後）。※ なおエミュレーター側で ndroid.hardware.sensors-service.multihal が常時 CPU 約 100% を消費している環境制約あり。
+  - pp-x86_64-debug.apk SHA-256: d9d8889300a26dbf899f8e3c102498ff26f4fd939846a5850c6349113e2bb3ff（端末と一致）
+  - pp-arm64-v8a-debug.apk SHA-256: cfc35189492eba33a5bb8875fff02f11c124fd9940690e3e4f28805da2917f27
+  - 見た目確認スクショ（erify_opt_home.png）で虹彩・粒・質感・5 タブ影に劣化なしを確認。
+## 2026-12-29 JST (追補74) — 天気タブをリファレンス準拠 UI ＆ 天候×時間帯フルスクリーン動的背景へ全面刷新
+- **データ・API 拡張（WeatherModels.kt, WeatherRepository.kt）**:
+  - Open-Meteo Forecast API に pressure_msl（気圧）・wind_direction_10m（風向）・hourly.wind_speed_10m・daily.sunrise / daily.sunset を追加。
+  - Open-Meteo Air Quality API（ir-quality-api.open-meteo.com/v1/air-quality）を並列取得し、us_aqi / pm2_5 / pm10 / ozone / 
+itrogen_dioxide を表示（失敗時も天気本体は継続表示）。
+  - 時間帯区分（Dawn / Day / Dusk / Night）を日の出・日の入り時刻から算出する esolveSkyTimeOfDay() および 8 方位変換 compassDirectionLabel() を追加。
+  - キャッシュは既存互換のデフォルト値付きで永続化。
+- **天候×時間帯の高クオリティ動的背景（WeatherAtmosphereBackground.kt）**:
+  - Clear / PartlyCloudy / Cloudy / Fog / Drizzle / Rain / Showers / Snow / Thunderstorm × Dawn / Day / Dusk / Night の専用空パレットとカード調を実装。
+  - 事前ベイク Bitmap（グロー／三日月／立体クラウド2種／雪ボケ玉）と単一タイマーで高品位かつ低負荷に描画：
+    - 夜空: 130 粒の繊細な星空（色温度差・瞬き）・淡い天の川帯・約 12 秒周期の流れ星・右上の三日月。
+    - 昼・朝夕: 太陽コロナ／光環・地平線グロー・視差ドリフトする 3 層クラウド。
+    - 霧: 多重水平ミストベール / 雨・雷雨: 3 層斜め雨粒ストリーク＋不定期稲妻フラッシュ / 雪: 3 層雪片＋サイン波横揺れ。
+  - スクロール進捗に連動した celestialAlpha で月・太陽をふんわり減衰させ、カード内テキストとの競合を防止。
+- **UI・アイコン刷新（WeatherScreen.kt, WeatherIcons.kt, EssentialApp.kt）**:
+  - WeatherScreen.kt: 固定トップバー（スクロールで背景が立ち上がり重なり防止）、左寄せ巨大気温 106.sp・晴れ 11°/1°・AQI ピル、5日間予報カード（先頭3行＋全幅ボタン＋週間詳細シート）、24時間予報（連続ベジェ気温曲線・現在ドット・風速）、2×2＋2 指標（UV スペクトル／湿度／体感温度／風向コンパス／日の出・日の入り軌道曲線／気圧円弧ゲージ）、下部 AQI 詳細バナー・詳細シート。
+  - WeatherIcons.kt: 太陽・黄色い三日月・立体グラデーション雲・雨・雪・雷のキャッシュ済みリッチアイコンへ刷新。
+  - EssentialApp.kt: 天気タブ静止中は背面 Ruler of Death を完全スキップ（weatherTabOpaque）し、下部 5 タブバーもダークフロストで調和（orceDark = destination == Destination.Weather）。ステータスバー／ナビバーのアイコンも白表示に自動切替。
+- **検証結果**:
+  - 単体テスト（Q: 仮想ドライブ経由・JDK 23）: WeatherRepositoryTest **7/7 PASS**、NavigationWaterLensTest **3/3 PASS**（合計 **10/10 PASS**, failures=0, errors=0）。
+  - :app:assembleDebug → **BUILD SUCCESSFUL**。
+  - emulator-5554 反映 & SHA-256 一致（SHA256_MATCH=True）:
+    - pp-x86_64-debug.apk: d11d0f0da8dfc5f80bff1745c868d61a751415ce05ec87e8a35aaf44f33cfe2b
+    - pp-arm64-v8a-debug.apk: 6aa99ed0cc09be3680adb52cb0164a275cc240489b35ac1227f322240a86d0b
+  - 実画面スクリーンショット確認（erify_wfinal_top.png / erify_wfinal_mid.png / erify_wnew2_bot.png）: 白ステータスバー・繊細な星空・三日月・ダークフロスト 5 タブ・スクロール時の月フェード・5日間／24時間曲線・UV／湿度／体感／コンパス／日の出／気圧／AQI 実データ表示を確認済み。
+## 2026-12-29 JST (追補75) — 日本国内は気象庁（予報＋アメダス実況）を正本化・海外は Open-Meteo 自動切替 & 現在地判定
+- **気象庁 API クライアント追加（JmaWeatherClient.kt）**:
+  - isInJapan(city): countryCode == "JP"（未設定時は日本地理範囲 lat 20..46 && lon 122..154.5）で日本／海外を自動判定。
+  - mapJmaWeatherCodeToWmo(): 気象庁天気コード（100..499 系）を WMO コードへ変換。
+  - 全国 47 都道府県（北海道分割含む）の府県予報区代表点・主要 10 都市アメダス観測所を内蔵し、地方都市では medastable.json（7日間キャッシュ）から気温・風観測所を優先選択。
+  - 気象庁 orecast/{officeCode}.json ＋ アメダス latest_time.txt → point/{stationId}/{yyyyMMdd}_{hhBlock}.json を解析し、現在気温・湿度・海面更正気圧・風速・風向・当日最高／最低・天気コード・週間予報を正本として優先反映。
+  - 夜間発表などで気象庁の週間予報が翌日から始まる場合、LocalDate 比較で日付ズレを防止し、短期予報の今日分を先頭へ補完。
+- **リポジトリ・UI・権限連携（WeatherModels.kt, WeatherRepository.kt, WeatherScreen.kt, AndroidManifest.xml）**:
+  - WeatherCity.countryCode・WeatherSnapshot.dataSource を追加し、海外都市は気象庁を呼ばず Open-Meteo を直接使用。日本の気象庁 API 障害時は Open-Meteo へ自動フォールバック。
+  - 日本国内でも気象庁に含まれない補助データ（UV・日の出／日の入り・24時間曲線・AQI）は Open-Meteo で補完。
+  - AndroidManifest.xml に ACCESS_COARSE_LOCATION（都市レベルの粗い位置）を追加し、都市選択シートへ「現在地を使う（日本は気象庁）」を追加（起動時ポップアップなし・タップ時のみ許可要求）。
+  - 画面下部に データ提供: 気象庁（補助: Open-Meteo） / データ提供: Open-Meteo を控えめに表示。
+- **検証結果**:
+  - 単体テスト: JmaWeatherClientTest **5/5 PASS**、WeatherRepositoryTest **7/7 PASS**、NavigationWaterLensTest **3/3 PASS**（合計 **15/15 PASS**, failures=0, errors=0）。
+  - :app:assembleDebug → **BUILD SUCCESSFUL**。
+  - emulator-5554 反映 & SHA-256 一致（SHA256_MATCH=True）:
+    - pp-x86_64-debug.apk: 557b09d8078b2ef1657121ade43d1855a7c03b2805ad4eee9502406cc3e00986
+    - pp-arm64-v8a-debug.apk: 2fe9aa12a3ba6e6c67c3307084e97234069f378bd127e8deecc566f40a471161
+  - 実画面スクリーンショット確認（erify_jma_final_top.png / erify_jma_final_bot.png）: 東京で気象庁アメダス最新値（7°・12°/1°・湿度 54%・北西 5.8 km/h・気圧 1017 hPa）、今日 / 明日 / 木 の正確な並び、データ提供: 気象庁（補助: Open-Meteo） 表示を確認。
+## 追補76 (2026-12-29): 天気タブ背景遷移・7日間天気予報UI刷新・高精細背景グラフィック強化
+- **対象**: `WeatherAtmosphereBackground.kt`, `WeatherScreen.kt`, `EssentialApp.kt`
+- **タブ移動時の滑らかな背景遷移**:
+  - `WeatherBackdropState` を追加し、`EssentialApp` 起動時にキャッシュ済み天気から初期空パレットを事前反映、`WeatherScreen` 側の更新と同期。
+  - `EssentialApp` のルート背景で `tabMotion.position` に連続連動した天気空グラデーション＋地平線グローを描画（`graphicsLayer { alpha = ... }` 内でのみ参照して毎フレーム再コンポーズを回避）。複数タブジャンプ時も `span` 基準で連続補間し、静止時は同一グラデーションのみ描画して軽量性を維持。
+  - `EssentialNavigationBar` のライト↔ダークフロスト色（背景スクリム・ティント・シマー・異方性リム・選択ピル内光沢・3層影・アイコン色）を `darkProgress`（`animateFloatAsState` 280ms）で連続補間し、色の急変を解消。
+  - ステータスバー／ナビゲーションバーアイコン色を `EssentialApp` 側の `DisposableEffect(rootView, destination, darkTheme, activeFeature)` で一元管理し、天気→ホーム復帰時の白アイコン残留を修正。
+- **7日間天気予報UI修正・「もっと詳しく」削除**:
+  - `FiveDayForecastCard` を `SevenDayForecastCard` へ更新し、見出しを `7日間予報`、ボタンを `7日間天気予報` へ変更。
+  - 「もっと詳しく ▸」欄を削除。
+  - `DailyForecastDetailSheet` を `items.take(7)`・タイトル `7日間天気予報`・`verticalScroll`＋`navigationBarsPadding()`＋日付（`M/d`）・降水確率表示（10%以上）対応へ刷新。
+  - 実画面検証で `ModalBottomSheet` の既定角丸によりタイトル先頭の `7` が削れていたため、全3シート（都市選択・7日間予報・AQI詳細）に `shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)` を明示して解消。
+- **背景グラフィック高精細化**:
+  - 天の川スプライトから拡大ボケの原因だった焼き込み星粒を撤廃し、多層星雲ガス＋暗黒帯（ダストレーン）のみをベイク。
+  - 星空を 260 粒（遠景微小星・天の川帯高密度星・中景星・繊細なクロススパイク付き主役星）へ増強し、ネイティブ解像度で描画。
+  - 三日月スプライトを `256px` へ高解像度化し、外周ハロー・控えめな地球照・月の海陰影を改良。
+  - 遠景・中景の 2 層稜線シルエット（大気遠近ヘイズ付き）を追加。
+- **検証結果**:
+  - 単体テスト: `:app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" --tests "jp.essential.app.ui.NavigationWaterLensTest"` → **PASS**（exit 0）。
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）:
+    - `app-x86_64-debug.apk`: `07b0d22a61dcbc417f3e2787f7474793842fb0a609083e25d9256d0170e4b8d1`
+    - `app-arm64-v8a-debug.apk`: `3d106ba034f8a9d60ae7a3ba68e0d2ada26c2f98931595b717ce561ec446fcb9`
+  - 実画面スクリーンショット確認（`verify_v2_weather_top.png` / `verify_v2_weather_7day.png` / `verify_v2_home_after_weather.png` / `verify_v2_crossfade.png`）: 天気上部の高精細夜空・`7日間予報`・「もっと詳しく」削除、7日間シートの `7` 欠け解消と全7日（`12/29`〜`1/4`）の見切れゼロ、ホーム復帰時の黒ステータスバー復帰、天気↔Chat ドラッグ時の滑らかな背景・ナビバークロスフェードを確認。
+## 追補77 (2026-12-29): 全天候×時間帯グラフィック18パターンの実描画ギャラリー作成
+- **対象**: `WeatherAtmosphereBackground.kt`（検証用 `overridePhase: Float? = null` 追加・既定動作不変）、`WeatherAtmosphereGalleryTest.kt`（新規）、`MainTabAndIconSettingsTest.kt`（`onAllNodesWithContentDescription` import 漏れ修正）。
+- **実施内容**:
+  - `emulator-5554` 上で `WeatherAtmosphereGalleryTest` を実行（`OK (1 test)` / `31.1s`）し、全18パターン（晴れ朝/昼/夕/夜、晴れ時々曇り昼/夕/夜、曇り昼/夕/夜、霧昼/夜、雨昼/夕/夜、雷雨夜・稲妻瞬間、雪昼/夜）の実描画 PNG を取得。
+  - `weather_gallery_1_sky_cloud.png` / `weather_gallery_2_rain_snow_storm.png` の2枚（各3×3, `1200×2750`）を生成し目視確認。
+- **目視で見つかった改善候補**: 雲スプライト端のクリップ線、遠景/中景稜線が均一な帯状に見える箇所、霧の3本平行バンド感、雪の遠景ボケ粒の視認性、雷雨稲妻と昼ゴッドレイの硬さ。
+## 追補78 (2026-12-29): HyperOS 4 参考の AGSL 3D ボリューメトリック天気背景実装・全18パターン検証
+- **参考**: `https://youtube.com/shorts/EX_oGJBupRI`（HyperOS 4 Weather App: 厚みのある立体雨雲、雲内フラッシュ＆稲妻、斜め豪雨、ガラスUI上端で跳ねる雨粒スプラッシュ）。
+- **新規作成**: `app/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt`（API 33+ AGSL `RuntimeShader`）
+  - 物理散乱風の大気グラデーション＋地平線ミー散乱グロー
+  - 2層 3D 遠近ボリューメトリック雲（5オクターブ FBM、太陽光方向3段階自己遮蔽、逆光シルバーライニング、四角いクリップ線ゼロ）
+  - 落雷座標と同期し雲内部と縁を青白く浮かび上がらせる 3D シートライトニング
+  - 中心切れ目と白飛びを抑えた太陽コロナ＋滑らかな放射状薄明光線
+  - ダストレーン付き多層天の川星雲バンド & 有機的に渦巻く 3D ボリューメトリック濃霧・雲海
+- **更新**:
+  - `WeatherAtmosphereBackground.kt`: リボン状稜線・楕円雲スプライト・3本平行霧を撤廃し `WeatherSkyShader`＋ネイティブ解像度シャープ描画（260粒星空・流れ星・256px地球照三日月・多層分岐稲妻・132本3層斜め豪雨・112粒3層吹雪）へ全面刷新。`buildSnowBokehSprite` の alpha 漏れ（`0xE6F2FF` → `0xB8E6F2FF`）を修正。`CardRainSplashEdge`（カード上端の水膜ハイライト＋王冠型放物線スプラッシュ）を追加。
+  - `WeatherScreen.kt`: `LocalWeatherCondition` 経由で `WeatherGlassCard` 上端に雨天・雷雨時の `CardRainSplashEdge` を統合。
+- **チューニング（初回→最終）**:
+  - 雷雨時の雲内発光強度を抑えて白飛びを解消し、暗黒積乱雲の凹凸と分岐稲妻の対比を強調。
+  - 太陽コロナ／薄明光線を太陽外周からの滑らかな減衰に変更し、朝・昼・夕の空色と白文字可読性を両立。
+  - 雲の縦伸びパースを緩和し、自然で重厚な立体雲層に調整。
+- **検証結果**:
+  - 単体テスト PASS / `:app:assembleDebug` & `:app:assembleDebugAndroidTest` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）:
+    - `app-x86_64-debug.apk`: `dabde1d4949876790450385e334664f6e11763c0244b656f352cfd250ce367b1`
+    - `app-arm64-v8a-debug.apk`: `083f7ae6986c934ad12bb32717850120c088a7eed2db30432378a4166409139e`
+  - `WeatherAtmosphereGalleryTest` 全18パターン **OK (1 test)**（`weather_3d_final_1.png`, `weather_3d_final_2.png` 目視確認済み）。
+## 追補79 (2026-12-29): 天体・全天候のフォトリアル強化と GPU GraphicsLayer 低電力最適化
+- **対象**: `WeatherSkyShader.kt`, `WeatherAtmosphereBackground.kt`
+- **フォトリアル表現の強化**:
+  - **太陽**: 周辺減光（Limb Darkening）付き真球太陽ディスク、多重コロナ、太陽外周から滑らかに伸びる薄明光線、ガウスソフト光学レンズフレア（記号的リングエッジを解消）。
+  - **朝夕**: ビーナスベルト（ピンク〜紫藍の大気帯）と雲底の下面照光（Underlighting）を追加。
+  - **月**: 球面法線ランバート拡散＋FBM 月の海＋柔らかい明暗境界（ターミネーター）＋地球照を備えた `256px` プロシージャル月面スプライトと、柔らかいグラデーションの 22° 月暈（Moon Halo）を実装。
+  - **星・銀河**: プランク黒体放射分布に近い色温度（青白・純白・淡黄・淡橙）の 290 粒星空、4+4 点回折スパイク、暖色銀河中心コア＋暗黒ダストレーン付き天の川、イオン尾付き流星。
+  - **その他天候**: 霧雨（細く緩やかなマイクロ雨筋）・にわか雨（雲間の光漏れ＋強め斜め雨）・雷雨（雲内青白散乱＋分岐稲妻）・霧（有機的 3D 雲海＋霧越し太陽）・雪（2 段階樹枝状 6 角デンドライト氷結晶＋遠中景ボケ粒の 3 層吹雪）を差別化。
+- **軽量化・低電力化**:
+  - `WeatherSkyShader` の計算を `fbm5` → `fbm4`（近景）/`fbm3`（遠景・ワープ）へ最適化。
+  - 当初検討したソフトウェア `Bitmap` 上での `RuntimeShader` 描画は非対応例外（`Software rendering doesn't support RuntimeShader`）となるため、ゼロコピー GPU ハードウェア実行の Compose `GraphicsLayer` 低解像度記録（実機 `0.52x`＝面積約 `1/3.7`、エミュレーター `0.42x`＝面積約 `1/5.7`）へ移行。
+  - 天候別の適応フレーム間隔制御（シェーダー: 夜空 `260ms` / 霧・雪 `160ms` / 雨・雷雨 `80ms`、粒子: 夜空 `80〜120ms` / 雨・雷雨 `33〜50ms`、雷雨フラッシュ変化時は即時再描画）を実装。
+- **検証結果**:
+  - 単体テスト PASS / `:app:assembleDebug` & `:app:assembleDebugAndroidTest` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）:
+    - `app-x86_64-debug.apk`: `87d5a9788ad56709b992b3e00e01999990d07bc8a49df601bd827c6d26d3f5bd`
+    - `app-arm64-v8a-debug.apk`: `6b0c770ec7174f4059901b7547389ce88a5bb94445b9cb81597340b152909165`
+  - `WeatherAtmosphereGalleryTest` 全18パターン **OK (1 test)**（実機 GPU 描画 **97.1s** / 強化前フル解像度 **109.4s** より高速化）。
+  - `weather_ultra_1.png` / `weather_ultra_2.png` / `04_clear_night.png` 目視確認済み。
+## 追補80 (2026-12-29): 天気 3D 背景の固定ルート層昇格（横スライド解消・その場クロスフェード化）
+- **課題**: 従来は `WeatherAtmosphereBackground` が `WeatherScreen` 内部に配置されていたため、`TabMotionPages` の `translationX` に巻き込まれて星空・雲・月・雨・雪ごと横からスライドして見えていた（ルート層には単調なグラデーションのみ）。
+- **変更**:
+  - `WeatherAtmosphereBackground.kt`: `WeatherBackdropState` に `condition`, `timeOfDay`, `celestialAlpha`, `update(...)` を追加。
+  - `WeatherScreen.kt`: 画面内部の `WeatherAtmosphereBackground` を削除して UI のみを透明レイヤー上でスライドさせ、スクロール連動の `celestialAlpha`・天候状態を `WeatherBackdropState` へ同期（離脱時に `celestialAlpha = 1f` へリセット）。
+  - `EssentialApp.kt`:
+    - 起動時キャッシュ読込で `condition`・`timeOfDay`・`palette` を一括事前反映。
+    - 本物の `WeatherAtmosphereBackground` を `TabMotionPages` の背面（`translationX = 0` の固定ルート層）へ昇格し、`weatherBackdropWeight()` に連続連動させてその場で `alpha = 0f → 1f` へクロスフェード。
+    - `weatherTabOpaque` 静止移行時も同一ノード・同一 GPU キャッシュを保持してチラつき・再生成を防止。遷移中は `motionEnabled = false` にして軽量性を維持、他タブ静止中（`weatherBackdropWeight <= 0.002f`）はツリーから外して負荷ゼロ。
+    - `EssentialNavigationBar` の `darkProgress` を `dragging || animating` 中に `weatherDragProgress` へリアルタイム追従させ、指の移動量に同期してライト↔ダークフロストが同時変化するよう改善。
+- **検証結果**:
+  - 単体テスト: `:app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" --tests "jp.essential.app.ui.NavigationWaterLensTest"` → **PASS**（exit 0）。
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**。
+  - `app-x86_64-debug.apk`: `8f9fbec545e2e909c4fbac8e8abaefa65bebb92360a1f535eda48374bc992d62`
+  - `app-arm64-v8a-debug.apk`: `13c5020fdefe326f83082cbae4afc279eb4f727b19d3d9d31d6bdbb34c7cf3b0`
+  - エミュレーターは直前にユーザー指示で終了済みのため未インストール・目視未実施（次回起動時または実機反映時に確認予定）。- **追補80 追記（実機反映・目視確認完了）**:
+  - `emulator-5554` へ `app-x86_64-debug.apk`（`8f9fbec545e2e909c4fbac8e8abaefa65bebb92360a1f535eda48374bc992d62`）を `install -r`、`SHA256_MATCH=True`。
+  - `verify_fixed_weather_top.png` / `verify_fixed_crossfade_mid.png` 目視確認: 東京 `5°` 上で天の川・球面月面・極薄月暈・回折スパイク星の全描画と、天気→Chat ドラッグ時に背景（月・星空・天の川）が横ズレせずその場で `Ruler of Death` と溶け合い、ナビバーも中間色のダーク↔ライトフロストへリアルタイム追従していることを確認。
+## 追補81 (2026-12-29): 天気画面下部ウィジェット6枚の精密ディテール再現
+- **対象**: `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`
+- **参考画像（`media_1798549234621_0bc726b4.jpg`）との比較に基づく改善**:
+  - `WeatherGlassCard`: 角丸 `26.dp`・ややマットなガラス面＋上辺ハイライトリムグラデーション境界へ更新。
+  - `WeatherStickyHeader`: スクロール時の遮蔽グラデーションを強化（`1.0f`〜`0.98f`・高さ `64.dp`）し、`東京` や右上ボタン裏の干渉を解消。
+  - `UvMetricCard` / `SpectrumProgressBar`: 暗いカプセル外枠（薄い白縁）の内側にスペクトルバーを収め、マーカーを白リング＋暗色中央ドットのドーナツ型へ変更。
+  - `HumidityMetricCard`: 同様のカプセル外枠（薄い白縁）＋水色〜空色インセットピル型フィルへ変更。
+  - `FeelsLikeMetricCard`: 寒色／黄緑／暖色の **3 セグメント分割バー**（カプセル外枠＋ドーナツマーカー）を再現。
+  - `WindCompassCard`: 60 本 → **96 本極細目盛り**・`130.dp` ダイヤル・中央円 `0.52f`・`北/東/南/西` をリングと中央円の間へ整列・**1 行 `6.1 km/h`**・白グロー付きの肉厚尾部リング＆先端三角矢印を実装。
+  - `SunriseSunsetCard`: ソフトグラデーション軌道曲線＋夜間中空リング＋**`HorizonSunGlyph`（太陽＋上/下矢印ミニアイコン）** を時刻左右へ追加。
+  - `PressureGaugeCard`: 34 本 → **64 本極細放射状目盛り**＋白グロー付き太針へ精密化。
+- **検証結果**:
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）:
+    - `app-x86_64-debug.apk`: `aaaa03b8a9ba63c8e31e1c43baea135c0f2110aa6da796bece50e4c1e4bed740`
+    - `app-arm64-v8a-debug.apk`: `bbd9f9361e55bb1973c21110c746b487891437ddd836edf927fa975714d322a1`
+  - `verify_final_bottom_widgets.png` 目視確認済み（全6カード・ヘッダー遮蔽・AQIバナーすべて正常描画）。
+## 追補82 (2026-12-29): 風向コンパスの矢印向き 180° 反転不具合を修正
+- **原因**: 気象庁アメダス（東京 `44132`）および Open-Meteo の `windDirectionDegrees` は気象学標準の「風が吹いてくる方角（FROM）」だが、`WindCompassCard` で先端矢印（`▲`）を `FROM` 側、尾部リング（`◯`）を `+180°`（`TO` 側）に描画していたため逆向きになっていた。
+- **検証（気象庁生データ `2026-12-29 22:10 JST`）**: `temp=5.3℃`, `humidity=60%`, `normalPressure=1017.1 hPa`, `wind=2.0 m/s (7.2 km/h)`, `windDirection=13 (西北西 = 292.5°)` — データ値・8方位ラベル変換ともに正常。
+- **修正**: `WeatherScreen.kt` の `WindCompassCard` で `tailRad`（尾部リング `◯`）を `windDirectionDegrees - 90°`、`rad`（先端矢印 `▲`）を `tailRad + PI` に反転し、参考画像・気象学標準へ一致させた。
+- **検証結果**:
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）: `app-x86_64-debug.apk` = `3f233e2301c546a7d3f70c9a2e2666ff0e7796433d073eb1975d706e8f0de38a`（`arm64-v8a` = `61e648ff8a99e3a4377357aff66ab3734cdcb00f92d560648605801590ed1b6b`）。
+  - `verify_wind_compass_fixed.png` 目視確認: 湿度 `60%`・気圧 `1017 hPa`・風速 `7.2 km/h`・`北西`、尾部リング（`◯`）が `北西`、先端矢印（`▶`）が `南東` を指すことを確認。
+## 追補83 (2026-12-29): 天気画面のリログボタン削除とプル更新（PullToRefresh）対応
+- **対象**: `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`
+- **変更内容**:
+  - `WeatherStickyHeader` から更新ボタン（`weather-refresh-button`）および未使用となった `RefreshGlyph` を削除し、右上を `+` ボタンのみにしてシンプル化。
+  - `elasticListEdges()` の `onPostScroll` が残りスクロール量を全消費して `PullToRefresh` を阻害するため、天気画面の `LazyColumn` から外して Material 3（`1.4.0`）の `PullToRefreshBox` ＋ `rememberPullToRefreshState()` を導入。
+  - 先頭からさらに下へ引っ張った量に応じてコンテンツ全体が控えめに弾性追従（`translationY = distanceFraction * 32.dp`）し、ヘッダー直下にテーマ連動のダークガラス調インジケーターが表示されるよう実装。
+  - 手動プル更新時は通信が高速でもスピナーが一瞬で消えないよう最小表示時間 `420ms` を確保。
+- **検証結果**:
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）:
+    - `app-x86_64-debug.apk`: `d83e555ba588edea73548196ee661d9c6b99a2ffd5a6b130e5d25c08cb6fa58d`
+    - `app-arm64-v8a-debug.apk`: `030f7ad7acf505bafb11090d11c202e1a4083511ded59b5b942f8c8e47b97352`
+  - `verify_ptr_top.png` / `verify_ptr_pulling.png` 目視確認: 更新ボタン撤去後の `+` のみのヘッダー、および先頭下スワイプ時のダークガラス調インジケーター表示・全体弾性移動を確認。
+## 追補84 (2026-12-30): 気圧ゲージの針・周辺目盛り発光（参考画像準拠）
+- **対象**: `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`
+- **変更内容（`PressureGaugeCard`）**:
+  - 針位置を中心に目盛りの背後を照らす放射状ブルーム（`RadialGradient`）を追加。
+  - 外縁ベース弧と、針周辺（±22°/±11°）へ集中する 2 層の白発光弧を追加。
+  - 針に隣接する目盛りの透明度・太さを距離減衰で滑らかにブースト。
+  - 針本体を 3 層グロー（広域 `16f` / 中域 `8.5f` / 白芯 `4.0f`）＋中点光点ハローへ強化。
+- **検証結果**:
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）:
+    - `app-x86_64-debug.apk`: `1a1ee5c72a690a45fe08fe79c2c6461b8b8346aea5c40d03affb746ee297e16b`
+    - `app-arm64-v8a-debug.apk`: `e9475d0639ed867c156578d624760ea270f675715d1814f20d61bcc4dc298522`
+  - `verify_pressure_glow.png` 目視確認済み。
+## 追補85 (2026-12-30): 空気質・月相・降水・視程・平均・UV指数ラベル・露点ウィジェットの追加
+- **対象**: `WeatherModels.kt`, `WeatherRepository.kt`, `WeatherAtmosphereBackground.kt`, `WeatherScreen.kt`, `WeatherRepositoryTest.kt`
+- **データ・計算追加**:
+  - `WeatherSnapshot` へ `visibilityKm`, `todayPrecipitationMm`, `tomorrowPrecipitationMm` を追加（Open-Meteo `current=visibility`・`daily=precipitation_sum` から実データ取得、キャッシュ後方互換維持）。
+  - 純関数ヘルパーを追加：`computeDewPointC`（マグヌス式露点）、`uvIndexLabel`、`visibilityStatusLabel`、`computeMoonPhaseInfo`（基準新月 `2000-01-06T18:14:00Z` / 朔望月 `29.530588853` 日から月齢・照度・伝統月相名・月の出／月の入概算時刻を算出）。
+  - `AirQualitySnapshot.label` の `<= 100` を `中程度` に統一（`WeatherRepositoryTest` 期待値更新）。
+  - `buildMoonPhaseBitmap(ageDays, size, showEarthshine)` を追加し、任意月齢の球面レイトレース風月面（4層ノイズの月の海・高地・クレーター＋地球照）を生成可能に。
+- **UI追加（`WeatherScreen.kt`）**:
+  - `AirQualityFeatureCard`（全幅・`空気質` ドットアイコン・数値・評価ラベル・多色虹バー＋ドーナツマーカー・PM2.5/PM10、タップで既存詳細シート起動）。
+  - `UvMetricCard`（`UV 指数` アイコン＋強度ラベル追加）、`HumidityMetricCard`（波形アイコン＋`露点は X°C` 追加）。
+  - `PrecipitationMetricCard`（水滴アイコン・`今日 mm`・`明日 mm の予想。`）。
+  - `VisibilityMetricCard`（目アイコン・`km`・視界状態テキスト）。
+  - `AverageTempCard`（折れ線アイコン・今日最高−7日間平均最高・`今日/平均 最高` の2行整列）。
+  - `MoonPhaseCard`（月相ミニアイコン＋伝統月相名・`256px` 球面月面 `Image`・`月の入 / 月の出`）。
+- **検証結果**:
+  - 単体テスト（`jp.essential.app.feature.weather.*`, `jp.essential.app.ui.NavigationWaterLensTest`）: **PASS**（新規 `dewPointAndMoonPhaseAndVisibilityHelpersWork` 含む）。
+  - `:app:assembleDebug` → **BUILD SUCCESSFUL**。
+  - `emulator-5554` 反映 & SHA-256 一致（`SHA256_MATCH=True`）:
+    - `app-x86_64-debug.apk`: `e3698cb8418343746a914e1a615ff1002f796895f1b9078005b6f15a86458e6b`
+    - `app-arm64-v8a-debug.apk`: `b72af015a6562b23c5dff70948dd2601b0f689a7ba84829e2587ffc71094ee53`
+  - `verify_ext_mid.png` / `verify_ext_bot.png` / `verify_ext_end.png` 目視確認: 全11カード（実測値：空気質 `127 やや不良`、UV `3 中程度`、湿度 `56% / 露点 -3°C`、体感 `1°`、風向 `北西 5.0 km/h`、日の出 `06:50`、気圧 `1018 hPa` 発光、降水 `0 mm / 明日 6.2 mm`、視程 `42 km`、平均 `0°C`、月相 `更待月 / 月の入 10:24`）を確認。
+## 追補86 (2026-12-30): 更待月・背景月の物理ベース月面レンダリング刷新
+- **対象**: pp/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt
+- **改善内容（uildMoonPhaseBitmap / lunarMareMask / MoonCraterSeeds / uildRealisticMoonSprite）**:
+  - **月の海（Mare）の刷新**: 単純な楕円足し算を廃止し、2段ドメインワープ付き FBM（moonFbm）＋広めの遷移帯 smoothstep(0.18f, 0.68f, ...) により、ステッカー感のない有機的で複雑な玄武岩平原と高地の境界へ改善。境界帯には控えめな尾根山脈ノイズ（moonRidged）を追加。
+  - **多スケール衝突クレーター（760個）**: 大クレーター（中央峰付き 10個）・中クレーター（70個）・南寄り／東高地密集の微細クレーター（680個）を配置。平底＋急峻リム＋外側イジェクタエプロン＋微小な輪郭ノイズ変調で正円リング感と軽石感を排除し、海側は mareSoften = 0.72 で滑らかに維持。
+  - **物理シェーディング & トーンマップ**: Lommel-Seeliger + Lambert ハイブリッド則を導入し、明部白飛びをソフトトーンマップで解消。umpStrength = 2.15f・境界帯限定の斜光陰影強調により、ターミネーター沿いのクレーター凹凸を際立たせた。高地  .82 / 海  .50 の上品な階調差と、ティコ・コペルニクス・ケプラー風の放射状光条を合成。
+  - **地球照 & 背景月暈**: カード側地球照をカード背景になじむ冷たいミッドナイトブルーグレー（108, 122, 168）へ調整し、暗部でも月の海が静かに透けるよう表現。背景夜空の月（uildRealisticMoonSprite）は geDays = 8.4（上弦寄り）で明るく映え、月暈の二重円輪郭も滑らかな大気散乱グラデーションへ統一。
+- **検証結果**:
+  - :app:assembleDebug → **BUILD SUCCESSFUL**（v2/v3/v4 の 3 段階で実画面確認しながら仕上げ）。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk: 7a4600a59259ac4dde69c3b9d2ea691af2fe711ddf68ea35dd6092d417d8e93b
+    - pp-arm64-v8a-debug.apk: 24914173f8d6a16aafa719b4960c62bdd89afd08cebad974841588230ea6734d
+  - emulator-5554 反映 & 実画面目視確認:
+    - erify_nasa_moon_top_v4.png: 背景の月が二重円のない滑らかな薄青月暈と繊細な陰影で夜空に自然に調和していることを確認。
+    - erify_nasa_moon_card_v4.png: 「更待月」カードの白飛び・正円リング感・軽石感が解消され、月の海の有機的な濃淡・ターミネーター沿いの凹凸・中央峰付きクレーター・青灰地球照を確認。
+## 追補87 (2026-12-30): 実写満月テクスチャによる月面描画刷新と先頭到達直後 1 回目リログ抑止
+- **対象**:
+  - pp/src/main/res/drawable-nodpi/moon_surface_albedo.png（新規追加: ユーザー提供の 1200×1200 実写満月画像から中央満月円盤 cx=600.5, cy=597.0, r=272.2 を 512×512 真円・透過アンチエイリアス付きで抽出、黒縁除去済み、383,661 bytes）
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt
+- **月面描画の刷新**:
+  - MoonSurfaceTextureCache で R.drawable.moon_surface_albedo を 1 回だけデコードしてキャッシュ（リソース未読込環境は従来のプロシージャル生成へ自動フォールバック）。
+  - enderPhotoMoonPhaseBitmap を追加し、実写満月アルベドに対して球面太陽光ベクトル×Lommel-Seeliger 則・明暗境界帯（ターミネーター）の輝度勾配エンボス・冷青灰地球照をリアルタイム陰影付け。
+  - WeatherBackdropState.moonAgeDays を新設し、WeatherScreen と同期。背景夜空の月（uildRealisticMoonSprite）と「更待月」カード（MoonPhaseCard, size = 420）の両方を同一月齢の実写ベース月面で統一。
+- **先頭到達直後 1 回目リログ抑止**:
+  - TopPullRefreshGuard を WeatherScreen.kt に追加。
+  - LazyColumn 自身に pointerInput（PointerEventPass.Initial）＋ 
+estedScroll(topPullGuard.nestedScrollConnection) を配置（PullToRefreshBox の内側で先に onPostScroll を受ける）。
+  - スクロールして先頭に戻ったジェスチャー（慣性 SideEffect 含む）および先頭到達直後の 1 回目の引き下げは vailable.y を完全吸収してスピナー・更新をブロックし、指を離した後の 2 回目の引き下げからプル更新を発動。onRefresh 側にも二重ガードを配置。
+- **検証結果**:
+  - :app:assembleDebug → **BUILD SUCCESSFUL**。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk: 3c026af5171caf5ee3599c81c177550f9cd16110b4132b4585657e5169a7580d
+    - pp-arm64-v8a-debug.apk: 92a950a619c7beac75a38e379d33005445ca66563992387cfc3caaf88cc747b0
+  - emulator-5554 反映 & 実画面目視確認:
+    - erify_photo_moon_top.png: 夜空背景の「更待月」が実写ディテール（月の海・クレーター・光条）のまま自然に調和。
+    - erify_photo_moon_card.png: 「更待月」カードに白飛び・黒縁・正円リング感のない実写月面＋青灰地球照を確認。
+    - erify_pull_first.png: 下部から先頭へ戻った直後の 1 回目下スワイプでスピナー非表示・リログ抑止を確認。
+    - erify_pull_second.png: 2 回目下スワイプで更新インジケーター表示・リログ発動を確認。
+## 追補88 (2026-12-30): 天気アイコン・細線消失の根本修正と時刻連動の太陽・月軌道実装
+- **対象**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherIcons.kt
+- **アイコン・細線消失の根本修正**:
+  - 実機再現確認（erify_bug_w1.png / erify_bug_w2.png）で、タブ切替直後に「日の出」太陽曲線・HorizonSunGlyph 矢印・PressureGaugeCard 64 本目盛り・TrendGlyph 折れ線が欠落し、dumpsys gfxinfo で 4950ms GPU ストールが 125 回発生していたことを確認。
+  - WeatherAtmosphereBackground.kt: Canvas.onDraw 内の skyLayer.record() ネストおよび非等方 scale() 拡大描画を撤廃し、
+ative.isHardwareAccelerated 時に AGSL WeatherSkyShader を単一 Canvas へ直接描画する構成へ統一（
+avigationBackground.record() とのネスト競合を完全解消）。
+  - WeatherScreen.kt / WeatherIcons.kt: skiagl で落ちやすい極細 strokeWidth（1.0f〜1.25f）を安定幅へ引き上げ（PressureGaugeCard 目盛り 1.25f → 2.2f・針 4.4f、WindCompassCard 目盛り 1.0f → 1.9f／主方位 3.0f、24時間縦線 1.6f、HorizonSunGlyph / TrendGlyph 最小 2.2f、WeatherConditionIcon 最小 2.0f）、TrendGlyph は個別 drawLine へ、SunriseSunsetCard 曲線は Path 再利用＋StrokeJoin.Round へ変更。
+- **時刻連動の太陽・月軌道**:
+  - WeatherBackdropState へ dayProgress / 
+ightProgress を追加し、WeatherScreen.kt で currentMinutes・sunriseMinutes・sunsetMinutes から連続算出して同期。
+  - computeSunOrbitPosition（x: 0.24→0.86, y: 0.39 - sin(p*π)*0.25）と computeMoonOrbitPosition（x: 0.28→0.84, y: 0.34 - sin(p*π)*0.195）を追加し、WeatherSkyShader.updateUniforms の太陽位置と WeatherAtmosphereBackground の月位置を実時刻に連動（左上気温表示との重なりを回避）。
+- **検証結果**:
+  - :app:assembleDebug → **BUILD SUCCESSFUL**。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk:  4a697a50e794d1365d232dbce7a5f74ac717e092a97920c1e3ae28f5505cbe6
+    - pp-arm64-v8a-debug.apk: 3f000500152b2104420e4d27a365344df512c8be4da5f5402febc361a64d3720
+  - emulator-5554 反映 & Home ⇔ Weather 往復ストレステスト確認:
+    - erify_fix_home.png: 下部 5 タブアイコン全線クッキリ。
+    - erify_fix_top.png: 深夜  0:44 に応じて実写「更待月」が天頂中央寄り（x ≈ 0.58, y ≈ 0.145）へ移動していることを確認。
+    - erify_fix_bottom1.png（フェードイン途中）＆ erify_fix_bottom2.png（静止時）: 日の出曲線・上下矢印アイコン・気圧 64 本目盛り＆針発光・平均折れ線アイコン・風向コンパス 96 目盛り・更待月カードすべて欠落ゼロ。
+    - dumpsys gfxinfo: GPU 50% が 14ms → 9ms、4950ms ストールが 125回 → 7回 へ大幅改善。
+## 追補89 (2026-12-30): 空と月・太陽の光学的統合（大気散乱・SCREEN合成・空気遠近法）
+- **対象**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt
+- **課題**: 背景の月が通常 SRC_OVER ブレンドで描画されていたため、暗い月の海・ターミネーター右縁が天の川より暗く沈み、切り抜き・合成シールのような違和感が生じていた。太陽ディスクも周辺コロナとの段差が出やすい構成だった。
+- **改善内容**:
+  - **WeatherSkyShader.kt（空・雲側での光学散乱統合）**:
+    - 新ユニフォーム uMoonPos・uMoonIntensity を追加し、月の背後の夜空・天の川・薄い雲自体を月光で Mie 散乱照光（広域・中域・近縁・有機ノイズで揺らぐ極淡 22° 氷晶月暈）＋雲縁の月光シルバーライニングを追加。
+    - 太陽を逆二乗近似の光学グレア（glare）と柔らかな光芯（coreSoft / coreCrisp）へ刷新し、円盤のステッカー境界感を解消。朝夕（uTwilightStrength）は太陽真下の地平線帯へ温かい散乱光を集め、空全体と一体化。
+  - **WeatherAtmosphereBackground.kt（月の光学合成と空気遠近法）**:
+    - 背景の月スプライト描画を PorterDuff.Mode.SCREEN 合成へ変更。暗部が背景の夜空より暗くならないようにし、黒縁・ドロップシャドウ感を完全解消。
+    - enderPhotoMoonPhaseBitmap に空気遠近法（暗い海ほど夜空の青藍をうっすら取り込む erialMix）と外周 2.5% ソフトフェザー（edgeFeather）を導入。
+    - 月のすぐ近くの星を月光グレアに応じて減光（moonAttenuation）し、月の前後を薄い大気散乱ベール・ヘイズで挟んで奥行きを演出。
+- **検証結果**:
+  - :app:assembleDebug → **BUILD SUCCESSFUL**。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk: 8b4a8ebab3766e5891f10a3fb49326e3a1392a8471415a0c8549d37e11dc4ec8
+    - pp-arm64-v8a-debug.apk: e6976abb828cda118b14e2ba252d46b60abeb68b776e6159ec3bfc6289d5c1ac
+  - emulator-5554 反映 & 実画面目視確認:
+    - erify_blend_moon_top.png: 月の黒縁・合成感が完全に解消され、天の川・月光グレア・近傍星減光と 1 枚の天体写真のように融和していることを確認。
+    - erify_blend_moon_card.png: 「更待月」カード、日の出曲線、気圧 64 本目盛り＆発光、平均折れ線アイコンすべて欠落なく高品位に描画されていることを確認。
+## 追補90 (2026-12-30): 現在の UV 指数修正（日最大値誤表示の解消）
+- **対象**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherModels.kt
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt
+- **原因**: UvMetricCard に Open-Meteo の daily.uv_index_max（1日の最大値 = 3）をそのまま渡していたため、深夜帯にも 3 中程度 と表示されていた。
+- **修正内容**:
+  - WeatherSnapshot に uvIndexNow: Double? = null を追加（後方互換維持）。
+  - uildForecastUrl の hourly に uv_index を追加し、parseWeatherForecastJson で現在時刻（currentTimeRaw.take(13)）の UV 指数を抽出（夜間 !isDay は  .0）。キャッシュ保存・読込にも対応。
+  - WeatherScreen.kt: isFresh に cached.uvIndexNow != null を追加し、UvMetricCard へ !activeSnapshot.isDay || timeOfDay == SkyTimeOfDay.Night 時は  .0、昼間は uvIndexNow ?: uvIndexMax を渡すよう修正。
+- **検証結果**:
+  - :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" → **PASS**。
+  - :app:assembleDebug → **BUILD SUCCESSFUL**。
+  - 最終 APK SHA-256:
+    - pp-x86_64-debug.apk: 1eb3e70f5d7a866c435b8977fd8996deee7ee5fd30b4f66d8d3501bfb68eb0c3
+    - pp-arm64-v8a-debug.apk: 786691c264f095b32aa72b4cf760505941b6b2217dbecdc9b85cb44a3638a5cd
+  - emulator-5554 反映 & 実画面確認（erify_uv_fix.png）: 深夜帯の UV 指数 が **  弱い**（ゲージ左端）へ正しく修正されたことを確認。
+## 追補91 (2026-12-30): Release v0.9.4 (versionCode 53) 公開準備・push
+- pp/build.gradle.kts: ersionCode = 53 / ersionName = "0.9.4" へ更新。
+- .github/release-notes/v0.9.4.md: 5タブ化・天気タブ（気象庁／Open-Meteo・AGSL 3D 天気背景・実写満月テクスチャ・時刻連動太陽／月軌道・全11ウィジェット・プル更新1回目抑止・線消失修正・UV指数現在値修正）・Chat 画像／動画サムネ＆フルスクリーンビューア・アカウント画面整理をまとめたリリースノートを作成。
+- 事前検証: :app:testDebugUnitTest（全件）・:app:lintDebug → **BUILD SUCCESSFUL**（PRE_RELEASE_CHECK_OK）。
+- 未追跡のローカル作業フォルダ（docs/, scripts/, CameraStyleAI_*, sample/, promo-v070/）はステージング対象から除外。

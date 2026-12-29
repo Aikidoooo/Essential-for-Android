@@ -1,0 +1,1418 @@
+package jp.essential.app.feature.weather
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.os.Build
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import jp.essential.app.R
+import jp.essential.app.ui.lightweightGlass
+import jp.essential.app.ui.rememberDecorativePhase
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** 天候×時間帯に応じた空のグラデーションとUIカード調の配色。 */
+data class WeatherSkyPalette(
+    val top: Color,
+    val middle: Color,
+    val bottom: Color,
+    val cardSurface: Color,
+    val cardBorder: Color,
+    val accent: Color,
+    val cloudTopTint: Color,
+    val cloudBottomTint: Color,
+    val cloudAlpha: Float,
+    val ambientGlow: Color,
+    val horizonGlow: Color,
+)
+
+/**
+ * 下部タブ移動時の固定フルスクリーン背景へ現在の天気状態を共有するための軽量ステート。
+ * これにより、他タブから天気タブへ移動する際も 3D 背景が横スライドせず、その場で滑らかに溶け込む。
+ */
+object WeatherBackdropState {
+    var condition by mutableStateOf(WeatherCondition.Clear)
+    var timeOfDay by mutableStateOf(SkyTimeOfDay.Night)
+    var palette by mutableStateOf(
+        resolveWeatherSkyPalette(WeatherCondition.Clear, SkyTimeOfDay.Night),
+    )
+    var celestialAlpha by mutableStateOf(1f)
+    var moonAgeDays by mutableStateOf(computeMoonPhaseInfo(System.currentTimeMillis()).ageDays)
+    var dayProgress by mutableStateOf<Float?>(null)
+    var nightProgress by mutableStateOf<Float?>(null)
+
+    fun update(condition: WeatherCondition, timeOfDay: SkyTimeOfDay, palette: WeatherSkyPalette) {
+        this.condition = condition
+        this.timeOfDay = timeOfDay
+        this.palette = palette
+    }
+}
+
+/** 日の出(0.0)→南中(0.5)→日の入り(1.0)に応じた太陽の空上アーク座標を返す（左上気温との重なりを回避）。 */
+internal fun computeSunOrbitPosition(dayProgress: Float): Pair<Float, Float> {
+    val p = dayProgress.coerceIn(0f, 1f)
+    val x = 0.24f + p * 0.62f
+    val y = 0.39f - sin(p * PI).toFloat() * 0.25f
+    return x to y
+}
+
+/** 日の入り(0.0)→深夜南中(0.5)→明け方(1.0)に応じた月の空上アーク座標を返す。 */
+internal fun computeMoonOrbitPosition(nightProgress: Float): Pair<Float, Float> {
+    val p = nightProgress.coerceIn(0f, 1f)
+    val x = 0.28f + p * 0.56f
+    val y = 0.34f - sin(p * PI).toFloat() * 0.195f
+    return x to y
+}
+
+/** 天候×時間帯から洗練された空パレットを算出する（全組み合わせで白文字の可読性を維持）。 */
+fun resolveWeatherSkyPalette(
+    condition: WeatherCondition,
+    timeOfDay: SkyTimeOfDay,
+): WeatherSkyPalette = when (condition) {
+    WeatherCondition.Thunderstorm -> WeatherSkyPalette(
+        top = Color(0xFF0A1222),
+        middle = Color(0xFF142038),
+        bottom = Color(0xFF1D2C47),
+        cardSurface = Color(0xFF10192A).copy(alpha = 0.72f),
+        cardBorder = Color.White.copy(alpha = 0.14f),
+        accent = Color(0xFFA7C6FF),
+        cloudTopTint = Color(0xFF53698F),
+        cloudBottomTint = Color(0xFF0C1424),
+        cloudAlpha = 0.88f,
+        ambientGlow = Color(0xFF83A8FF).copy(alpha = 0.24f),
+        horizonGlow = Color(0xFF283E63).copy(alpha = 0.36f),
+    )
+    WeatherCondition.Rain, WeatherCondition.Showers, WeatherCondition.Drizzle -> when (timeOfDay) {
+        SkyTimeOfDay.Day -> WeatherSkyPalette(
+            top = Color(0xFF1F324C),
+            middle = Color(0xFF2D4563),
+            bottom = Color(0xFF3E5978),
+            cardSurface = Color(0xFF172538).copy(alpha = 0.64f),
+            cardBorder = Color.White.copy(alpha = 0.15f),
+            accent = Color(0xFF7BC8FF),
+            cloudTopTint = Color(0xFF9EB3CC),
+            cloudBottomTint = Color(0xFF1E2F45),
+            cloudAlpha = 0.78f,
+            ambientGlow = Color(0xFF88BCE6).copy(alpha = 0.20f),
+            horizonGlow = Color(0xFF5A799C).copy(alpha = 0.34f),
+        )
+        SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> WeatherSkyPalette(
+            top = Color(0xFF161E34),
+            middle = Color(0xFF2B3452),
+            bottom = Color(0xFF45405E),
+            cardSurface = Color(0xFF141B2D).copy(alpha = 0.68f),
+            cardBorder = Color.White.copy(alpha = 0.13f),
+            accent = Color(0xFF8EC5FF),
+            cloudTopTint = Color(0xFFA393AA),
+            cloudBottomTint = Color(0xFF1A2034),
+            cloudAlpha = 0.76f,
+            ambientGlow = Color(0xFFD99A96).copy(alpha = 0.18f),
+            horizonGlow = Color(0xFF7E5A6C).copy(alpha = 0.30f),
+        )
+        SkyTimeOfDay.Night -> WeatherSkyPalette(
+            top = Color(0xFF070E1D),
+            middle = Color(0xFF121D33),
+            bottom = Color(0xFF1D2C45),
+            cardSurface = Color(0xFF0E1626).copy(alpha = 0.74f),
+            cardBorder = Color.White.copy(alpha = 0.12f),
+            accent = Color(0xFF79C2FF),
+            cloudTopTint = Color(0xFF4B6082),
+            cloudBottomTint = Color(0xFF0A111F),
+            cloudAlpha = 0.80f,
+            ambientGlow = Color(0xFF567EA8).copy(alpha = 0.18f),
+            horizonGlow = Color(0xFF263B59).copy(alpha = 0.30f),
+        )
+    }
+    WeatherCondition.Snow -> when (timeOfDay) {
+        SkyTimeOfDay.Day -> WeatherSkyPalette(
+            top = Color(0xFF405A78),
+            middle = Color(0xFF5E7A9A),
+            bottom = Color(0xFF84A0BC),
+            cardSurface = Color(0xFF243548).copy(alpha = 0.62f),
+            cardBorder = Color.White.copy(alpha = 0.19f),
+            accent = Color(0xFFD2F0FF),
+            cloudTopTint = Color(0xFFF2F7FC),
+            cloudBottomTint = Color(0xFF6B85A3),
+            cloudAlpha = 0.68f,
+            ambientGlow = Color(0xFFEBF6FF).copy(alpha = 0.28f),
+            horizonGlow = Color(0xFFC8DDF2).copy(alpha = 0.34f),
+        )
+        else -> WeatherSkyPalette(
+            top = Color(0xFF0B1427),
+            middle = Color(0xFF182742),
+            bottom = Color(0xFF2A4060),
+            cardSurface = Color(0xFF10192D).copy(alpha = 0.72f),
+            cardBorder = Color.White.copy(alpha = 0.14f),
+            accent = Color(0xFFC6EAFF),
+            cloudTopTint = Color(0xFF90A6C4),
+            cloudBottomTint = Color(0xFF152036),
+            cloudAlpha = 0.60f,
+            ambientGlow = Color(0xFFB0D1F5).copy(alpha = 0.20f),
+            horizonGlow = Color(0xFF3E5A82).copy(alpha = 0.32f),
+        )
+    }
+    WeatherCondition.Cloudy, WeatherCondition.Fog -> when (timeOfDay) {
+        SkyTimeOfDay.Day -> WeatherSkyPalette(
+            top = Color(0xFF334A66),
+            middle = Color(0xFF4B6685),
+            bottom = Color(0xFF6B86A3),
+            cardSurface = Color(0xFF1C2A3D).copy(alpha = 0.64f),
+            cardBorder = Color.White.copy(alpha = 0.16f),
+            accent = Color(0xFFBAD6F2),
+            cloudTopTint = Color(0xFFEAF0F7),
+            cloudBottomTint = Color(0xFF49627D),
+            cloudAlpha = 0.74f,
+            ambientGlow = Color(0xFFE2ECF7).copy(alpha = 0.22f),
+            horizonGlow = Color(0xFF91ABC7).copy(alpha = 0.30f),
+        )
+        SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> WeatherSkyPalette(
+            top = Color(0xFF1D243E),
+            middle = Color(0xFF3F3D5A),
+            bottom = Color(0xFF6B5364),
+            cardSurface = Color(0xFF181D30).copy(alpha = 0.68f),
+            cardBorder = Color.White.copy(alpha = 0.13f),
+            accent = Color(0xFFEDBCAA),
+            cloudTopTint = Color(0xFFD6B4B0),
+            cloudBottomTint = Color(0xFF282B42),
+            cloudAlpha = 0.72f,
+            ambientGlow = Color(0xFFF0AD90).copy(alpha = 0.22f),
+            horizonGlow = Color(0xFFAD6D68).copy(alpha = 0.34f),
+        )
+        SkyTimeOfDay.Night -> WeatherSkyPalette(
+            top = Color(0xFF0A1122),
+            middle = Color(0xFF162138),
+            bottom = Color(0xFF22304C),
+            cardSurface = Color(0xFF13192B).copy(alpha = 0.76f),
+            cardBorder = Color.White.copy(alpha = 0.12f),
+            accent = Color(0xFFB3C8EB),
+            cloudTopTint = Color(0xFF607498),
+            cloudBottomTint = Color(0xFF10182C),
+            cloudAlpha = 0.70f,
+            ambientGlow = Color(0xFF6F84B0).copy(alpha = 0.16f),
+            horizonGlow = Color(0xFF2A3B5E).copy(alpha = 0.28f),
+        )
+    }
+    WeatherCondition.Clear, WeatherCondition.PartlyCloudy -> when (timeOfDay) {
+        SkyTimeOfDay.Day -> WeatherSkyPalette(
+            top = Color(0xFF0F4C9E),
+            middle = Color(0xFF2A7EE0),
+            bottom = Color(0xFF78BEF7),
+            cardSurface = Color(0xFF0E2F5C).copy(alpha = 0.56f),
+            cardBorder = Color.White.copy(alpha = 0.18f),
+            accent = Color(0xFFFFD873),
+            cloudTopTint = Color(0xFFFFFFFF),
+            cloudBottomTint = Color(0xFF96C0EB),
+            cloudAlpha = if (condition == WeatherCondition.PartlyCloudy) 0.74f else 0.36f,
+            ambientGlow = Color(0xFFFFECA8).copy(alpha = 0.38f),
+            horizonGlow = Color(0xFFA8DCFF).copy(alpha = 0.38f),
+        )
+        SkyTimeOfDay.Dawn -> WeatherSkyPalette(
+            top = Color(0xFF152556),
+            middle = Color(0xFF4F4C82),
+            bottom = Color(0xFFDC8874),
+            cardSurface = Color(0xFF171B38).copy(alpha = 0.64f),
+            cardBorder = Color.White.copy(alpha = 0.15f),
+            accent = Color(0xFFFFCCA0),
+            cloudTopTint = Color(0xFFFFDFCC),
+            cloudBottomTint = Color(0xFF4C416B),
+            cloudAlpha = if (condition == WeatherCondition.PartlyCloudy) 0.68f else 0.34f,
+            ambientGlow = Color(0xFFFFBD88).copy(alpha = 0.40f),
+            horizonGlow = Color(0xFFFFAA82).copy(alpha = 0.44f),
+        )
+        SkyTimeOfDay.Dusk -> WeatherSkyPalette(
+            top = Color(0xFF111C42),
+            middle = Color(0xFF4D325E),
+            bottom = Color(0xFFD17054),
+            cardSurface = Color(0xFF161830).copy(alpha = 0.68f),
+            cardBorder = Color.White.copy(alpha = 0.14f),
+            accent = Color(0xFFFFC185),
+            cloudTopTint = Color(0xFFFFD1AD),
+            cloudBottomTint = Color(0xFF3E2D50),
+            cloudAlpha = if (condition == WeatherCondition.PartlyCloudy) 0.68f else 0.34f,
+            ambientGlow = Color(0xFFFF9F68).copy(alpha = 0.38f),
+            horizonGlow = Color(0xFFFF8C5C).copy(alpha = 0.42f),
+        )
+        SkyTimeOfDay.Night -> WeatherSkyPalette(
+            top = Color(0xFF040714),
+            middle = Color(0xFF0C132B),
+            bottom = Color(0xFF1B294E),
+            cardSurface = Color(0xFF11162B).copy(alpha = 0.78f),
+            cardBorder = Color.White.copy(alpha = 0.11f),
+            accent = Color(0xFFAAD9FF),
+            cloudTopTint = Color(0xFF5C6F9C),
+            cloudBottomTint = Color(0xFF0E1429),
+            cloudAlpha = if (condition == WeatherCondition.PartlyCloudy) 0.56f else 0.0f,
+            ambientGlow = Color(0xFF8FB4FF).copy(alpha = 0.20f),
+            horizonGlow = Color(0xFF283E6B).copy(alpha = 0.36f),
+        )
+    }
+}
+
+private data class StarSeed(
+    val x: Float,
+    val y: Float,
+    val radiusFraction: Float,
+    val baseAlpha: Float,
+    val twinkleSpeed: Float,
+    val twinklePhase: Float,
+    val color: Color,
+    val sparkle: Boolean,
+)
+
+private data class RainSeed(
+    val x: Float,
+    val phaseOffset: Float,
+    val speed: Float,
+    val lengthFraction: Float,
+    val layer: Int,
+)
+
+private data class SnowSeed(
+    val x: Float,
+    val phaseOffset: Float,
+    val speed: Float,
+    val radiusFraction: Float,
+    val swayAmplitude: Float,
+    val layer: Int,
+    val spinOffset: Float,
+)
+
+private fun hashFloat(seed: Int): Float {
+    var x = seed * 747796405 + 2891336453.toInt()
+    x = ((x ushr ((x ushr 28) + 4)) xor x) * 277803737
+    x = (x ushr 22) xor x
+    return ((x ushr 8) and 0x00FFFFFF) / 16777215f
+}
+
+/** AGSL シェーダー用の GPU 記録キャッシュ状態（低解像度記録＋間隔制御で GPU/CPU 負荷を激減）。 */
+private class LowResSkyCacheState {
+    var lastTimeMs: Long = -1L
+    var lastKey: Any? = null
+    var lastFlash: Float = -1f
+}
+
+/** 雷雨時のフラッシュ強度と落雷座標を共通計算する（シェーダーと稲妻描画を完全同期）。 */
+internal fun computeLightningState(t: Float, isThunder: Boolean): Triple<Float, Float, Float> {
+    if (!isThunder) return Triple(0f, 0.5f, 0.16f)
+    val strikePhase = (t * 6.5f) % 1f
+    val intensity = when {
+        strikePhase in 0.118f..0.140f -> {
+            val u = (strikePhase - 0.118f) / 0.022f
+            (sin(u * PI).toFloat()).coerceIn(0f, 1f)
+        }
+        strikePhase in 0.148f..0.166f -> {
+            val u = (strikePhase - 0.148f) / 0.018f
+            0.68f * (sin(u * PI).toFloat()).coerceIn(0f, 1f)
+        }
+        strikePhase in 0.618f..0.638f -> {
+            val u = (strikePhase - 0.618f) / 0.020f
+            0.84f * (sin(u * PI).toFloat()).coerceIn(0f, 1f)
+        }
+        else -> 0f
+    }
+    val lx = if (strikePhase < 0.4f) 0.44f else 0.68f
+    return Triple(intensity, lx, 0.16f)
+}
+
+/**
+ * フォトリアル＆低電力・高安定の 3D ボリューメトリック天候×時間帯フルスクリーン背景。
+ * - API 33+: AGSL `WeatherSkyShader` をネストしない単一 Canvas 上へ直接描画（`GraphicsLayer.record()`
+ *   ネストや非等方 `scale()` に起因する `skiagl` GPU ストール・細線／アイコン消失を根本排除）
+ * - 天候に応じた適応フレーム間隔制御（静謐な夜空 120ms / 昼・霧・雪 66ms / 雨・雷雨 50ms）
+ * - 時刻に連動して東→天頂→西を滑らかに渡る太陽／実写満月ベースの月軌道
+ * - 黒体放射カラーの星群・流れ星・分岐稲妻・雨筋・樹枝状雪結晶を合成
+ */
+@Composable
+internal fun WeatherAtmosphereBackground(
+    condition: WeatherCondition,
+    timeOfDay: SkyTimeOfDay,
+    palette: WeatherSkyPalette,
+    motionEnabled: Boolean,
+    modifier: Modifier = Modifier,
+    celestialAlpha: Float = 1f,
+    dayProgress: Float? = null,
+    nightProgress: Float? = null,
+    overridePhase: Float? = null,
+    onLightningFlash: ((Float) -> Unit)? = null,
+) {
+    // 天候ごとの動きの激しさに合わせてフレーム間隔を自動最適化し、消費電力を抑える。
+    val particleIntervalMs = when {
+        condition in setOf(WeatherCondition.Thunderstorm, WeatherCondition.Rain, WeatherCondition.Showers) ->
+            if (lightweightGlass) 50L else 33L
+        condition in setOf(WeatherCondition.Drizzle, WeatherCondition.Snow) ->
+            if (lightweightGlass) 66L else 45L
+        else -> if (lightweightGlass) 140L else 90L
+    }
+
+    val clock = rememberDecorativePhase(
+        durationMillis = 60_000,
+        enabled = motionEnabled && overridePhase == null,
+        frameIntervalMillis = particleIntervalMs,
+    )
+
+    val skyShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            WeatherSkyShader.createOrNull()
+        } else null
+    }
+    val shaderPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+
+    // プランク黒体放射に近い色温度分布の 290 粒星空（ネイティブ解像度）
+    val stars = remember {
+        List(290) { i ->
+            val isSparkle = i >= 282
+            val isMid = i in 200..281
+            val isBand = i in 105..199
+            val tintPick = hashFloat(i * 19 + 3)
+            val starColor = when {
+                tintPick < 0.22f -> Color(0xFFB7D4FF) // O/B型 青白
+                tintPick < 0.64f -> Color(0xFFFFFFFF) // A/F型 純白
+                tintPick < 0.86f -> Color(0xFFFFF2D6) // G型 淡黄
+                else -> Color(0xFFFFD8B0)             // K型 淡橙
+            }
+            val bandU = hashFloat(i * 37 + 5)
+            val bandSpread = (hashFloat(i * 41 + 9) + hashFloat(i * 43 + 13) - 1f) * 0.145f
+            val bx = (0.04f + bandU * 0.92f).coerceIn(0.02f, 0.98f)
+            val by = (0.43f - bandU * 0.31f + bandSpread).coerceIn(0.02f, 0.56f)
+            val sx = if (isSparkle) 0.14f + hashFloat(i * 11 + 1) * 0.70f else if (isBand) bx else hashFloat(i * 11 + 1)
+            val sy = if (isSparkle) 0.11f + hashFloat(i * 13 + 7) * 0.28f else if (isBand) by else hashFloat(i * 13 + 7) * 0.66f
+            StarSeed(
+                x = sx,
+                y = sy,
+                radiusFraction = when {
+                    isSparkle -> 0.0021f + hashFloat(i * 17 + 5) * 0.0008f
+                    isMid -> 0.0011f + hashFloat(i * 17 + 5) * 0.0008f
+                    isBand -> 0.00062f + hashFloat(i * 17 + 5) * 0.00052f
+                    else -> 0.00055f + hashFloat(i * 17 + 5) * 0.00048f
+                },
+                baseAlpha = when {
+                    isSparkle -> 0.90f + hashFloat(i * 23 + 11) * 0.10f
+                    isMid -> 0.50f + hashFloat(i * 23 + 11) * 0.44f
+                    isBand -> 0.30f + hashFloat(i * 23 + 11) * 0.48f
+                    else -> 0.20f + hashFloat(i * 23 + 11) * 0.36f
+                },
+                twinkleSpeed = 2.4f + (i % 6) * 1.3f,
+                twinklePhase = hashFloat(i * 29 + 13) * (2f * PI.toFloat()),
+                color = starColor,
+                sparkle = isSparkle,
+            )
+        }
+    }
+
+    // 3層奥行きモーションブラー雨筋（132本）
+    val raindrops = remember {
+        List(132) { i ->
+            val layer = when {
+                i < 58 -> 0
+                i < 102 -> 1
+                else -> 2
+            }
+            RainSeed(
+                x = hashFloat(i * 31 + 5),
+                phaseOffset = hashFloat(i * 37 + 9),
+                speed = when (layer) {
+                    0 -> 26f + hashFloat(i * 41) * 8f
+                    1 -> 44f + hashFloat(i * 43) * 10f
+                    else -> 64f + hashFloat(i * 47) * 12f
+                },
+                lengthFraction = when (layer) {
+                    0 -> 0.026f
+                    1 -> 0.048f
+                    else -> 0.072f
+                },
+                layer = layer,
+            )
+        }
+    }
+
+    // 3層奥行き雪嵐（112粒）
+    val snowflakes = remember {
+        List(112) { i ->
+            val layer = when {
+                i < 52 -> 0
+                i < 94 -> 1
+                else -> 2
+            }
+            SnowSeed(
+                x = hashFloat(i * 53 + 3),
+                phaseOffset = hashFloat(i * 59 + 11),
+                speed = when (layer) {
+                    0 -> 3.0f + hashFloat(i * 61) * 1.2f
+                    1 -> 5.4f + hashFloat(i * 67) * 1.8f
+                    else -> 8.2f + hashFloat(i * 71) * 2.2f
+                },
+                radiusFraction = when (layer) {
+                    0 -> 0.0055f + hashFloat(i * 73) * 0.003f
+                    1 -> 0.0095f + hashFloat(i * 79) * 0.0045f
+                    else -> 0.0175f + hashFloat(i * 83) * 0.0065f
+                },
+                swayAmplitude = 0.018f + hashFloat(i * 89) * 0.028f,
+                layer = layer,
+                spinOffset = hashFloat(i * 97) * 360f,
+            )
+        }
+    }
+
+    val context = LocalContext.current
+    val moonAgeBucket = ((WeatherBackdropState.moonAgeDays * 4.0).toInt()) / 4.0
+    val moonSprite = remember(timeOfDay, moonAgeBucket, context) {
+        if (timeOfDay == SkyTimeOfDay.Night) buildRealisticMoonSprite(context, moonAgeBucket) else null
+    }
+    val glowSprite = remember(palette.ambientGlow) { buildGlowSprite(palette.ambientGlow) }
+    val snowSprite = remember { buildSnowBokehSprite() }
+    val crystalSprite = remember { buildDendriteSnowCrystalSprite() }
+    val drawRect = remember { RectF() }
+    val spritePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    val moonScreenPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+        }
+    }
+
+    val fallbackSkyBrush = remember(palette.top, palette.middle, palette.bottom) {
+        Brush.verticalGradient(
+            0f to palette.top,
+            0.52f to palette.middle,
+            1f to palette.bottom,
+        )
+    }
+
+    val showStars = timeOfDay == SkyTimeOfDay.Night &&
+        condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy, WeatherCondition.Snow)
+    val showMoon = timeOfDay == SkyTimeOfDay.Night &&
+        condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy)
+    val isRain = condition in setOf(WeatherCondition.Drizzle, WeatherCondition.Rain, WeatherCondition.Showers, WeatherCondition.Thunderstorm)
+    val isSnow = condition == WeatherCondition.Snow
+    val isThunder = condition == WeatherCondition.Thunderstorm
+
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val t = overridePhase ?: clock.value
+        val native = drawContext.canvas.nativeCanvas
+        val celestialFactor = celestialAlpha.coerceIn(0f, 1f)
+
+        val (lightningIntensity, lightningX, lightningY) = computeLightningState(t, isThunder)
+        onLightningFlash?.invoke(lightningIntensity)
+
+        val activeNightProgress = nightProgress ?: WeatherBackdropState.nightProgress ?: 0.58f
+        val (moonFracX, moonFracY) = computeMoonOrbitPosition(activeNightProgress)
+        val moonX = w * moonFracX
+        val moonY = h * moonFracY
+        val moonDrawSize = w * 0.205f
+        val shaderMoonIntensity = if (showMoon && celestialFactor > 0.01f) {
+            (if (condition == WeatherCondition.PartlyCloudy) 0.72f else 1.0f) * celestialFactor
+        } else 0f
+
+        // 1) AGSL 3D シェーダーをネストせずに単一 Canvas へ直接描画（月光・太陽の大気散乱も一体計算）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && skyShader != null && native.isHardwareAccelerated) {
+            WeatherSkyShader.updateUniforms(
+                shader = skyShader,
+                width = w,
+                height = h,
+                timeSeconds = t * 6.0f,
+                condition = condition,
+                timeOfDay = timeOfDay,
+                palette = palette,
+                lightningIntensity = lightningIntensity,
+                lightningX = lightningX,
+                lightningY = lightningY,
+                dayProgress = dayProgress ?: WeatherBackdropState.dayProgress,
+                nightProgress = activeNightProgress,
+                moonIntensity = shaderMoonIntensity,
+            )
+            shaderPaint.shader = skyShader
+            native.drawRect(0f, 0f, w, h, shaderPaint)
+        } else {
+            drawRect(brush = fallbackSkyBrush)
+            val glowSize = w * 1.24f
+            drawRect.set(w * 0.5f - glowSize * 0.5f, h * 0.14f - glowSize * 0.35f, w * 0.5f + glowSize * 0.5f, h * 0.14f + glowSize * 0.48f)
+            spritePaint.alpha = 180
+            native.drawBitmap(glowSprite, null, drawRect, spritePaint)
+        }
+
+        // 2) ネイティブ解像度の黒体放射 3 層星空 & 6/4 点回折スパイク星 & 流星
+        if (showStars) {
+            val starVisibility = when (condition) {
+                WeatherCondition.Clear -> 1f
+                WeatherCondition.PartlyCloudy -> 0.72f
+                else -> 0.38f
+            }
+            stars.forEach { star ->
+                val twinkle = 0.52f + 0.48f * sin(t * star.twinkleSpeed * (2f * PI.toFloat()) + star.twinklePhase)
+                val cx = w * star.x
+                val cy = h * star.y
+                // 月のすぐ近くの星は月光のグレアに溶け込ませ、天体写真らしい奥行きを保つ。
+                val moonAttenuation = if (showMoon && celestialFactor > 0.01f) {
+                    val dMoon = sqrt((cx - moonX) * (cx - moonX) + (cy - moonY) * (cy - moonY))
+                    smoothstep(moonDrawSize * 0.48f, moonDrawSize * 1.45f, dMoon)
+                } else 1f
+                val alpha = (star.baseAlpha * twinkle * starVisibility * moonAttenuation).coerceIn(0f, 1f)
+                if (alpha <= 0.01f) return@forEach
+                val r = (w * star.radiusFraction).coerceAtLeast(0.75f)
+                if (star.sparkle) {
+                    val spike = r * (3.8f + twinkle * 2.1f)
+                    val diag = spike * 0.48f
+                    drawCircle(star.color.copy(alpha = alpha * 0.22f), radius = r * 3.4f, center = Offset(cx, cy))
+                    drawLine(star.color.copy(alpha = alpha * 0.62f), Offset(cx - spike, cy), Offset(cx + spike, cy), 1.25f, StrokeCap.Round)
+                    drawLine(star.color.copy(alpha = alpha * 0.62f), Offset(cx, cy - spike), Offset(cx, cy + spike), 1.25f, StrokeCap.Round)
+                    drawLine(star.color.copy(alpha = alpha * 0.28f), Offset(cx - diag, cy - diag), Offset(cx + diag, cy + diag), 0.9f, StrokeCap.Round)
+                    drawLine(star.color.copy(alpha = alpha * 0.28f), Offset(cx + diag, cy - diag), Offset(cx - diag, cy + diag), 0.9f, StrokeCap.Round)
+                }
+                drawCircle(star.color.copy(alpha = alpha), radius = r, center = Offset(cx, cy))
+            }
+            if (condition == WeatherCondition.Clear) {
+                val meteorCycle = (t * 5.2f) % 1f
+                if (meteorCycle < 0.085f) {
+                    val p = meteorCycle / 0.085f
+                    val headX = w * (0.14f + 0.62f * p)
+                    val headY = h * (0.05f + 0.22f * p)
+                    val tailX = headX - w * 0.20f
+                    val tailY = headY - h * 0.072f
+                    val fade = sin(p * PI.toFloat())
+                    drawLine(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color.Transparent, Color(0xFF9EE8D8).copy(alpha = fade * 0.42f), Color.White.copy(alpha = fade * 0.98f)),
+                            start = Offset(tailX, tailY),
+                            end = Offset(headX, headY),
+                        ),
+                        start = Offset(tailX, tailY),
+                        end = Offset(headX, headY),
+                        strokeWidth = 2.6f,
+                        cap = StrokeCap.Round,
+                    )
+                    drawCircle(Color(0xFFCDE8FF).copy(alpha = fade * 0.34f), radius = 9f, center = Offset(headX, headY))
+                    drawCircle(Color.White.copy(alpha = fade), radius = 2.9f, center = Offset(headX, headY))
+                }
+            }
+        }
+
+        // 3) 実写満月ベース月を SCREEN（光学的加算スクリーン）合成し、暗部が絶対に空より暗くならないように溶け込ませる
+        if (showMoon && moonSprite != null && celestialFactor > 0.01f) {
+            // 背後の淡い大気散乱ベール（AGSL 側の月光散乱をさらに滑らかに補完）
+            val veilR = w * 0.28f
+            val veilAlpha = (if (condition == WeatherCondition.PartlyCloudy) 0.14f else 0.18f) * celestialFactor
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0xFFDCEBFF).copy(alpha = veilAlpha),
+                    0.34f to Color(0xFF9EBBE8).copy(alpha = veilAlpha * 0.46f),
+                    0.68f to Color(0xFF6B8AC4).copy(alpha = veilAlpha * 0.12f),
+                    1.0f to Color.Transparent,
+                    center = Offset(moonX, moonY),
+                    radius = veilR,
+                ),
+                radius = veilR,
+                center = Offset(moonX, moonY),
+            )
+
+            drawRect.set(
+                moonX - moonDrawSize * 0.5f,
+                moonY - moonDrawSize * 0.5f,
+                moonX + moonDrawSize * 0.5f,
+                moonY + moonDrawSize * 0.5f,
+            )
+            // SCREEN 合成で空の青藍・天の川と物理的に溶け合わせ、切り抜きシール感・黒縁を完全に根絶する。
+            moonScreenPaint.alpha = ((if (condition == WeatherCondition.PartlyCloudy) 195 else 242) * celestialFactor).toInt()
+            native.drawBitmap(moonSprite, null, drawRect, moonScreenPaint)
+
+            // 手前をごく薄い大気ヘイズで撫でて、月縁を夜空の空気層へ完全に馴染ませる。
+            val hazeR = moonDrawSize * 0.72f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0xFFEAF2FF).copy(alpha = 0.06f * celestialFactor),
+                    0.62f to Color(0xFFBBD2F5).copy(alpha = 0.045f * celestialFactor),
+                    1.0f to Color.Transparent,
+                    center = Offset(moonX, moonY),
+                    radius = hazeR,
+                ),
+                radius = hazeR,
+                center = Offset(moonX, moonY),
+            )
+        }
+
+        // 4) 雷雨時の多層分岐稲妻（雲内発光は AGSL シェーダーと完全同期済み）
+        if (lightningIntensity > 0.04f) {
+            val bx = w * lightningX
+            val coreA = (lightningIntensity * 1.0f).coerceIn(0f, 1f)
+            val glowWide = Color(0xFF8AB8FF).copy(alpha = coreA * 0.28f)
+            val glowMid = Color(0xFFBFE0FF).copy(alpha = coreA * 0.62f)
+            val core = Color(0xFFF9FCFF).copy(alpha = coreA)
+
+            val mainPts = listOf(
+                Offset(bx, h * 0.02f),
+                Offset(bx - w * 0.042f, h * 0.11f),
+                Offset(bx + w * 0.024f, h * 0.17f),
+                Offset(bx - w * 0.036f, h * 0.25f),
+                Offset(bx + w * 0.018f, h * 0.33f),
+                Offset(bx - w * 0.012f, h * 0.41f),
+            )
+            for (i in 0 until mainPts.lastIndex) {
+                val widthScale = 1f - i * 0.09f
+                drawLine(glowWide, mainPts[i], mainPts[i + 1], 18f * widthScale, StrokeCap.Round)
+                drawLine(glowMid, mainPts[i], mainPts[i + 1], 7.5f * widthScale, StrokeCap.Round)
+                drawLine(core, mainPts[i], mainPts[i + 1], 2.8f * widthScale, StrokeCap.Round)
+            }
+            val b1 = listOf(mainPts[2], Offset(mainPts[2].x + w * 0.095f, mainPts[2].y + h * 0.065f), Offset(mainPts[2].x + w * 0.135f, mainPts[2].y + h * 0.12f))
+            for (i in 0 until b1.lastIndex) {
+                drawLine(glowWide, b1[i], b1[i + 1], 9f, StrokeCap.Round)
+                drawLine(core, b1[i], b1[i + 1], 1.8f, StrokeCap.Round)
+            }
+            val b2 = listOf(mainPts[3], Offset(mainPts[3].x - w * 0.085f, mainPts[3].y + h * 0.075f))
+            drawLine(glowMid, b2[0], b2[1], 5.5f, StrokeCap.Round)
+            drawLine(core, b2[0], b2[1], 1.4f, StrokeCap.Round)
+        }
+
+        // 5) 3層遠近モーションブラー雨筋（霧雨・にわか雨・雨・雷雨を個別に表現）
+        if (isRain) {
+            val isDrizzle = condition == WeatherCondition.Drizzle
+            val densityFactor = when (condition) {
+                WeatherCondition.Drizzle -> 0.56f
+                WeatherCondition.Thunderstorm -> 1.0f
+                WeatherCondition.Showers -> 0.80f
+                else -> 0.92f
+            }
+            val visibleCount = (raindrops.size * densityFactor).toInt()
+            val slantX = if (isDrizzle) -0.08f else if (condition == WeatherCondition.Thunderstorm) -0.20f else -0.17f
+            val speedMul = if (isDrizzle) 0.52f else if (condition == WeatherCondition.Thunderstorm) 1.15f else 1.0f
+            val lengthMul = if (isDrizzle) 0.50f else 1.0f
+            val flashBoost = 1f + lightningIntensity * 0.55f
+            for (i in 0 until visibleCount) {
+                val drop = raindrops[i]
+                val progress = (t * drop.speed * speedMul + drop.phaseOffset) % 1f
+                val headY = -h * 0.10f + progress * (h * 1.22f)
+                val headX = w * drop.x + headY * slantX
+                val wrappedX = ((headX % (w * 1.20f)) + w * 1.20f) % (w * 1.20f) - w * 0.10f
+                val len = h * drop.lengthFraction * lengthMul
+                val tailX = wrappedX - len * slantX
+                val tailY = headY - len
+                val alpha = (when (drop.layer) {
+                    0 -> if (isDrizzle) 0.16f else 0.22f
+                    1 -> if (isDrizzle) 0.28f else 0.42f
+                    else -> if (isDrizzle) 0.40f else 0.64f
+                } * flashBoost).coerceAtMost(0.95f)
+                val width = when (drop.layer) {
+                    0 -> if (isDrizzle) 1.0f else 1.5f
+                    1 -> if (isDrizzle) 1.4f else 2.4f
+                    else -> if (isDrizzle) 1.9f else 3.4f
+                }
+                drawLine(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color.Transparent, Color(0xFFD8EEFF).copy(alpha = alpha * 0.45f), Color.White.copy(alpha = alpha)),
+                        start = Offset(tailX, tailY),
+                        end = Offset(wrappedX, headY),
+                    ),
+                    start = Offset(tailX, tailY),
+                    end = Offset(wrappedX, headY),
+                    strokeWidth = width,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+
+        // 6) 3層奥行き雪嵐（遠景粉雪・中景ボケ玉・近景の回転樹枝状デンドライト結晶）
+        if (isSnow) {
+            snowflakes.forEach { flake ->
+                val progress = (t * flake.speed + flake.phaseOffset) % 1f
+                val y = -h * 0.06f + progress * (h * 1.12f)
+                val sway = sin(progress * 4f * PI.toFloat() + flake.phaseOffset * 10f) * w * flake.swayAmplitude
+                val x = w * flake.x + sway
+                val r = w * flake.radiusFraction
+                if (flake.layer == 2) {
+                    rotate(degrees = flake.spinOffset + progress * 240f, pivot = Offset(x, y)) {
+                        drawRect.set(x - r, y - r, x + r, y + r)
+                        spritePaint.alpha = 245
+                        native.drawBitmap(crystalSprite, null, drawRect, spritePaint)
+                    }
+                } else {
+                    drawRect.set(x - r, y - r, x + r, y + r)
+                    spritePaint.alpha = if (flake.layer == 0) 185 else 242
+                    native.drawBitmap(snowSprite, null, drawRect, spritePaint)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * HyperOS 4 風の「UI カード上端で雨が跳ね散る水滴スプラッシュ」オーバーレイ。
+ * 濡れたハイライトリムと、上端から放物線で跳ね返る微細な水滴を描画する。
+ */
+@Composable
+internal fun CardRainSplashEdge(
+    condition: WeatherCondition,
+    modifier: Modifier = Modifier,
+) {
+    val isRain = condition in setOf(WeatherCondition.Drizzle, WeatherCondition.Rain, WeatherCondition.Showers, WeatherCondition.Thunderstorm)
+    if (!isRain) return
+
+    val clock = rememberDecorativePhase(
+        durationMillis = 8_000,
+        enabled = true,
+        frameIntervalMillis = if (lightweightGlass) 50L else 33L,
+    )
+    val count = if (condition == WeatherCondition.Thunderstorm) 14 else if (condition == WeatherCondition.Drizzle) 6 else 10
+
+    Canvas(modifier = modifier) {
+        val t = clock.value
+        val w = size.width
+        drawLine(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color(0xFFD8F0FF).copy(alpha = 0.42f), Color(0xFFFFFFFF).copy(alpha = 0.56f), Color(0xFFD8F0FF).copy(alpha = 0.34f), Color.Transparent),
+            ),
+            start = Offset(w * 0.06f, 1.dp.toPx()),
+            end = Offset(w * 0.94f, 1.dp.toPx()),
+            strokeWidth = 1.6.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        for (i in 0 until count) {
+            val cycle = (t * (2.6f + (i % 4) * 0.65f) + hashFloat(i * 101 + 7)) % 1f
+            if (cycle < 0.48f) {
+                val u = cycle / 0.48f
+                val hitX = w * (0.08f + 0.84f * hashFloat(i * 67 + 13))
+                val fade = (1f - u) * (1f - u)
+                val rise = (4f * u * (1f - u)) * 12.dp.toPx()
+                val spread = u * 9.dp.toPx()
+                val dropR = (2.1f - u * 0.9f).dp.toPx().coerceAtLeast(0.8f)
+
+                drawCircle(Color(0xFFEBF7FF).copy(alpha = fade * 0.85f), radius = dropR, center = Offset(hitX - spread, -rise))
+                drawCircle(Color(0xFFEBF7FF).copy(alpha = fade * 0.80f), radius = dropR * 0.85f, center = Offset(hitX + spread * 0.85f, -rise * 0.82f))
+                drawCircle(Color.White.copy(alpha = fade * 0.92f), radius = dropR * 0.7f, center = Offset(hitX, -rise * 1.15f))
+            }
+        }
+    }
+}
+
+/** 柔らかい放射状グローを1回だけ生成する。 */
+private fun buildGlowSprite(color: Color): Bitmap {
+    val size = 256
+    val half = size / 2f
+    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bmp ->
+        val canvas = AndroidCanvas(bmp)
+        val center = color.copy(alpha = (color.alpha * 1.9f).coerceAtMost(0.95f)).toArgb()
+        val mid = color.copy(alpha = (color.alpha * 0.65f).coerceAtMost(0.55f)).toArgb()
+        val edge = color.copy(alpha = 0f).toArgb()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(half, half, half, intArrayOf(center, mid, edge), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
+        }
+        canvas.drawCircle(half, half, half, paint)
+    }
+}
+
+private fun moonNoise2d(x: Float, y: Float): Float {
+    val xi = floor(x).toInt()
+    val yi = floor(y).toInt()
+    val fx = x - xi
+    val fy = y - yi
+    val ux = fx * fx * (3f - 2f * fx)
+    val uy = fy * fy * (3f - 2f * fy)
+    val a = hashFloat(xi * 73856093 xor yi * 19349663)
+    val b = hashFloat((xi + 1) * 73856093 xor yi * 19349663)
+    val c = hashFloat(xi * 73856093 xor (yi + 1) * 19349663)
+    val d = hashFloat((xi + 1) * 73856093 xor (yi + 1) * 19349663)
+    return (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy
+}
+
+private fun moonFbm(x: Float, y: Float, octaves: Int = 4): Float {
+    var sum = 0f
+    var amp = 0.5f
+    var freq = 1.0f
+    var norm = 0f
+    var sx = x
+    var sy = y
+    for (i in 0 until octaves) {
+        sum += moonNoise2d(sx * freq, sy * freq) * amp
+        norm += amp
+        amp *= 0.5f
+        freq *= 2.04f
+        // 軸方向の格子アーティファクトを避けるため軽くシフト・回転する。
+        val tx = sx + 17.3f
+        sx = tx * 0.8f - sy * 0.6f
+        sy = tx * 0.6f + sy * 0.8f + 9.1f
+    }
+    return if (norm > 0f) sum / norm else 0f
+}
+
+private fun moonRidged(x: Float, y: Float, octaves: Int = 3): Float {
+    var sum = 0f
+    var amp = 0.55f
+    var freq = 1.0f
+    var norm = 0f
+    for (i in 0 until octaves) {
+        val n = moonNoise2d(x * freq + i * 7.3f, y * freq - i * 4.1f)
+        val ridge = 1.0f - abs(n * 2.0f - 1.0f)
+        sum += ridge * ridge * amp
+        norm += amp
+        amp *= 0.48f
+        freq *= 2.13f
+    }
+    return if (norm > 0f) sum / norm else 0f
+}
+
+private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+    val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private data class MoonCraterSeed(
+    val x: Float,
+    val y: Float,
+    val radius: Float,
+    val depth: Float,
+    val hasCentralPeak: Boolean,
+    val ejectaBrightness: Float,
+    val wobbleSeed: Float,
+)
+
+/**
+ * 決定的シードで生成した多スケール月面クレーター群（計 760 個）。
+ * 大クレーター（中央峰付き）＋中クレーター＋高地・境界帯に密集させた微細クレーターで
+ * 望遠鏡写真に近いゴツゴツした凹凸と立体感を再現する。
+ */
+private val MoonCraterSeeds: List<MoonCraterSeed> by lazy {
+    List(760) { i ->
+        val isLarge = i < 10
+        val isMid = i in 10..79
+        val isHighlandCluster = i in 80..620
+        var cx = hashFloat(i * 43 + 17) * 1.90f - 0.95f
+        var cy = hashFloat(i * 71 + 31) * 1.90f - 0.95f
+        if (isHighlandCluster) {
+            // 南側・東〜南西寄りの高地帯に微細クレーターを密集させ、本物の月面の地形差を作る。
+            val band = hashFloat(i * 89 + 5)
+            if (band < 0.72f) {
+                cy = 0.08f + hashFloat(i * 97 + 13) * 0.86f
+                cx = hashFloat(i * 59 + 29) * 1.84f - 0.92f
+            } else {
+                // 東高地（右縁寄り）と中央南部のクレーター群
+                cx = -0.25f + hashFloat(i * 67 + 3) * 1.15f
+                cy = -0.35f + hashFloat(i * 101 + 19) * 1.25f
+            }
+        }
+        val dist = sqrt(cx * cx + cy * cy)
+        if (dist > 0.94f) {
+            val s = 0.92f / dist
+            cx *= s
+            cy *= s
+        }
+        val r = when {
+            isLarge -> 0.050f + hashFloat(i * 53 + 7) * 0.044f
+            isMid -> 0.019f + hashFloat(i * 61 + 11) * 0.028f
+            else -> 0.0055f + hashFloat(i * 67 + 19) * 0.0125f
+        }
+        MoonCraterSeed(
+            x = cx,
+            y = cy,
+            radius = r,
+            depth = when {
+                isLarge -> 0.62f + hashFloat(i * 37 + 1) * 0.18f
+                isMid -> 0.46f + hashFloat(i * 41 + 3) * 0.22f
+                else -> 0.34f + hashFloat(i * 47 + 9) * 0.20f
+            },
+            hasCentralPeak = isLarge && i < 4,
+            ejectaBrightness = if (i == 0 || i == 2) 0.22f else if (isLarge && hashFloat(i * 113) > 0.55f) 0.10f else 0f,
+            wobbleSeed = hashFloat(i * 131 + 17) * 100f,
+        )
+    }
+}
+
+/**
+ * 2 段ドメインワープ付き FBM で「月の海（Mare）」の複雑に入り組んだ玄武岩平原マスクを返す（0=高地, 1=海）。
+ * 単なる楕円ブレンドではなく、海岸線のようなフラクタル境界をシャープに切り出す。
+ */
+private fun lunarMareMask(nx: Float, ny: Float): Float {
+    val wx1 = moonFbm(nx * 2.4f + 3.1f, ny * 2.4f + 5.7f, 3) - 0.5f
+    val wy1 = moonFbm(nx * 2.4f + 9.3f, ny * 2.4f + 1.9f, 3) - 0.5f
+    val wx2 = moonFbm(nx * 5.8f + wx1 * 2.1f + 2.7f, ny * 5.8f + wy1 * 2.1f + 6.4f, 3) - 0.5f
+    val wy2 = moonFbm(nx * 5.8f + wx1 * 2.1f + 7.2f, ny * 5.8f + wy1 * 2.1f + 4.1f, 3) - 0.5f
+    val x = nx + wx1 * 0.22f + wx2 * 0.08f
+    val y = ny + wy1 * 0.22f + wy2 * 0.08f
+
+    fun basin(bx: Float, by: Float, rx: Float, ry: Float, strength: Float): Float {
+        val dx = (x - bx) / rx
+        val dy = (y - by) / ry
+        val d2 = dx * dx + dy * dy
+        return if (d2 >= 1.15f) 0f else {
+            val t = (1.0f - d2 / 1.15f).coerceIn(0f, 1f)
+            t * t * strength
+        }
+    }
+
+    // 実在の月面配置（嵐の大洋〜雨の海〜晴れの海〜静かの海〜危難の海〜豊かの海〜雲の海〜湿りの海）
+    val basins = basin(-0.34f, -0.14f, 0.40f, 0.34f, 0.88f) +  // 嵐の大洋
+        basin(-0.08f, -0.26f, 0.30f, 0.25f, 0.84f) +          // 雨の海
+        basin(0.20f, -0.22f, 0.24f, 0.22f, 0.80f) +           // 晴れの海
+        basin(0.32f, 0.04f, 0.28f, 0.22f, 0.84f) +            // 静かの海
+        basin(0.56f, -0.12f, 0.15f, 0.15f, 0.82f) +           // 危難の海
+        basin(0.45f, 0.24f, 0.21f, 0.17f, 0.72f) +            // 豊かの海
+        basin(-0.16f, 0.16f, 0.25f, 0.20f, 0.68f) +           // 雲の海
+        basin(-0.36f, 0.24f, 0.19f, 0.16f, 0.60f) +           // 湿りの海
+        basin(0.26f, -0.44f, 0.22f, 0.12f, 0.60f)             // 氷の海
+
+    val coastDetail = (moonFbm(x * 6.8f + 4.2f, y * 6.8f + 8.6f, 4) - 0.5f) * 0.48f
+    val microBay = (moonNoise2d(x * 16.0f + 1.1f, y * 16.0f + 3.9f) - 0.5f) * 0.18f
+    // ステッカー風の硬い縁取りを防ぎつつ、玄武岩平原と高地が有機的につながる広い遷移帯にする。
+    return smoothstep(0.18f, 0.68f, basins + coastDetail + microBay)
+}
+
+/**
+ * 実写満月アルベドテクスチャ（`res/drawable-nodpi/moon_surface_albedo.png`）を 1 回だけデコードしてキャッシュする。
+ * テスト環境などリソース未ロード時はプロシージャル生成へ自動フォールバックする。
+ */
+private object MoonSurfaceTextureCache {
+    @Volatile
+    var cachedAlbedo: Bitmap? = null
+
+    @Synchronized
+    fun loadAlbedo(context: Context): Bitmap? {
+        cachedAlbedo?.let { return it }
+        return runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.moon_surface_albedo)
+        }.getOrNull()?.also { cachedAlbedo = it }
+    }
+}
+
+/**
+ * NASA / 天体写真級の球面月面レンダラー（初回1回のみベイク）。
+ * - `context` が利用可能な場合、同梱の実写満月アルベド（`moon_surface_albedo.png`）を球面光源モデルで
+ *   リアルタイム陰影付けし、本物の月の海・クレーター・ティコ／コペルニクス光条・地球照を忠実に再現する。
+ * - リソース未ロード時（オフスクリーン単体テスト等）は多層 FBM＋760 個クレーターのプロシージャル生成へフォールバック。
+ */
+internal fun buildMoonPhaseBitmap(
+    ageDays: Double,
+    size: Int = 384,
+    showEarthshine: Boolean = true,
+    context: Context? = null,
+): Bitmap {
+    val photoAlbedo = context?.let { MoonSurfaceTextureCache.loadAlbedo(it) } ?: MoonSurfaceTextureCache.cachedAlbedo
+    if (photoAlbedo != null) {
+        return renderPhotoMoonPhaseBitmap(
+            albedoSource = photoAlbedo,
+            ageDays = ageDays,
+            size = size,
+            showEarthshine = showEarthshine,
+        )
+    }
+    return buildProceduralMoonPhaseBitmap(
+        ageDays = ageDays,
+        size = size,
+        showEarthshine = showEarthshine,
+    )
+}
+
+/**
+ * 実写満月テクスチャを正確に球面太陽光モデル（Lommel-Seeliger＋境界斜光エンボス＋冷青灰地球照）で陰影付けする。
+ */
+private fun renderPhotoMoonPhaseBitmap(
+    albedoSource: Bitmap,
+    ageDays: Double,
+    size: Int,
+    showEarthshine: Boolean,
+): Bitmap {
+    val scaled = if (albedoSource.width == size && albedoSource.height == size) {
+        albedoSource
+    } else {
+        Bitmap.createScaledBitmap(albedoSource, size, size, true)
+    }
+    val srcPixels = IntArray(size * size)
+    scaled.getPixels(srcPixels, 0, size, 0, 0, size, size)
+    if (scaled !== albedoSource) {
+        scaled.recycle()
+    }
+
+    // 輝度マップを作成し、ターミネーター沿いの微細な斜光ハイライトに活用する。
+    val lumaMap = FloatArray(size * size)
+    for (i in srcPixels.indices) {
+        val c = srcPixels[i]
+        val r = (c ushr 16) and 0xFF
+        val g = (c ushr 8) and 0xFF
+        val b = c and 0xFF
+        lumaMap[i] = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+    }
+
+    val half = (size - 1) / 2f
+    val radius = half * 0.992f
+    val phaseRad = (ageDays / 29.530588853) * 2.0 * PI
+    val lx = sin(phaseRad).toFloat()
+    val ly = -0.10f
+    val lz = (-cos(phaseRad)).toFloat()
+    val lLen = sqrt(lx * lx + ly * ly + lz * lz).coerceAtLeast(0.001f)
+    val nxL = lx / lLen
+    val nyL = ly / lLen
+    val nzL = lz / lLen
+
+    val outPixels = IntArray(size * size)
+    for (py in 0 until size) {
+        val ny = (py - half) / radius
+        val pyUp = (py - 1).coerceAtLeast(0)
+        val pyDn = (py + 1).coerceAtMost(size - 1)
+        for (px in 0 until size) {
+            val idx = py * size + px
+            val c = srcPixels[idx]
+            val srcA = ((c ushr 24) and 0xFF) / 255f
+            if (srcA <= 0.004f) continue
+
+            val nx = (px - half) / radius
+            val distSq = nx * nx + ny * ny
+            if (distSq > 1.03f) continue
+            val dist = sqrt(distSq)
+            val nz = sqrt((1.0f - distSq).coerceIn(0f, 1f))
+
+            val sr = ((c ushr 16) and 0xFF) / 255f
+            val sg = ((c ushr 8) and 0xFF) / 255f
+            val sb = (c and 0xFF) / 255f
+
+            // 太陽光ベクトルと球面法線の内積（満ち欠け境界線）
+            val baseNdl = nx * nxL + ny * nyL + nz * nzL
+            val smoothLit = smoothstep(-0.05f, 0.26f, baseNdl)
+
+            // 境界帯のみ、実写輝度勾配からごく繊細なマイクロ凹凸エンボスを加えて斜光感を出す。
+            val pxLt = (px - 1).coerceAtLeast(0)
+            val pxRt = (px + 1).coerceAtMost(size - 1)
+            val gx = lumaMap[py * size + pxRt] - lumaMap[py * size + pxLt]
+            val gy = lumaMap[pyDn * size + px] - lumaMap[pyUp * size + px]
+            val termZone = 1.0f - smoothstep(-0.02f, 0.42f, baseNdl)
+            val microSlope = (-(gx * nxL + gy * nyL) * 2.2f * termZone).coerceIn(-0.22f, 0.26f)
+
+            // Lommel-Seeliger 則ベースで実写満月の白飛びを防ぎつつ、鮮明な立体感を維持する。
+            val litRaw = if (baseNdl > -0.02f) {
+                val ndl = (baseNdl + 0.02f).coerceAtLeast(0f)
+                (ndl / (ndl + nz * 0.50f + 0.16f)) * 1.48f
+            } else {
+                0f
+            }
+            val litFactor = ((litRaw * 0.72f + smoothstep(-0.02f, 0.85f, baseNdl) * 0.28f) + microSlope * smoothLit)
+                .coerceIn(0f, 1.14f) * smoothLit
+
+            // 空気遠近法: 暗い海ほど夜空の青藍をうっすら取り込み、明部も穏やかな銀青白へ整えて合成感を排除。
+            val limb = 0.90f + 0.10f * sqrt(nz)
+            val baseLuma = lumaMap[idx]
+            val aerialMix = if (showEarthshine) 0.08f else (0.14f + (1.0f - baseLuma) * 0.22f)
+            val atmR = 0.78f
+            val atmG = 0.86f
+            val atmB = 1.00f
+            val sunR = (sr * litFactor * limb * 1.04f).let { it * (1f - aerialMix * 0.35f) + (it * atmR) * (aerialMix * 0.35f) }.coerceIn(0f, 1f)
+            val sunG = (sg * litFactor * limb * 1.04f).let { it * (1f - aerialMix * 0.28f) + (it * atmG) * (aerialMix * 0.28f) }.coerceIn(0f, 1f)
+            val sunB = (sb * litFactor * limb * 1.06f).let { it * (1f - aerialMix * 0.18f) + (it * atmB) * (aerialMix * 0.18f) }.coerceIn(0f, 1f)
+
+            // 地球照（背景月は SCREEN 合成と調和する極控えめな青灰の地球照、カード月はくっきりめ）
+            val esWeight = if (showEarthshine) {
+                (0.24f + 0.09f * (1.0f - nz)) * (1.0f - smoothLit)
+            } else {
+                (0.08f + 0.04f * (1.0f - nz)) * (1.0f - smoothLit)
+            }
+            val esR = sr * esWeight * 0.62f
+            val esG = sg * esWeight * 0.76f
+            val esB = sb * esWeight * 1.12f
+
+            val outR = (sunR + esR).coerceIn(0f, 1f)
+            val outG = (sunG + esG).coerceIn(0f, 1f)
+            val outB = (sunB + esB).coerceIn(0f, 1f)
+
+            // 外周 2.5% を大気ソフトフェザーして切り抜き感を完全に消し、SCREEN 合成時は RGB の明るさで自然に溶かす。
+            val edgeFeather = 1.0f - smoothstep(0.955f, 1.002f, dist)
+            val alphaFactor = if (showEarthshine) 1.0f else (0.14f + 0.86f * smoothLit)
+            val outA = (srcA * edgeFeather * alphaFactor * 255f).toInt().coerceIn(0, 255)
+            outPixels[idx] = (outA shl 24) or
+                ((outR * 255f).toInt().coerceIn(0, 255) shl 16) or
+                ((outG * 255f).toInt().coerceIn(0, 255) shl 8) or
+                (outB * 255f).toInt().coerceIn(0, 255)
+        }
+    }
+
+    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+        setPixels(outPixels, 0, size, 0, 0, size, size)
+    }
+}
+
+/** フォールバック用プロシージャル球面月面レンダラー（リソース未読込環境向け）。 */
+private fun buildProceduralMoonPhaseBitmap(ageDays: Double, size: Int = 384, showEarthshine: Boolean = true): Bitmap {
+    val half = size / 2f
+    val r = half * 0.88f
+    val pixels = IntArray(size * size)
+    val heightMap = FloatArray(size * size)
+    val mareMap = FloatArray(size * size)
+    val albedoDetailMap = FloatArray(size * size)
+
+    // 1) 月の海マスク・境界山脈・多層ロックハイトマップを生成
+    for (py in 0 until size) {
+        val ny = (py - half) / r
+        for (px in 0 until size) {
+            val nx = (px - half) / r
+            if (nx * nx + ny * ny > 1.04f) continue
+            val idx = py * size + px
+            val mare = lunarMareMask(nx, ny)
+            mareMap[idx] = mare
+
+            // 海岸線（海と高地の境界）に急峻なアペニン山脈風の尾根ノイズを盛り上げる。
+            val edgeBand = (4.0f * mare * (1.0f - mare)).coerceIn(0f, 1f)
+            val ridges = moonRidged(nx * 10.5f + 2.1f, ny * 10.5f + 6.4f, 3)
+            val relief = moonFbm(nx * 6.5f + 1.4f, ny * 6.5f + 4.9f, 4)
+            val fineGrain = moonNoise2d(nx * 36.0f + 5.2f, ny * 36.0f + 1.7f) - 0.5f
+            val microGrain = moonNoise2d(nx * 74.0f + 8.3f, ny * 74.0f + 2.9f) - 0.5f
+
+            val highlandFactor = 1.0f - mare * 0.76f
+            heightMap[idx] = (relief - 0.5f) * 0.34f * highlandFactor +
+                edgeBand * ridges * 0.10f +
+                fineGrain * 0.10f * highlandFactor +
+                microGrain * 0.055f
+
+            // アルベド用の細かな玄武岩斑模様・砂礫トーン変化を同時にキャッシュ
+            val mareVar = (moonFbm(nx * 8.2f + 7.1f, ny * 8.2f + 2.3f, 4) - 0.5f) * 0.26f
+            val highVar = (moonFbm(nx * 12.5f + 3.4f, ny * 12.5f + 9.2f, 4) - 0.5f) * 0.22f
+            albedoDetailMap[idx] = mareVar * mare + highVar * (1.0f - mare)
+        }
+    }
+
+    // 2) 平底＋急峻リム＋外側イジェクタ＋中央峰を備えた 760 個の衝突クレーターを彫り込む
+    for (crater in MoonCraterSeeds) {
+        val cxPx = half + crater.x * r
+        val cyPx = half + crater.y * r
+        val outerR = crater.radius * 1.46f * r
+        val minX = (cxPx - outerR).toInt().coerceAtLeast(1)
+        val maxX = (cxPx + outerR).toInt().coerceAtMost(size - 2)
+        val minY = (cyPx - outerR).toInt().coerceAtLeast(1)
+        val maxY = (cyPx + outerR).toInt().coerceAtMost(size - 2)
+        val crPx = (crater.radius * r).coerceAtLeast(1.2f)
+        for (py in minY..maxY) {
+            val dy = (py - cyPx) / crPx
+            for (px in minX..maxX) {
+                val dx = (px - cxPx) / crPx
+                val wobble = (moonNoise2d(px * 0.16f + crater.wobbleSeed, py * 0.16f) - 0.5f) * 0.10f
+                val d = sqrt(dx * dx + dy * dy) + wobble
+                if (d >= 1.44f) continue
+                val idx = py * size + px
+                // 月の海（玄武岩平原）は滑らか、高地はクレーター密集のメリハリを強調する。
+                val mareSoften = 1.0f - mareMap[idx] * 0.72f
+                var delta = when {
+                    d < 0.72f -> {
+                        val u = (d / 0.72f).coerceIn(0f, 1f)
+                        val bowl = 1.0f - u * u * u * u
+                        -0.17f * bowl * crater.depth * mareSoften
+                    }
+                    d < 0.96f -> {
+                        val u = ((d - 0.72f) / 0.24f).coerceIn(0f, 1f)
+                        val s = u * u * (3f - 2f * u)
+                        (-0.17f + 0.27f * s) * crater.depth * mareSoften
+                    }
+                    else -> {
+                        val u = ((d - 0.96f) / 0.48f).coerceIn(0f, 1f)
+                        val falloff = (1.0f - u) * (1.0f - u)
+                        0.10f * falloff * crater.depth * mareSoften
+                    }
+                }
+                if (crater.hasCentralPeak && d < 0.20f) {
+                    val pu = 1.0f - (d / 0.20f)
+                    delta += 0.085f * pu * pu * crater.depth
+                }
+                heightMap[idx] += delta
+                if (crater.ejectaBrightness > 0f && d in 0.80f..1.25f) {
+                    albedoDetailMap[idx] += crater.ejectaBrightness * (1.0f - abs(d - 0.96f) / 0.30f).coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
+
+    // 光源方向（月齢 0..29.53 日に応じた正確な太陽光ベクトル）
+    val phaseRad = (ageDays / 29.530588853) * 2.0 * PI
+    val lx = sin(phaseRad).toFloat()
+    val ly = -0.10f
+    val lz = (-cos(phaseRad)).toFloat()
+    val lLen = sqrt(lx * lx + ly * ly + lz * lz).coerceAtLeast(0.001f)
+    val nxL = lx / lLen
+    val nyL = ly / lLen
+    val nzL = lz / lLen
+
+    // 代表的な放射状光条（ティコ・コペルニクス・ケプラー風）の中心座標
+    val rayCenters = arrayOf(
+        floatArrayOf(-0.14f, 0.56f, 0.82f, 0.20f, 15f),  // ティコ風（南高地）
+        floatArrayOf(-0.24f, -0.10f, 0.46f, 0.16f, 11f), // コペルニクス風（嵐の大洋縁）
+        floatArrayOf(-0.54f, -0.08f, 0.30f, 0.12f, 9f),  // ケプラー風
+    )
+    val bumpStrength = 2.15f
+
+    // 3) Lommel-Seeliger + Lambert ハイブリッド物理シェーディング
+    for (py in 1 until size - 1) {
+        val ny = (py - half) / r
+        for (px in 1 until size - 1) {
+            val nx = (px - half) / r
+            val distSq = nx * nx + ny * ny
+            if (distSq > 1.0f) continue
+            val idx = py * size + px
+            val nz = sqrt((1.0f - distSq).coerceAtLeast(0f))
+            val edgeAa = ((1.0f - sqrt(distSq)) * r * 0.95f).coerceIn(0f, 1f)
+
+            val mare = mareMap[idx]
+            val hx = (heightMap[idx + 1] - heightMap[idx - 1]) * bumpStrength
+            val hy = (heightMap[idx + size] - heightMap[idx - size]) * bumpStrength
+
+            var bnx = nx - hx
+            var bny = ny - hy
+            var bnz = nz
+            val bLen = sqrt(bnx * bnx + bny * bny + bnz * bnz).coerceAtLeast(0.001f)
+            bnx /= bLen
+            bny /= bLen
+            bnz /= bLen
+
+            val baseNdl = nx * nxL + ny * nyL + nz * nzL
+            val bumpNdl = bnx * nxL + bny * nyL + bnz * nzL
+
+            // ターミネーター（明暗境界線）を滑らかかつ引き締まった曲線でシェーディングする。
+            val smoothLit = smoothstep(-0.04f, 0.22f, baseNdl)
+            // 陰影強調を境界帯だけに絞り、明部中央のクレーターが黒い穴にならないよう調整。
+            val termZone = 1.0f - smoothstep(0.0f, 0.34f, baseNdl)
+            val lommel = if (bumpNdl > 0f) {
+                (bumpNdl / (bumpNdl + nz * 0.65f + 0.20f)) * 1.48f
+            } else {
+                0f
+            }
+            val rawShade = (lommel * 0.72f + bumpNdl.coerceAtLeast(0f) * 0.38f)
+            val termContrast = if (termZone > 0.01f) {
+                val hardBump = smoothstep(-0.04f, 0.26f, bumpNdl)
+                rawShade * (1.0f - termZone * 0.28f) + hardBump * 0.92f * (termZone * 0.28f)
+            } else {
+                rawShade
+            }
+            val lit = (termContrast * 0.86f + 0.14f * smoothstep(-0.02f, 0.90f, baseNdl)) * smoothLit
+
+            // 放射状イジェクタ光条（ティコ・コペルニクス・ケプラー風）
+            var rayBoost = 0f
+            for (rc in rayCenters) {
+                val dx = nx - rc[0]
+                val dy = ny - rc[1]
+                val d = sqrt(dx * dx + dy * dy)
+                if (d < rc[2]) {
+                    val ang = kotlin.math.atan2(dy, dx)
+                    val wave = 0.5f + 0.5f * cos(ang * rc[4] + sin(ang * 5f + rc[0] * 12f) * 1.1f)
+                    val streak = (wave * wave * wave * wave) * (1.0f - d / rc[2])
+                    val core = (1.0f - d / 0.032f).coerceIn(0f, 1f) * 0.22f
+                    rayBoost += streak * rc[3] + core
+                }
+            }
+
+            // アルベド（高地は銀灰白、月の海は落ち着いた玄武岩スレート — 約 1.6 倍の上品な階調差）
+            val microTex = (moonNoise2d(nx * 56f + 2.3f, ny * 56f + 7.4f) - 0.5f) * 0.10f
+            val highlandAlbedo = 0.82f + albedoDetailMap[idx] + microTex + rayBoost
+            val mareAlbedo = 0.50f + albedoDetailMap[idx] * 0.72f + microTex * 0.55f + rayBoost * 0.45f
+            val albedo = (highlandAlbedo + (mareAlbedo - highlandAlbedo) * mare).coerceIn(0.36f, 0.98f)
+
+            // 白飛びを防ぐソフトトーンマップ（ACES 風ロールオフ）
+            val rawLit = (albedo * lit * (0.90f + 0.10f * sqrt(nz))).coerceAtLeast(0f)
+            val toneMapped = (rawLit / (rawLit + 0.62f)) * 1.48f
+            val litVal = toneMapped.coerceIn(0f, 0.95f)
+
+            // カード背景になじむ冷たいミッドナイトブルーグレーの地球照（暗部で海が静かに透ける）
+            val earthshine = if (showEarthshine) {
+                (0.36f + 0.12f * (1.0f - nz)) * (1.0f - smoothLit)
+            } else {
+                0f
+            }
+            val esAlbedo = 0.76f + (albedo - 0.62f) * 0.46f
+            val red = (litVal * 238f + earthshine * esAlbedo * 108f).toInt().coerceIn(0, 255)
+            val green = (litVal * 241f + earthshine * esAlbedo * 122f).toInt().coerceIn(0, 255)
+            val blue = (litVal * 252f + earthshine * esAlbedo * 168f).toInt().coerceIn(0, 255)
+            val baseAlpha = if (showEarthshine) 1.0f else smoothLit
+            val alpha = (baseAlpha * edgeAa * 255f).toInt().coerceIn(0, 255)
+            pixels[idx] = (alpha shl 24) or (red shl 16) or (green shl 8) or blue
+        }
+    }
+
+    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+        setPixels(pixels, 0, size, 0, 0, size, size)
+    }
+}
+
+private fun buildRealisticMoonSprite(context: Context? = null, ageDays: Double = 8.4): Bitmap {
+    // 背景夜空の月も実写満月テクスチャ＋現在の月齢で描画し、更待月カードと統一する。
+    // 極端な新月付近だけは視認性を保つため、上弦寄りの地球照付きで描画する。
+    val isNearNew = ageDays < 1.6 || ageDays > 27.9
+    val displayAge = if (isNearNew) 3.2 else ageDays
+    return buildMoonPhaseBitmap(ageDays = displayAge, size = 256, showEarthshine = false, context = context)
+}
+
+/** 柔らかい雪片ボケ玉スプライト。 */
+private fun buildSnowBokehSprite(): Bitmap {
+    val size = 48
+    val half = size / 2f
+    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bmp ->
+        val canvas = AndroidCanvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                half, half, half,
+                intArrayOf(0xFFFFFFFF.toInt(), 0xB8E6F2FF.toInt(), 0x00FFFFFF),
+                floatArrayOf(0f, 0.44f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawCircle(half, half, half, paint)
+    }
+}
+
+/** 近景用の繊細な樹枝状 6 角氷結晶（デンドライト）スプライト。 */
+private fun buildDendriteSnowCrystalSprite(): Bitmap {
+    val size = 72
+    val half = size / 2f
+    val r = half * 0.86f
+    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bmp ->
+        val canvas = AndroidCanvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xF8FFFFFF.toInt()
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        for (i in 0 until 6) {
+            val angle = i * (PI / 3.0)
+            val dx = cos(angle).toFloat()
+            val dy = sin(angle).toFloat()
+            paint.strokeWidth = 2.5f
+            canvas.drawLine(half, half, half + dx * r, half + dy * r, paint)
+
+            // 2段階の繊細な樹枝（デンドライト）
+            for ((posFrac, lenFrac, sw) in listOf(Triple(0.42f, 0.28f, 1.8f), Triple(0.68f, 0.22f, 1.4f))) {
+                val mx = half + dx * r * posFrac
+                val my = half + dy * r * posFrac
+                paint.strokeWidth = sw
+                for (side in listOf(-1, 1)) {
+                    val bAngle = angle + side * (PI / 3.0)
+                    canvas.drawLine(
+                        mx, my,
+                        mx + cos(bAngle).toFloat() * r * lenFrac,
+                        my + sin(bAngle).toFloat() * r * lenFrac,
+                        paint,
+                    )
+                }
+            }
+        }
+    }
+}

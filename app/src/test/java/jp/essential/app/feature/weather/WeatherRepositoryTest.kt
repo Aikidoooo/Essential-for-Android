@@ -1,0 +1,174 @@
+package jp.essential.app.feature.weather
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 天気モデルの変換・Open-Meteo JSON（予報／AQI／都市検索）パース・時間帯分類を検証する単体テスト。 */
+class WeatherRepositoryTest {
+
+    @Test
+    fun weatherCodeMapsToExpectedCondition() {
+        assertEquals(WeatherCondition.Clear, weatherConditionFromCode(0))
+        assertEquals(WeatherCondition.PartlyCloudy, weatherConditionFromCode(2))
+        assertEquals(WeatherCondition.Cloudy, weatherConditionFromCode(3))
+        assertEquals(WeatherCondition.Fog, weatherConditionFromCode(45))
+        assertEquals(WeatherCondition.Drizzle, weatherConditionFromCode(53))
+        assertEquals(WeatherCondition.Rain, weatherConditionFromCode(63))
+        assertEquals(WeatherCondition.Snow, weatherConditionFromCode(73))
+        assertEquals(WeatherCondition.Showers, weatherConditionFromCode(81))
+        assertEquals(WeatherCondition.Thunderstorm, weatherConditionFromCode(95))
+    }
+
+    @Test
+    fun compassDirectionLabelFormatsEightDirections() {
+        assertEquals("北", compassDirectionLabel(0))
+        assertEquals("北東", compassDirectionLabel(45))
+        assertEquals("東", compassDirectionLabel(90))
+        assertEquals("南東", compassDirectionLabel(135))
+        assertEquals("南", compassDirectionLabel(180))
+        assertEquals("南西", compassDirectionLabel(225))
+        assertEquals("西", compassDirectionLabel(270))
+        assertEquals("北西", compassDirectionLabel(315))
+        assertEquals("北", compassDirectionLabel(359))
+    }
+
+    @Test
+    fun skyTimeOfDayResolvesAccurately() {
+        val sunrise = 6 * 60 + 50
+        val sunset = 16 * 60 + 35
+        assertEquals(SkyTimeOfDay.Night, resolveSkyTimeOfDay(20 * 60 + 26, sunrise, sunset, false))
+        assertEquals(SkyTimeOfDay.Dawn, resolveSkyTimeOfDay(6 * 60 + 40, sunrise, sunset, false))
+        assertEquals(SkyTimeOfDay.Day, resolveSkyTimeOfDay(12 * 60, sunrise, sunset, true))
+        assertEquals(SkyTimeOfDay.Dusk, resolveSkyTimeOfDay(16 * 60 + 30, sunrise, sunset, true))
+    }
+
+    @Test
+    fun forecastAndAirQualityUrlsUseSelectedCoordinates() {
+        val tokyo = WeatherPresetCities.first()
+        val forecastUrl = buildForecastUrl(tokyo)
+        assertTrue(forecastUrl.startsWith("https://api.open-meteo.com/v1/forecast"))
+        assertTrue(forecastUrl.contains("pressure_msl"))
+        assertTrue(forecastUrl.contains("wind_direction_10m"))
+        assertTrue(forecastUrl.contains("sunrise,sunset"))
+
+        val aqiUrl = buildAirQualityUrl(tokyo)
+        assertTrue(aqiUrl.startsWith("https://air-quality-api.open-meteo.com/v1/air-quality"))
+        assertTrue(aqiUrl.contains("us_aqi"))
+    }
+
+    @Test
+    fun parseWeatherForecastJsonExtractsAllExtendedFields() {
+        val sample = """
+            {
+              "current": {
+                "time": "2026-12-29T20:00",
+                "temperature_2m": 6.4,
+                "apparent_temperature": 5.8,
+                "relative_humidity_2m": 69,
+                "is_day": 0,
+                "weather_code": 0,
+                "wind_speed_10m": 6.3,
+                "wind_direction_10m": 0,
+                "pressure_msl": 1015.2
+              },
+              "hourly": {
+                "time": ["2026-12-29T19:00", "2026-12-29T20:00", "2026-12-29T21:00", "2026-12-30T00:00"],
+                "temperature_2m": [7.0, 6.4, 5.2, 4.9],
+                "precipitation_probability": [0, 5, 10, 15],
+                "weather_code": [0, 0, 0, 2],
+                "is_day": [0, 0, 0, 0],
+                "wind_speed_10m": [5.1, 6.3, 9.3, 14.8]
+              },
+              "daily": {
+                "time": ["2026-12-29", "2026-12-30", "2026-12-31"],
+                "weather_code": [0, 0, 2],
+                "temperature_2m_max": [11.0, 12.0, 10.0],
+                "temperature_2m_min": [2.0, 2.0, 5.0],
+                "uv_index_max": [3.0, 3.5, 2.0],
+                "precipitation_probability_max": [5, 10, 30],
+                "sunrise": ["2026-12-29T06:50"],
+                "sunset": ["2026-12-29T16:35"]
+              }
+            }
+        """.trimIndent()
+
+        val snapshot = parseWeatherForecastJson(WeatherPresetCities.first(), sample, 123456L)
+        assertEquals(6.4, snapshot.currentTempC, 0.001)
+        assertEquals(69, snapshot.humidityPercent)
+        assertEquals(1015.2, snapshot.pressureHpa, 0.001)
+        assertEquals(0, snapshot.windDirectionDegrees)
+        assertEquals("北", snapshot.windDirectionLabel)
+        assertEquals("06:50", formatClockTime(snapshot.sunriseIso))
+        assertEquals("16:35", formatClockTime(snapshot.sunsetIso))
+        assertFalse(snapshot.isDay)
+        assertEquals(3, snapshot.hourly.size)
+        assertEquals("現在", snapshot.hourly[0].timeLabel)
+        assertEquals("21:00", snapshot.hourly[1].timeLabel)
+        assertEquals("12/30", snapshot.hourly[2].timeLabel)
+        assertEquals(6.3, snapshot.hourly[0].windSpeedKmh, 0.001)
+        assertEquals(3, snapshot.daily.size)
+        assertEquals("今日", snapshot.daily[0].dayLabel)
+        assertEquals("明日", snapshot.daily[1].dayLabel)
+        assertEquals("木", snapshot.daily[2].dayLabel)
+    }
+
+    @Test
+    fun parseAirQualityJsonExtractsMetrics() {
+        val sample = """
+            {
+              "current": {
+                "us_aqi": 53,
+                "pm2_5": 13.4,
+                "pm10": 24.8,
+                "ozone": 62.0,
+                "nitrogen_dioxide": 18.5
+              }
+            }
+        """.trimIndent()
+
+        val aqi = parseAirQualityJson(sample)
+        assertNotNull(aqi)
+        assertEquals(53, aqi!!.usAqi)
+        assertEquals("中程度", aqi.label)
+        assertEquals(13.4, aqi.pm25, 0.001)
+        assertEquals(24.8, aqi.pm10, 0.001)
+        assertEquals(62.0, aqi.ozone, 0.001)
+        assertEquals(18.5, aqi.nitrogenDioxide, 0.001)
+    }
+
+    @Test
+    fun dewPointAndMoonPhaseAndVisibilityHelpersWork() {
+        // 気温 5℃・湿度 55% なら露点は約 -3.3℃
+        val dew = computeDewPointC(5.0, 55)
+        assertEquals(-3.3, dew, 0.3)
+
+        // 基準新月（2000-01-06T18:14:00Z）は「新月」
+        val newMoon = computeMoonPhaseInfo(947_182_440_000L, nowMinutesOfDay = 720)
+        assertEquals("新月", newMoon.phaseLabel)
+        assertEquals(0.0, newMoon.ageDays, 0.01)
+
+        assertEquals("視界は極めて良好です。", visibilityStatusLabel(35.0))
+        assertEquals("視界不良です。", visibilityStatusLabel(0.5))
+        assertEquals("弱い", uvIndexLabel(1.0))
+        assertEquals("非常に強い", uvIndexLabel(9.0))
+    }
+
+    @Test
+    fun parseGeocodingJsonExtractsCities() {
+        val sample = """
+            {
+              "results": [
+                {"name": "札幌市", "admin1": "北海道", "country": "日本", "latitude": 43.06, "longitude": 141.35}
+              ]
+            }
+        """.trimIndent()
+
+        val cities = parseGeocodingJson(sample)
+        assertEquals(1, cities.size)
+        assertEquals("札幌市", cities[0].name)
+        assertEquals("北海道 · 日本", cities[0].region)
+    }
+}

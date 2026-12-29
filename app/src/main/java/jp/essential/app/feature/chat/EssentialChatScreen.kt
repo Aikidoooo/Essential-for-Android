@@ -2,14 +2,23 @@ package jp.essential.app.feature.chat
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.widget.VideoView
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +50,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,18 +60,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -68,14 +85,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1166,8 +1189,11 @@ private fun ChatDmRoomContent(
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember(peer.id) { mutableStateOf("") }
     var searchResults by remember(peer.id) { mutableStateOf<SessionManager.LocalSearchResult?>(null) }
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var previewTitle by remember { mutableStateOf("") }
+    var viewerItem by remember { mutableStateOf<ViewerMediaItem?>(null) }
+    var viewerLoading by remember { mutableStateOf(false) }
+    val mediaThumbCache = remember(peer.id) { androidx.compose.runtime.mutableStateMapOf<String, Bitmap>() }
+    val mediaDurationCache = remember(peer.id) { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
+    val mediaThumbInflight = remember(peer.id) { mutableSetOf<String>() }
     var actionTarget by remember { mutableStateOf<Pair<ChatEncryptedMessage, DecryptedChatPayload?>?>(null) }
     var showDetailInSheet by remember { mutableStateOf(false) }
     var removeConfirmTarget by remember { mutableStateOf<ChatEncryptedMessage?>(null) }
@@ -1178,14 +1204,89 @@ private fun ChatDmRoomContent(
     var showPeerProfile by remember { mutableStateOf(false) }
     val displayPeerName = peerAlias.ifBlank { peer.name }
 
+    fun closeViewer() {
+        viewerItem?.let { item ->
+            item.bitmap?.recycle()
+            item.tempVideoFile?.delete()
+        }
+        viewerItem = null
+        viewerLoading = false
+    }
+
+    fun openMediaViewer(meta: ChatEncryptedMessage, att: DecryptedChatPayload.AttachmentMeta) {
+        val fileId = meta.fileId ?: return
+        val isVid = isChatVideoFileName(att.sanitizedName)
+        val isImg = isChatImageFileName(att.sanitizedName)
+        if (!isVid && !isImg) return
+        val isMineMsg = meta.senderId == myNumericId
+        val senderLabel = if (isMineMsg) "自分" else displayPeerName
+        closeViewer()
+        viewerItem = ViewerMediaItem(
+            meta = meta,
+            att = att,
+            senderName = senderLabel,
+            isMine = isMineMsg,
+            isVideo = isVid,
+        )
+        viewerLoading = true
+        scope.launch {
+            when (val r = onDownloadAttachment(fileId, att)) {
+                is AccountCallResult.Success -> {
+                    val bytes = r.value
+                    if (isVid) {
+                        val tmpFile = withContext(Dispatchers.IO) {
+                            writeTempChatVideoFile(context, fileId, att.sanitizedName, bytes)
+                        }
+                        if (tmpFile != null) {
+                            viewerItem = ViewerMediaItem(
+                                meta = meta,
+                                att = att,
+                                senderName = senderLabel,
+                                isMine = isMineMsg,
+                                isVideo = true,
+                                rawBytes = bytes,
+                                tempVideoFile = tmpFile,
+                            )
+                        } else {
+                            statusNotice = "動画を再生できませんでした。"
+                            closeViewer()
+                        }
+                    } else {
+                        val decoded = withContext(Dispatchers.IO) { decodePreviewBitmapBounded(bytes) }
+                        if (decoded != null) {
+                            viewerItem = ViewerMediaItem(
+                                meta = meta,
+                                att = att,
+                                senderName = senderLabel,
+                                isMine = isMineMsg,
+                                isVideo = false,
+                                bitmap = decoded,
+                                rawBytes = bytes,
+                            )
+                        } else {
+                            statusNotice = "画像プレビューの寸法または形式が上限外です。"
+                            closeViewer()
+                        }
+                    }
+                    viewerLoading = false
+                }
+                is AccountCallResult.Failure -> {
+                    statusNotice = r.error.userMessage
+                    closeViewer()
+                }
+            }
+        }
+    }
+
     DisposableEffect(peer.id) {
         EssentialChatNotificationHelper.currentlyOpenPeerId = peer.id
         onDispose {
             if (EssentialChatNotificationHelper.currentlyOpenPeerId == peer.id) {
                 EssentialChatNotificationHelper.currentlyOpenPeerId = null
             }
-            previewBitmap?.recycle()
-            previewBitmap = null
+            closeViewer()
+            mediaThumbCache.values.forEach { if (!it.isRecycled) it.recycle() }
+            mediaThumbCache.clear()
         }
     }
 
@@ -1694,19 +1795,36 @@ private fun ChatDmRoomContent(
                         scope.launch { loadPage(beforeId = null, fromId = quoteId, allowReadMark = false) }
                     },
                     onPreviewImage = { fileId, attMeta ->
-                        scope.launch {
-                            when (val r = onDownloadAttachment(fileId, attMeta)) {
-                                is AccountCallResult.Success -> {
-                                    val decoded = decodePreviewBitmapBounded(r.value)
-                                    if (decoded != null) {
-                                        previewBitmap?.recycle()
-                                        previewBitmap = decoded
-                                        previewTitle = attMeta.sanitizedName
-                                    } else {
-                                        statusNotice = "画像プレビューの寸法または形式が上限外です。"
+                        openMediaViewer(meta, attMeta)
+                    },
+                    mediaThumbBitmap = (meta.fileId)?.let { mediaThumbCache[it] },
+                    mediaVideoDurationMs = (meta.fileId)?.let { mediaDurationCache[it] },
+                    onEnsureMediaThumb = { fileId, attMeta ->
+                        if (fileId !in mediaThumbCache && fileId !in mediaThumbInflight &&
+                            attMeta.sizeBytes in 1L..24_000_000L &&
+                            (isChatImageFileName(attMeta.sanitizedName) || isChatVideoFileName(attMeta.sanitizedName))
+                        ) {
+                            mediaThumbInflight.add(fileId)
+                            scope.launch {
+                                try {
+                                    when (val r = onDownloadAttachment(fileId, attMeta)) {
+                                        is AccountCallResult.Success -> {
+                                            if (isChatVideoFileName(attMeta.sanitizedName)) {
+                                                val pair = withContext(Dispatchers.IO) {
+                                                    extractVideoThumbAndDuration(context, fileId, attMeta.sanitizedName, r.value)
+                                                }
+                                                pair?.first?.let { mediaThumbCache[fileId] = it }
+                                                pair?.second?.let { mediaDurationCache[fileId] = it }
+                                            } else {
+                                                val bmp = withContext(Dispatchers.IO) { decodeThumbBitmapBounded(r.value, 480) }
+                                                if (bmp != null) mediaThumbCache[fileId] = bmp
+                                            }
+                                        }
+                                        is AccountCallResult.Failure -> Unit
                                     }
+                                } finally {
+                                    mediaThumbInflight.remove(fileId)
                                 }
-                                is AccountCallResult.Failure -> statusNotice = r.error.userMessage
                             }
                         }
                     },
@@ -1964,27 +2082,10 @@ private fun ChatDmRoomContent(
                 }
             },
             onPreviewImage = {
-                val fileId = meta.fileId
                 val att = payload as? DecryptedChatPayload.AttachmentMeta
                 actionTarget = null
                 showDetailInSheet = false
-                if (fileId != null && att != null) {
-                    scope.launch {
-                        when (val r = onDownloadAttachment(fileId, att)) {
-                            is AccountCallResult.Success -> {
-                                val decoded = decodePreviewBitmapBounded(r.value)
-                                if (decoded != null) {
-                                    previewBitmap?.recycle()
-                                    previewBitmap = decoded
-                                    previewTitle = att.sanitizedName
-                                } else {
-                                    statusNotice = "画像プレビューの寸法または形式が上限外です。"
-                                }
-                            }
-                            is AccountCallResult.Failure -> statusNotice = r.error.userMessage
-                        }
-                    }
-                }
+                if (att != null) openMediaViewer(meta, att)
             },
             onRequestRemove = {
                 actionTarget = null
@@ -2065,26 +2166,48 @@ private fun ChatDmRoomContent(
         )
     }
 
-    previewBitmap?.let { bmp ->
-        AlertDialog(
-            onDismissRequest = {
-                bmp.recycle()
-                previewBitmap = null
+    viewerItem?.let { item ->
+        val galleryEntries = remember(messages) {
+            messages.mapNotNull { (m, p) ->
+                val att = p as? DecryptedChatPayload.AttachmentMeta ?: return@mapNotNull null
+                val fid = m.fileId ?: return@mapNotNull null
+                if (!isChatImageFileName(att.sanitizedName) && !isChatVideoFileName(att.sanitizedName)) return@mapNotNull null
+                Triple(m, att, fid)
+            }.reversed()
+        }
+        ChatMediaViewerDialog(
+            item = item,
+            loading = viewerLoading,
+            galleryEntries = galleryEntries,
+            thumbCache = mediaThumbCache,
+            onDismiss = ::closeViewer,
+            onSelectGalleryEntry = { m, att -> openMediaViewer(m, att) },
+            onDelete = if (item.isMine) {
+                {
+                    val target = item.meta
+                    closeViewer()
+                    removeConfirmTarget = target
+                }
+            } else null,
+            onShare = {
+                val bytes = item.rawBytes
+                if (bytes != null) {
+                    scope.launch {
+                        val shared = withContext(Dispatchers.IO) { shareChatMedia(context, item.att.sanitizedName, bytes) }
+                        if (!shared) statusNotice = "共有できませんでした。"
+                    }
+                }
             },
-            title = { Text(previewTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = previewTitle,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    bmp.recycle()
-                    previewBitmap = null
-                }) { Text("閉じる") }
+            onSave = {
+                val bytes = item.rawBytes
+                if (bytes != null) {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            saveChatMediaToGallery(context, item.att.sanitizedName, bytes, item.isVideo)
+                        }
+                        statusNotice = if (ok) "端末に保存しました" else "保存に失敗しました"
+                    }
+                }
             },
         )
     }
@@ -2236,6 +2359,9 @@ private fun SwipeableReplyMessageRow(
     onLongPress: () -> Unit,
     onJumpToQuote: (Long) -> Unit,
     onPreviewImage: (String, DecryptedChatPayload.AttachmentMeta) -> Unit,
+    mediaThumbBitmap: Bitmap? = null,
+    mediaVideoDurationMs: Long? = null,
+    onEnsureMediaThumb: (String, DecryptedChatPayload.AttachmentMeta) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -2424,11 +2550,15 @@ private fun SwipeableReplyMessageRow(
                 horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+            val isMediaOnlyBubble = payload is DecryptedChatPayload.AttachmentMeta &&
+                meta.fileId != null &&
+                payload.reply == null &&
+                (isChatImageFileName(payload.sanitizedName) || isChatVideoFileName(payload.sanitizedName))
             Column(
                 modifier = Modifier
                     .widthIn(min = 44.dp, max = 276.dp)
-                    .clip(bubbleShape)
-                    .background(if (isMine) myBubbleColor else peerBubbleColor)
+                    .clip(if (isMediaOnlyBubble) RoundedCornerShape(16.dp) else bubbleShape)
+                    .background(if (isMediaOnlyBubble) Color.Transparent else if (isMine) myBubbleColor else peerBubbleColor)
                     .combinedClickable(
                         onClick = {},
                         onLongClick = onLongPress,
@@ -2481,7 +2611,9 @@ private fun SwipeableReplyMessageRow(
                     )
                 }
 
-                Box(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                Box(
+                    modifier = if (isMediaOnlyBubble) Modifier else Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 when (payload) {
                     is DecryptedChatPayload.Text -> {
@@ -2500,25 +2632,79 @@ private fun SwipeableReplyMessageRow(
                     }
                     is DecryptedChatPayload.AttachmentMeta -> {
                         val fileId = meta.fileId
-                        val isImageName = payload.sanitizedName.lowercase().let {
-                            it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".gif") || it.endsWith(".webp")
-                        }
-                        Text(
-                            text = payload.sanitizedName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isMine) myBubbleText else peerBubbleText,
-                        )
-                        if (fileId != null && isImageName) {
-                            Text(
-                                text = "プレビューを開く",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isMine) Color(0xFF0F4C29) else MaterialTheme.colorScheme.primary,
+                        val isImageName = isChatImageFileName(payload.sanitizedName)
+                        val isVideoName = isChatVideoFileName(payload.sanitizedName)
+                        if (fileId != null && (isImageName || isVideoName)) {
+                            LaunchedEffect(fileId) { onEnsureMediaThumb(fileId, payload) }
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onPreviewImage(fileId, payload) }
-                                    .padding(vertical = 2.dp),
+                                    .widthIn(min = 120.dp, max = 224.dp)
+                                    .heightIn(min = 110.dp, max = 270.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (dark) Color(0xFF1A1D24) else Color(0xFFE5E7EB))
+                                    .combinedClickable(
+                                        onClick = { onPreviewImage(fileId, payload) },
+                                        onLongClick = onLongPress,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val thumb = mediaThumbBitmap
+                                if (thumb != null && !thumb.isRecycled) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = payload.sanitizedName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 270.dp),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(196.dp)
+                                            .height(142.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (!isVideoName) {
+                                            ChatImageGlyph(
+                                                tint = (if (dark) Color.White else Color(0xFF4B5563)).copy(alpha = 0.72f),
+                                                modifier = Modifier.size(34.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (isVideoName) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x88000000)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        ChatPlayGlyph(tint = Color.White, modifier = Modifier.size(22.dp))
+                                    }
+                                    mediaVideoDurationMs?.let { durMs ->
+                                        Text(
+                                            text = formatMediaClockMs(durMs),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = Color.White,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(8.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0x99000000))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = payload.sanitizedName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isMine) myBubbleText else peerBubbleText,
                             )
                         }
                     }
@@ -3551,5 +3737,562 @@ private fun ChatPeerAvatar(
                 color = textColor,
             )
         }
+    }
+}
+
+private fun isChatImageFileName(name: String): Boolean {
+    val lower = name.lowercase()
+    return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+        lower.endsWith(".gif") || lower.endsWith(".webp")
+}
+
+private fun isChatVideoFileName(name: String): Boolean {
+    val lower = name.lowercase()
+    return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") ||
+        lower.endsWith(".m4v") || lower.endsWith(".mkv")
+}
+
+private fun chatMediaMime(name: String, isVideo: Boolean): String {
+    val lower = name.lowercase()
+    return if (isVideo) {
+        when {
+            lower.endsWith(".webm") -> "video/webm"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            else -> "video/mp4"
+        }
+    } else {
+        when {
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".gif") -> "image/gif"
+            lower.endsWith(".webp") -> "image/webp"
+            else -> "image/jpeg"
+        }
+    }
+}
+
+private fun formatMediaClockMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+private fun formatViewerDateMs(ms: Long): String =
+    SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.JAPAN).format(Date(ms))
+
+private fun decodeThumbBitmapBounded(bytes: ByteArray, maxEdge: Int): Bitmap? {
+    if (bytes.isEmpty() || bytes.size.toLong() > 24_000_000L) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxEdge) sample *= 2
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull()
+}
+
+private fun writeTempChatVideoFile(context: Context, fileId: String, name: String, bytes: ByteArray): File? = runCatching {
+    val dir = File(context.cacheDir, "chat-media-tmp").apply { mkdirs() }
+    val ext = name.substringAfterLast('.', "mp4").lowercase().filter { it.isLetterOrDigit() }.ifBlank { "mp4" }
+    val target = File(dir, "play_${fileId.filter { it.isLetterOrDigit() || it == '-' }}.$ext")
+    target.writeBytes(bytes)
+    target
+}.getOrNull()
+
+private fun extractVideoThumbAndDuration(
+    context: Context,
+    fileId: String,
+    name: String,
+    bytes: ByteArray,
+): Pair<Bitmap?, Long?>? {
+    val tmp = writeTempChatVideoFile(context, "th_$fileId", name, bytes) ?: return null
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(tmp.absolutePath)
+        val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        val scaled = frame?.let { src ->
+            val maxSide = maxOf(src.width, src.height)
+            if (maxSide > 480) {
+                val r = 480f / maxSide
+                Bitmap.createScaledBitmap(src, (src.width * r).toInt().coerceAtLeast(1), (src.height * r).toInt().coerceAtLeast(1), true)
+                    .also { if (it !== src) src.recycle() }
+            } else src
+        }
+        scaled to duration
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+        tmp.delete()
+    }
+}
+
+private fun shareChatMedia(context: Context, name: String, bytes: ByteArray): Boolean = runCatching {
+    val dir = File(context.cacheDir, "chat-media-share").apply {
+        mkdirs()
+        listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3600_000L) it.delete() }
+    }
+    val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "media" }
+    val target = File(dir, "${System.currentTimeMillis()}_$safeName")
+    target.writeBytes(bytes)
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.qr-images", target)
+    val isVideo = isChatVideoFileName(name)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = chatMediaMime(name, isVideo)
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(intent, "共有").apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+    context.startActivity(chooser)
+    true
+}.getOrDefault(false)
+
+private fun saveChatMediaToGallery(context: Context, name: String, bytes: ByteArray, isVideo: Boolean): Boolean = runCatching {
+    val resolver = context.contentResolver
+    val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { if (isVideo) "video.mp4" else "image.png" }
+    val mime = chatMediaMime(safeName, isVideo)
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        if (Build.VERSION.SDK_INT >= 29) {
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                if (isVideo) "${Environment.DIRECTORY_MOVIES}/Essential" else "${Environment.DIRECTORY_PICTURES}/Essential",
+            )
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+    }
+    val collection = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    val uri = resolver.insert(collection, values) ?: return@runCatching false
+    resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: run {
+        resolver.delete(uri, null, null)
+        return@runCatching false
+    }
+    if (Build.VERSION.SDK_INT >= 29) {
+        values.clear()
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+    true
+}.getOrDefault(false)
+
+private data class ViewerMediaItem(
+    val meta: ChatEncryptedMessage,
+    val att: DecryptedChatPayload.AttachmentMeta,
+    val senderName: String,
+    val isMine: Boolean,
+    val isVideo: Boolean,
+    val bitmap: Bitmap? = null,
+    val rawBytes: ByteArray? = null,
+    val tempVideoFile: File? = null,
+)
+
+/** 参照画像準拠の純黒フルスクリーン画像・動画ビューア。 */
+@Composable
+private fun ChatMediaViewerDialog(
+    item: ViewerMediaItem,
+    loading: Boolean,
+    galleryEntries: List<Triple<ChatEncryptedMessage, DecryptedChatPayload.AttachmentMeta, String>>,
+    thumbCache: Map<String, Bitmap>,
+    onDismiss: () -> Unit,
+    onSelectGalleryEntry: (ChatEncryptedMessage, DecryptedChatPayload.AttachmentMeta) -> Unit,
+    onDelete: (() -> Unit)?,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+) {
+    var chromeVisible by remember { mutableStateOf(true) }
+    var showGallery by remember { mutableStateOf(false) }
+    var scale by remember(item.meta.id) { mutableStateOf(1f) }
+    var offset by remember(item.meta.id) { mutableStateOf(Offset.Zero) }
+    var isPlaying by remember(item.meta.id) { mutableStateOf(true) }
+    var positionMs by remember(item.meta.id) { mutableStateOf(0L) }
+    var durationMs by remember(item.meta.id) { mutableStateOf(0L) }
+    var videoRef by remember(item.meta.id) { mutableStateOf<VideoView?>(null) }
+
+    LaunchedEffect(item.isVideo, item.tempVideoFile, isPlaying) {
+        while (item.isVideo && item.tempVideoFile != null && isPlaying) {
+            val v = videoRef
+            if (v != null && v.isPlaying) {
+                positionMs = v.currentPosition.toLong()
+                if (v.duration > 0) durationMs = v.duration.toLong()
+            }
+            delay(250L)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            // 中央コンテンツ（画像: ピンチズーム＋ダブルタップ、動画: VideoView）
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(item.meta.id, item.isVideo) {
+                        detectTapGestures(
+                            onTap = { chromeVisible = !chromeVisible },
+                            onDoubleTap = {
+                                if (!item.isVideo) {
+                                    if (scale > 1.2f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(item.meta.id, item.isVideo) {
+                        if (!item.isVideo) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+                } else if (item.isVideo && item.tempVideoFile != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                videoRef = this
+                                setVideoURI(Uri.fromFile(item.tempVideoFile))
+                                setOnPreparedListener { mp ->
+                                    durationMs = mp.duration.toLong().coerceAtLeast(0L)
+                                    start()
+                                    isPlaying = true
+                                }
+                                setOnCompletionListener {
+                                    isPlaying = false
+                                    positionMs = durationMs
+                                }
+                            }
+                        },
+                        update = { view -> videoRef = view },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (item.bitmap != null && !item.bitmap.isRecycled) {
+                    Image(
+                        bitmap = item.bitmap.asImageBitmap(),
+                        contentDescription = item.att.sanitizedName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y,
+                            ),
+                    )
+                }
+            }
+
+            // 上部オーバーレイバー（参照画像準拠: ＜ + 送信者名 + 日時 / 右にグリッド一覧）
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(160)),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color(0xB8000000), Color.Transparent),
+                            ),
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ChatBackChevronGlyph(tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.senderName,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = formatViewerDateMs(item.meta.timestampMs),
+                            color = Color.White.copy(alpha = 0.80f),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable { showGallery = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ChatGridGlyph(tint = Color.White, modifier = Modifier.size(21.dp))
+                    }
+                }
+            }
+
+            // 下部オーバーレイバー（動画コントロール行 + 削除 / 共有 / 保存）
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(160)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0xCC000000), Color.Black),
+                            ),
+                        )
+                        .navigationBarsPadding(),
+                ) {
+                    if (item.isVideo && !loading && item.tempVideoFile != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        val v = videoRef ?: return@clickable
+                                        if (v.isPlaying) {
+                                            v.pause()
+                                            isPlaying = false
+                                        } else {
+                                            if (positionMs >= durationMs && durationMs > 0L) v.seekTo(0)
+                                            v.start()
+                                            isPlaying = true
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isPlaying) ChatPauseGlyph(Color.White, Modifier.size(18.dp))
+                                else ChatPlayGlyph(Color.White, Modifier.size(18.dp))
+                            }
+                            Text(
+                                text = formatMediaClockMs(positionMs),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            Slider(
+                                value = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                                onValueChange = { frac ->
+                                    val target = (frac * durationMs).toLong()
+                                    positionMs = target
+                                    videoRef?.seekTo(target.toInt())
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.34f),
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = formatMediaClockMs(durationMs),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black)
+                            .padding(horizontal = 24.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .alpha(if (onDelete != null) 1f else 0.32f)
+                                .clickable(enabled = onDelete != null) { onDelete?.invoke() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ChatTrashGlyph(tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .alpha(if (item.rawBytes != null) 1f else 0.32f)
+                                .clickable(enabled = item.rawBytes != null, onClick = onShare),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ChatShareGlyph(tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .alpha(if (item.rawBytes != null) 1f else 0.32f)
+                                .clickable(enabled = item.rawBytes != null, onClick = onSave),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ChatDownloadGlyph(tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showGallery) {
+        AlertDialog(
+            onDismissRequest = { showGallery = false },
+            containerColor = Color(0xFF14161D),
+            titleContentColor = Color.White,
+            title = { Text("画像・動画") },
+            text = {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                ) {
+                    items(galleryEntries, key = { it.third }) { (m, att, fid) ->
+                        val bmp = thumbCache[fid]
+                        val isVid = isChatVideoFileName(att.sanitizedName)
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF232732))
+                                .clickable {
+                                    showGallery = false
+                                    onSelectGalleryEntry(m, att)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (bmp != null && !bmp.isRecycled) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = att.sanitizedName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(if (isVid) "動画" else "画像", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (isVid) {
+                                Box(
+                                    modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0x88000000)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ChatPlayGlyph(Color.White, Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showGallery = false }) { Text("閉じる", color = Color.White) } },
+        )
+    }
+}
+
+@Composable
+private fun ChatPlayGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.28f, h * 0.16f)
+            lineTo(w * 0.84f, h * 0.5f)
+            lineTo(w * 0.28f, h * 0.84f)
+            close()
+        }
+        drawPath(path, color = tint)
+    }
+}
+
+@Composable
+private fun ChatPauseGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        drawRoundRect(tint, Offset(w * 0.22f, h * 0.16f), Size(w * 0.20f, h * 0.68f), CornerRadius(w * 0.04f))
+        drawRoundRect(tint, Offset(w * 0.58f, h * 0.16f), Size(w * 0.20f, h * 0.68f), CornerRadius(w * 0.04f))
+    }
+}
+
+@Composable
+private fun ChatGridGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val s = Stroke(width = size.minDimension * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val cell = Size(w * 0.28f, h * 0.28f)
+        val cr = CornerRadius(w * 0.05f)
+        drawRoundRect(tint, Offset(w * 0.14f, h * 0.14f), cell, cr, style = s)
+        drawRoundRect(tint, Offset(w * 0.58f, h * 0.14f), cell, cr, style = s)
+        drawRoundRect(tint, Offset(w * 0.14f, h * 0.58f), cell, cr, style = s)
+        drawRoundRect(tint, Offset(w * 0.58f, h * 0.58f), cell, cr, style = s)
+    }
+}
+
+@Composable
+private fun ChatShareGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val s = Stroke(width = size.minDimension * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val r = size.minDimension * 0.11f
+        val top = Offset(w * 0.74f, h * 0.24f)
+        val mid = Offset(w * 0.26f, h * 0.50f)
+        val bot = Offset(w * 0.74f, h * 0.76f)
+        drawLine(tint, mid, top, strokeWidth = s.width)
+        drawLine(tint, mid, bot, strokeWidth = s.width)
+        drawCircle(tint, r, top, style = s)
+        drawCircle(tint, r, mid, style = s)
+        drawCircle(tint, r, bot, style = s)
+    }
+}
+
+@Composable
+private fun ChatDownloadGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val s = Stroke(width = size.minDimension * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(tint, Offset(w * 0.5f, h * 0.16f), Offset(w * 0.5f, h * 0.66f), strokeWidth = s.width, cap = StrokeCap.Round)
+        val arrow = Path().apply {
+            moveTo(w * 0.28f, h * 0.46f)
+            lineTo(w * 0.5f, h * 0.68f)
+            lineTo(w * 0.72f, h * 0.46f)
+        }
+        drawPath(arrow, tint, style = s)
+        drawLine(tint, Offset(w * 0.20f, h * 0.84f), Offset(w * 0.80f, h * 0.84f), strokeWidth = s.width, cap = StrokeCap.Round)
     }
 }

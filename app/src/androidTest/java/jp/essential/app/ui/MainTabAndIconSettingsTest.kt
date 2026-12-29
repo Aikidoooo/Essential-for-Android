@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -44,8 +45,12 @@ class MainTabAndIconSettingsTest {
                 .commit()
 
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use {
-                compose.waitUntil(10_000) { compose.onAllNodesWithText("ホーム").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("ホーム").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("機能一覧").assertDoesNotExist()
+                compose.onNodeWithText("ホーム").assertDoesNotExist()
+                compose.onNodeWithText("Chat").assertDoesNotExist()
+                compose.onNodeWithText("天気").assertDoesNotExist()
+                compose.onNodeWithContentDescription("天気").assertIsDisplayed()
                 compose.onNodeWithContentDescription("Health").assertIsDisplayed()
                 Thread.sleep(700)
                 capture(context, "main-home-pure-black.png")

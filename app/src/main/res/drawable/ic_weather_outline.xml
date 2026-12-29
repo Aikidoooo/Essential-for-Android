@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 右上の太陽の円弧と光線 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14.2,7.0 A3.3,3.3 0 0,1 18.8,11.6"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.0" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M16.5,3.2 L16.5,4.2 M21.4,8.2 L20.4,8.2 M19.9,4.7 L19.2,5.4"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.0" />
+    <!-- 前面の雲アウトライン -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M6.8,19.4 H15.8 A3.3,3.3 0 0,0 16.3,12.85 A4.6,4.6 0 0,0 7.6,11.8 A3.8,3.8 0 0,0 6.8,19.4 Z"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.1" />
+</vector>

@@ -30,6 +30,7 @@ internal fun rememberDecorativePhase(
     targetValue: Float = 1f,
     repeatMode: RepeatMode = RepeatMode.Restart,
     enabled: Boolean = true,
+    frameIntervalMillis: Long = 50L,
 ): State<Float> {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -50,7 +51,7 @@ internal fun rememberDecorativePhase(
     val effectiveDuration = scaledMotionDurationMillis(durationMillis, motionScale).coerceAtLeast(16)
     val shouldRun = active && enabled && motionScale > 0f && powerManager?.isPowerSaveMode != true
 
-    LaunchedEffect(shouldRun, effectiveDuration, initialValue, targetValue, repeatMode) {
+    LaunchedEffect(shouldRun, effectiveDuration, initialValue, targetValue, repeatMode, frameIntervalMillis) {
         if (!shouldRun) return@LaunchedEffect
         val span = targetValue - initialValue
         if (span == 0f) return@LaunchedEffect
@@ -59,8 +60,8 @@ internal fun rememberDecorativePhase(
         var elapsedMs = (currentFraction * effectiveDuration).toLong()
         var lastTick = SystemClock.uptimeMillis()
         while (true) {
-            // 装飾描画は 20fps（50ms 間隔）上限に抑え、120Hz OLED 環境での常時 GPU 消費を防ぐ。
-            delay(50L)
+            // 装飾描画の更新間隔を制限し、常時 GPU/CPU 消費を抑える。
+            delay(frameIntervalMillis.coerceAtLeast(16L))
             if (powerManager?.isPowerSaveMode == true) break
             val now = SystemClock.uptimeMillis()
             val dt = (now - lastTick).coerceIn(0L, 250L)
