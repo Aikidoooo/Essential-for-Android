@@ -109,7 +109,7 @@ class SettingsCategoriesTest {
             compose.onNodeWithContentDescription("プロフィール").performClick()
             compose.onNodeWithText("設定").performClick()
             compose.onNodeWithText(if (jp.essential.app.BuildConfig.IS_XIAOMI_PACKAGE) "Essential Xiaomi" else "Essential Universal").assertExists()
-            compose.onNodeWithText(jp.essential.app.BuildConfig.VERSION_NAME).assertExists()
+            compose.onNodeWithText(jp.essential.app.update.UpdatePolicy.displayVersion(jp.essential.app.BuildConfig.VERSION_NAME)).assertExists()
             compose.onNodeWithText("使い心地を整える").assertDoesNotExist()
             compose.onNodeWithTag("settings-segments").assertExists()
             compose.onNodeWithText("更新", substring = false).assertDoesNotExist()

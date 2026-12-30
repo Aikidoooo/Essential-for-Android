@@ -150,7 +150,7 @@ internal fun AppUpdateHost(model: AppUpdateModel = viewModel()) {
     if (model.showDialog && release != null) {
         UpdateAvailableDialog(
             release = release,
-            currentVersion = BuildConfig.VERSION_NAME,
+            currentVersion = UpdatePolicy.displayVersion(BuildConfig.VERSION_NAME),
             busy = model.busy,
             progress = model.progress,
             downloaded = model.downloaded,

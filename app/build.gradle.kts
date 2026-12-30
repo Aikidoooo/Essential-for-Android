@@ -46,7 +46,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 54
-        versionName = "0.9.4.beta1"
+        versionName = "0.9.4-beta.1"
         buildConfigField("boolean", "IS_XIAOMI_PACKAGE", hyperOsPackage.toString())
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "ACCOUNT_ORIGIN", "\"$accountOrigin\"")

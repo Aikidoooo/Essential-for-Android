@@ -2172,7 +2172,7 @@ private fun ProfileScreen(
                     .padding(19.dp),
                 verticalArrangement = Arrangement.spacedBy(15.dp),
             ) {
-                SettingValue("アプリ", "Essential ${BuildConfig.VERSION_NAME}")
+                SettingValue("アプリ", "Essential ${jp.essential.app.update.UpdatePolicy.displayVersion(BuildConfig.VERSION_NAME)}")
                 SettingValue("配布版", if (BuildConfig.IS_XIAOMI_PACKAGE) "Xiaomi" else "Universal")
                 SettingValue("機能", "${FeatureRoute.entries.size}機能を搭載")
             }
@@ -2345,7 +2345,7 @@ internal fun SettingsIdentityHeader(onClick: () -> Unit, updateModel: jp.essenti
                 brush = Brush.horizontalGradient(listOf(colors.primary, colors.tertiary)),
                 fontSize = titleSize, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp),
                 maxLines = 1)
-            Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.titleMedium,
+            Text(jp.essential.app.update.UpdatePolicy.displayVersion(BuildConfig.VERSION_NAME), style = MaterialTheme.typography.titleMedium,
                 color = colors.onSurfaceVariant)
             if (updateModel.release != null) {
                 Spacer(Modifier.height(24.dp))

@@ -13701,3 +13701,15 @@ oise / bm が、Adreno 840（mediump / FP16）で桁落ち・量子化された
   - `.github/release-notes/v0.9.4.beta1.md` を削除し、既存タグ規則に一致する `.github/release-notes/v0.9.4-beta.1.md` を作成（説明文中のバージョン表記は `0.9.4.beta1`）。
   - アプリ内 `versionName = "0.9.4.beta1"` および `UpdatePolicy.toDisplayString()` の `beta` 表記は維持。
   - 既存規則と同じタグ `v0.9.4-beta.1` を作成して push。
+## 追補99 (2026-12-30): 旧 `v0.9.4` 端末からの自動インストール失敗修正（`versionName = "0.9.4-beta.1"`）
+- **現象**: `v0.9.4` 端末から `v0.9.4-beta.1` をアプリ内更新すると `ReleaseとAPKのバージョンが一致しません` で停止していた。
+- **原因**: APK 内の `android:versionName` を `"0.9.4.beta1"` にしていたため、旧 `v0.9.4` 端末の `UpdatePolicy.betaRegex`（`\.β` / `-beta\.?` のみ対応）でパースに失敗し、`expectedDisplay ("0.9.4.β1") != incomingDisplay ("0.9.4.beta1")` になっていた。
+- **対応内容**:
+  - `app/build.gradle.kts`: `versionName = "0.9.4-beta.1"` へ変更（`versionCode = 54` 維持）。旧 `v0.9.4` 端末・新端末の双方で `betaRegex` に一致し、自動インストールが通る。
+  - `app/src/main/java/jp/essential/app/ui/EssentialApp.kt`（2箇所）・`app/src/main/java/jp/essential/app/update/AppUpdateUi.kt`: `BuildConfig.VERSION_NAME` の直接表示を `UpdatePolicy.displayVersion(BuildConfig.VERSION_NAME)` に変更し、アプリ内 UI 表示は引き続き `0.9.4.beta1` に統一。
+  - `app/src/androidTest/java/jp/essential/app/ui/SettingsCategoriesTest.kt`: 表示文字列検証を `UpdatePolicy.displayVersion(...)` に更新。
+  - `.github/release-notes/v0.9.4-beta.1.md`: 手動インストール必須の注意書きを撤廃し、旧 `v0.9.4` からの自動更新対応を明記。
+- **検証・再公開**:
+  - `:app:testDebugUnitTest --tests "jp.essential.app.update.*" :app:compileDebugAndroidTestKotlin` → **BUILD SUCCESSFUL in 42s**。
+  - `release.yml` のタグ・`versionName` 整合検証 → `RELEASE_YML_MATCH_OK`。
+  - 旧 `v0.9.4-beta.1` Release / タグを差し替え、再ビルド・公開を開始。
