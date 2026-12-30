@@ -9,6 +9,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="@string/weather_widget_compact_label"
-        android:scaleType="fitXY"
+        android:scaleType="fitCenter"
         android:src="@drawable/weather_widget_preview_compact" />
 </FrameLayout>

@@ -9,6 +9,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="@string/health_widget_2x2_label"
-        android:scaleType="fitXY"
+        android:scaleType="fitCenter"
         android:src="@drawable/health_widget_preview_2x2_auto" />
 </FrameLayout>

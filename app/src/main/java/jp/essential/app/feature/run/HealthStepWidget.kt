@@ -370,25 +370,22 @@ internal object HealthStepWidgetUpdater {
         if (size == HealthWidgetSize.Size2x2) {
             val distGoalM = ((goal * 0.75).roundToInt()).coerceAtLeast(1000)
             val kcalGoal = ((goal * 0.04).roundToInt()).coerceAtLeast(100)
-            val nowText = LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM/dd HH:mm"))
+            val nowText = LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM月dd日 HH:mm:ss"))
+            val bitmap2x2 = renderActivityRings2x2Bitmap(
+                steps = record.steps,
+                stepGoal = goal,
+                distanceMeters = distMeters,
+                distanceGoalMeters = distGoalM.toDouble(),
+                calories = record.calories,
+                calorieGoal = kcalGoal.toDouble(),
+                updatedAtText = nowText,
+                isDark = isDark,
+            )
+            val views = RemoteViews(appContext.packageName, layoutRes).apply {
+                setImageViewBitmap(R.id.widget_health_2x2_image, bitmap2x2)
+                setOnClickPendingIntent(R.id.widget_health_root, pendingIntent)
+            }
             for (id in widgetIds) {
-                val (renderW, renderH) = resolve2x2RenderSize(manager, id)
-                val bitmap2x2 = renderActivityRings2x2Bitmap(
-                    steps = record.steps,
-                    stepGoal = goal,
-                    distanceMeters = distMeters,
-                    distanceGoalMeters = distGoalM.toDouble(),
-                    calories = record.calories,
-                    calorieGoal = kcalGoal.toDouble(),
-                    updatedAtText = nowText,
-                    isDark = isDark,
-                    overrideWidthPx = renderW,
-                    overrideHeightPx = renderH,
-                )
-                val views = RemoteViews(appContext.packageName, layoutRes).apply {
-                    setImageViewBitmap(R.id.widget_health_2x2_image, bitmap2x2)
-                    setOnClickPendingIntent(R.id.widget_health_root, pendingIntent)
-                }
                 manager.updateAppWidget(id, views)
             }
         } else {
@@ -411,45 +408,9 @@ internal object HealthStepWidgetUpdater {
     }
 
     /**
-     * HyperOS 4 等の縦長 2×2 セルでも 3 重リングが楕円に歪まないよう、
-     * ランチャーが割り当てた実アスペクト比に一致する Bitmap 解像度を算出する。
-     */
-    private fun resolve2x2RenderSize(
-        manager: AppWidgetManager,
-        widgetId: Int,
-    ): Pair<Int, Int> {
-        val options = runCatching { manager.getAppWidgetOptions(widgetId) }.getOrNull()
-            ?: return 540 to 540
-        var widthDp = 0f
-        var heightDp = 0f
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            @Suppress("DEPRECATION")
-            val sizes = options.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
-            val primary = sizes?.firstOrNull()
-            if (primary != null && primary.width > 10f && primary.height > 10f) {
-                widthDp = primary.width
-                heightDp = primary.height
-            }
-        }
-        if (widthDp <= 10f || heightDp <= 10f) {
-            val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0).toFloat()
-            val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0).toFloat()
-            if (minW > 10f && maxH > 10f) {
-                widthDp = minW
-                heightDp = maxH
-            }
-        }
-        if (widthDp <= 10f || heightDp <= 10f) return 540 to 540
-        val ratio = (widthDp / heightDp).coerceIn(0.65f, 1.50f)
-        val w = 540
-        val h = (w / ratio).roundToInt().coerceIn(360, 820)
-        return w to h
-    }
-
-    /**
-     * 3 重アクティビティリング型 2×2 ウィジェットを高精細 Bitmap で描画する。
-     * 外側リング: 歩数（青）/ 中間リング: 距離（紫）/ 内側リング: カロリー（赤）。
-     * 実セルのアスペクト比に合わせてカード外形を描き、内部リング・文字は等比（真円・正比率）で配置する。
+     * 3 重アクティビティリング型 2×2 ウィジェットを正方形 Bitmap（720×720）で描画する。
+     * ランチャーが縦長の枠を割り当てても、ImageView 側の fitCenter により常に正方形のカードが中央へ表示される。
+     * 参考デザイン: 左上に 3 重リング＋歩行者アイコン、右に色付き凡例、下に「現在値/目標」3 行、最下部に更新日時。
      */
     internal fun renderActivityRings2x2Bitmap(
         steps: Long,
@@ -460,55 +421,43 @@ internal object HealthStepWidgetUpdater {
         calorieGoal: Double,
         updatedAtText: String,
         isDark: Boolean,
-        overrideWidthPx: Int = 540,
-        overrideHeightPx: Int = 540,
     ): Bitmap {
-        val w = overrideWidthPx.coerceAtLeast(360)
-        val h = overrideHeightPx.coerceAtLeast(360)
-        val sz = 540
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val designSize = 540f
+        val outSize = 720
+        val bmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val unitScale = minOf(w, h).toFloat() / sz.toFloat()
-        val cardRadius = 92f * unitScale
-        val pad = 48f
-        val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
-        val bgColor = if (isDark) Color.parseColor("#FF141517") else Color.parseColor("#FFFFFFFF")
+        val scale = outSize / designSize
+        canvas.scale(scale, scale)
+
+        val cardRadius = 92f
+        val bgColor = if (isDark) Color.parseColor("#FF141416") else Color.parseColor("#FFFFFFFF")
         val borderColor = if (isDark) Color.argb(34, 255, 255, 255) else Color.argb(22, 15, 23, 42)
-        val trackColor = if (isDark) Color.parseColor("#FF2E3136") else Color.parseColor("#FFECEEF2")
-        val walkerColor = if (isDark) Color.parseColor("#FFF4F5F7") else Color.parseColor("#FF1F2937")
-        val labelColor = if (isDark) Color.argb(215, 244, 245, 247) else Color.argb(210, 31, 41, 55)
-        val secondaryColor = if (isDark) Color.argb(142, 244, 245, 247) else Color.argb(138, 31, 41, 55)
-        val mutedColor = if (isDark) Color.argb(118, 244, 245, 247) else Color.argb(118, 31, 41, 55)
+        val trackColor = if (isDark) Color.parseColor("#FF3A3A3D") else Color.parseColor("#FFE3E5EA")
+        val walkerColor = if (isDark) Color.parseColor("#FFFFFFFF") else Color.parseColor("#FF1F2937")
+        val updateColor = if (isDark) Color.argb(214, 235, 235, 240) else Color.argb(150, 31, 41, 55)
+        val stepsColor = if (isDark) Color.parseColor("#FF6DB5FF") else Color.parseColor("#FF2F7CF6")
+        val distColor = if (isDark) Color.parseColor("#FFCF84FF") else Color.parseColor("#FFA855F7")
+        val kcalColor = if (isDark) Color.parseColor("#FFF0675E") else Color.parseColor("#FFE5484D")
 
-        val stepsColor = if (isDark) Color.parseColor("#FF68B2FF") else Color.parseColor("#FF2563EB")
-        val distColor = if (isDark) Color.parseColor("#FFD18CFF") else Color.parseColor("#FF9333EA")
-        val kcalColor = if (isDark) Color.parseColor("#FFEB6859") else Color.parseColor("#FFDC2626")
-
-        // カード背景と極細リム（実セルの縦横比いっぱいに描画）
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
-        canvas.drawRoundRect(rect, cardRadius, cardRadius, bgPaint)
+        // カード背景と極細リム（正方形いっぱい）
+        val rect = RectF(0f, 0f, designSize, designSize)
+        canvas.drawRoundRect(rect, cardRadius, cardRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor })
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 2.4f * unitScale
+            strokeWidth = 2.4f
             color = borderColor
         }
-        canvas.drawRoundRect(RectF(1.2f, 1.2f, w - 1.2f, h - 1.2f), cardRadius, cardRadius, borderPaint)
+        canvas.drawRoundRect(RectF(1.2f, 1.2f, designSize - 1.2f, designSize - 1.2f), cardRadius, cardRadius, borderPaint)
 
-        // 内部コンテンツ（540×540 設計）を等比スケール＆中央配置してリングの真円と文字比率を維持
-        val contentSide = sz * unitScale
-        canvas.save()
-        canvas.translate((w - contentSide) / 2f, (h - contentSide) / 2f)
-        canvas.scale(unitScale, unitScale)
-
-        // 左上: 3 重アクティビティリング（リング間に明確な隙間を持たせ軽やかに描画）
-        val rcx = 156f
-        val rcy = 158f
+        // 左上: 3 重リング（太めの灰色トラック＋進捗の色弧）
+        val rcx = 150f
+        val rcy = 150f
+        val ringStroke = 20f
         val ringSpecs = listOf(
-            Triple(96f, (steps.toFloat() / stepGoal.coerceAtLeast(1L)).coerceIn(0f, 1f), stepsColor),
-            Triple(72f, (distanceMeters.toFloat() / distanceGoalMeters.coerceAtLeast(1.0).toFloat()).coerceIn(0f, 1f), distColor),
-            Triple(48f, (calories.toFloat() / calorieGoal.coerceAtLeast(1.0).toFloat()).coerceIn(0f, 1f), kcalColor),
+            Triple(91f, (steps.toFloat() / stepGoal.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f), stepsColor),
+            Triple(66f, (distanceMeters.toFloat() / distanceGoalMeters.coerceAtLeast(1.0).toFloat()).coerceIn(0f, 1f), distColor),
+            Triple(41f, (calories.toFloat() / calorieGoal.coerceAtLeast(1.0).toFloat()).coerceIn(0f, 1f), kcalColor),
         )
-        val ringStroke = 16.5f
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = ringStroke
@@ -524,93 +473,85 @@ internal object HealthStepWidgetUpdater {
             }
         }
 
-        // 中央の歩行者アイコン（ミニマルな幾何ストローク）
-        val wPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // リング中央の歩行者アイコン（白・太めのストローク）
+        val walkerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = walkerColor
             style = Paint.Style.FILL
         }
-        canvas.drawCircle(rcx + 4.5f, rcy - 19f, 5.4f, wPaint)
-        wPaint.style = Paint.Style.STROKE
-        wPaint.strokeWidth = 5.4f
-        wPaint.strokeCap = Paint.Cap.ROUND
-        wPaint.strokeJoin = Paint.Join.ROUND
-        val bodyPath = Path().apply {
-            moveTo(rcx + 1.5f, rcy - 8.5f)
-            lineTo(rcx - 3.5f, rcy + 6f)
-            lineTo(rcx + 7f, rcy + 14f)
-            lineTo(rcx + 9.5f, rcy + 25f)
-        }
-        canvas.drawPath(bodyPath, wPaint)
-        val backLeg = Path().apply {
-            moveTo(rcx - 3.5f, rcy + 6f)
-            lineTo(rcx - 11.5f, rcy + 23.5f)
-        }
-        canvas.drawPath(backLeg, wPaint)
-        val armPath = Path().apply {
-            moveTo(rcx - 11.5f, rcy - 0.5f)
-            lineTo(rcx + 1.5f, rcy - 7.5f)
-            lineTo(rcx + 11.5f, rcy + 1.5f)
-        }
-        canvas.drawPath(armPath, wPaint)
+        canvas.drawCircle(rcx + 5f, rcy - 21f, 6.6f, walkerPaint)
+        walkerPaint.style = Paint.Style.STROKE
+        walkerPaint.strokeWidth = 6.8f
+        walkerPaint.strokeCap = Paint.Cap.ROUND
+        walkerPaint.strokeJoin = Paint.Join.ROUND
+        canvas.drawPath(
+            Path().apply {
+                moveTo(rcx + 2f, rcy - 10f)
+                lineTo(rcx - 4f, rcy + 7f)
+                lineTo(rcx + 8f, rcy + 16f)
+                lineTo(rcx + 11f, rcy + 29f)
+            },
+            walkerPaint,
+        )
+        canvas.drawPath(
+            Path().apply {
+                moveTo(rcx - 4f, rcy + 7f)
+                lineTo(rcx - 14f, rcy + 27f)
+            },
+            walkerPaint,
+        )
+        canvas.drawPath(
+            Path().apply {
+                moveTo(rcx - 14f, rcy - 1f)
+                lineTo(rcx + 2f, rcy - 9f)
+                lineTo(rcx + 14f, rcy + 2f)
+            },
+            walkerPaint,
+        )
 
-        // 右上: 凡例（リング中心に垂直揃え、リログアイコン削除分の余白を活かす）
-        val mediumFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        // 右上: 凡例（ドットとラベルを同色で表示。リログアイコンは配置しない）
         val regularFace = Typeface.create("sans-serif", Typeface.NORMAL)
         val legendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 26f
+            textSize = 24f
             typeface = regularFace
-            color = labelColor
         }
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val legends = listOf(
-            "歩数" to stepsColor,
-            "距離" to distColor,
-            "カロリー" to kcalColor,
-        )
-        val legendBaselineStart = rcy - 46f + 9f
-        legends.forEachIndexed { idx, (label, col) ->
-            val ly = legendBaselineStart + idx * 46f
-            dotPaint.color = col
-            canvas.drawCircle(318f, ly - 8.5f, 8.5f, dotPaint)
-            canvas.drawText(label, 340f, ly, legendPaint)
+        val legends = listOf("歩数" to stepsColor, "距離" to distColor, "カロリー" to kcalColor)
+        legends.forEachIndexed { idx, (label, color) ->
+            val centerY = 73f + idx * 32f
+            dotPaint.color = color
+            canvas.drawCircle(302f, centerY, 10f, dotPaint)
+            legendPaint.color = color
+            canvas.drawText(label, 329f, centerY + 8.5f, legendPaint)
         }
 
-        // 下段: 主数値（大きく鮮明）＋分母・単位（控えめ）の 3 行構成
+        // 下段: 「現在値/目標＋単位」を各項目の色で大きく 3 行表示（はみ出し時は自動縮小）
         val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 46f
-            typeface = mediumFace
-            fontFeatureSettings = "tnum"
-        }
-        val denomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 26f
             typeface = regularFace
-            color = secondaryColor
-            fontFeatureSettings = "tnum"
         }
-        val distM = distanceMeters.roundToInt().coerceAtLeast(0)
-        val kcalVal = calories.roundToInt().coerceAtLeast(0)
-        val rows = listOf(
-            Triple("$steps", " / $stepGoal 歩", stepsColor),
-            Triple("$distM", " / ${distanceGoalMeters.roundToInt()} m", distColor),
-            Triple("$kcalVal", " / ${calorieGoal.roundToInt()} kcal", kcalColor),
+        val maxValueWidth = designSize - 45f - 28f
+        val valueLines = listOf(
+            "${steps.coerceAtLeast(0L)}/${stepGoal.coerceAtLeast(1L)} 歩" to stepsColor,
+            "${distanceMeters.roundToInt().coerceAtLeast(0)}/${distanceGoalMeters.roundToInt()}m" to distColor,
+            "${calories.roundToInt().coerceAtLeast(0)}/${calorieGoal.roundToInt()}kcal" to kcalColor,
         )
-        rows.forEachIndexed { idx, (valueText, denomText, col) ->
-            val baseY = 324f + idx * 58f
-            valuePaint.color = col
-            canvas.drawText(valueText, pad, baseY, valuePaint)
-            val valWidth = valuePaint.measureText(valueText)
-            canvas.drawText(denomText, pad + valWidth, baseY, denomPaint)
+        val valueBaselines = floatArrayOf(321f, 375f, 430f)
+        valueLines.forEachIndexed { idx, (text, color) ->
+            valuePaint.color = color
+            valuePaint.textSize = 47f
+            while (valuePaint.measureText(text) > maxValueWidth && valuePaint.textSize > 26f) {
+                valuePaint.textSize -= 1f
+            }
+            canvas.drawText(text, 45f, valueBaselines[idx], valuePaint)
         }
 
-        // 最下部: 最終更新日時（秒を省き短く端正に）
+        // 最下部: 更新日時（秒まで表示）
         val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 22f
+            textSize = 25f
             typeface = regularFace
-            color = mutedColor
+            color = updateColor
             fontFeatureSettings = "tnum"
         }
-        canvas.drawText("更新 $updatedAtText", pad, 492f, timePaint)
-        canvas.restore()
+        canvas.drawText("更新 $updatedAtText", 45f, 491f, timePaint)
 
         return bmp
     }

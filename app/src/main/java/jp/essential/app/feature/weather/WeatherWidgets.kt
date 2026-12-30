@@ -54,8 +54,8 @@ internal enum class WeatherWidgetKind(
     /** 4×2 週間予報（現在気温・5 日間横並び予報）。 */
     WeeklyMedium(widthPx = 920, heightPx = 430, cornerRadiusPx = 72f, layoutRes = R.layout.widget_weather_canvas_weekly),
 
-    /** 2×2 コンパクト現在天気（都市名・大気温・天候背景・状態/AQI）。 */
-    Compact2x2(widthPx = 450, heightPx = 450, cornerRadiusPx = 72f, layoutRes = R.layout.widget_weather_canvas_compact),
+    /** 2×2 コンパクト現在天気（都市名・大気温・天候背景・状態）。縦長枠でも常に正方形カードを中央表示するため正方形 Bitmap で描画する。 */
+    Compact2x2(widthPx = 620, heightPx = 620, cornerRadiusPx = 99f, layoutRes = R.layout.widget_weather_canvas_compact),
 
     /** 4×1 スリムミニバー（現在気温・都市名・状態・大アイコン）。 */
     Slim4x1(widthPx = 920, heightPx = 210, cornerRadiusPx = 64f, layoutRes = R.layout.widget_weather_canvas_slim),
@@ -279,7 +279,12 @@ internal object WeatherWidgetUpdater {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         appWidgetIds.forEach { widgetId ->
-            val (renderW, renderH) = resolveWidgetRenderSize(manager, widgetId, kind)
+            // 2×2 はランチャー枠の縦横比に関わらず正方形で描き、ImageView の fitCenter で中央表示して縦長化を防ぐ。
+            val (renderW, renderH) = if (kind == WeatherWidgetKind.Compact2x2) {
+                kind.widthPx to kind.heightPx
+            } else {
+                resolveWidgetRenderSize(manager, widgetId, kind)
+            }
             val bitmap = WeatherWidgetRenderer.renderWidgetBitmap(
                 context = appContext,
                 kind = kind,
@@ -593,7 +598,7 @@ internal object WeatherWidgetRenderer {
                 val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
                     strokeWidth = unit * 0.045f
-                    color = Color.argb(if (condition == WeatherCondition.Clear) 28 else 20, 255, 246, 220)
+                    color = Color.argb(if (condition == WeatherCondition.Clear) 16 else 12, 255, 246, 220)
                 }
                 canvas.drawCircle(sunX, sunY, haloR, haloPaint)
 
@@ -612,7 +617,7 @@ internal object WeatherWidgetRenderer {
                 val cirrusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.ROUND
-                    color = Color.argb(if (timeOfDay == SkyTimeOfDay.Day) 44 else 52, 255, 252, 248)
+                    color = Color.argb(if (timeOfDay == SkyTimeOfDay.Day) 20 else 26, 255, 252, 248)
                 }
                 for (k in 0..2) {
                     val yBase = h * (0.12f + k * 0.14f)
@@ -971,28 +976,29 @@ internal object WeatherWidgetRenderer {
     ) {
         val unit = minOf(w, h)
         val s = unit / 450f
-        val padX = 40f * s
+        val padX = 42f * s
         val padTop = 36f * s
-        val padBottom = 40f * s
+        val maxTextWidth = w - padX * 2f
 
         // 下部テキストの可読性を保つ控えめな保護グラデーション（背景の雲・空を邪魔しない薄さ）
         val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                0f, h * 0.58f, 0f, h,
-                intArrayOf(Color.TRANSPARENT, Color.argb(64, 18, 32, 62)),
+                0f, h * 0.52f, 0f, h,
+                intArrayOf(Color.TRANSPARENT, Color.argb(78, 14, 26, 56)),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawRect(0f, h * 0.58f, w, h, scrimPaint)
+        canvas.drawRect(0f, h * 0.52f, w, h, scrimPaint)
 
-        val cityPaint = textPaint(36f * s, Color.WHITE, sansMedium, shadow = true)
-        val cityY = padTop + 40f * s
+        // 上段: 地名（現在地設定時は矢印アイコンを併記）
+        val cityPaint = textPaint(40f * s, Color.WHITE, sansMedium, shadow = true)
+        val cityY = padTop + 44f * s
         canvas.drawText(city.name, padX, cityY, cityPaint)
         if (city.isCurrentLocation) {
-            val arrowX = padX + cityPaint.measureText(city.name) + 10f * s
-            val arrowSize = 24f * s
-            val arrowY = cityY - arrowSize * 0.88f
+            val arrowSize = 26f * s
+            val arrowX = padX + cityPaint.measureText(city.name) + 12f * s
+            val arrowY = cityY - arrowSize * 0.90f
             val arrowPath = Path().apply {
                 moveTo(arrowX + arrowSize * 0.88f, arrowY + arrowSize * 0.12f)
                 lineTo(arrowX + arrowSize * 0.10f, arrowY + arrowSize * 0.48f)
@@ -1007,16 +1013,21 @@ internal object WeatherWidgetRenderer {
             canvas.drawPath(arrowPath, arrowPaint)
         }
 
+        // 中段: 現在気温（大きく）
         val tempText = snapshot?.let { "${it.currentTempC.roundToInt()}°" } ?: "--°"
-        canvas.drawText(tempText, padX, cityY + 138f * s, textPaint(128f * s, Color.WHITE, sansLight, shadow = true))
+        canvas.drawText(tempText, padX, cityY + 150f * s, textPaint(140f * s, Color.WHITE, sansLight, shadow = true))
 
+        // 下段: 天気状態を大きく太めに表示（長い名称は幅に合わせて自動縮小）。大気質の良好/不良表示は出さない。
         val condLabel = snapshot?.condition?.label ?: "取得待ち"
-        val aqiLabel = snapshot?.airQuality?.label
-        val statusLine = if (aqiLabel != null) "$condLabel  $aqiLabel" else condLabel
+        val condPaint = textPaint(52f * s, Color.WHITE, sansMedium, shadow = true)
+        while (condPaint.measureText(condLabel) > maxTextWidth && condPaint.textSize > 28f * s) {
+            condPaint.textSize -= 1f
+        }
+        canvas.drawText(condLabel, padX, h * 0.775f, condPaint)
+
         val today = snapshot?.daily?.firstOrNull()
         val hiLo = if (today != null) "${today.maxTempC.roundToInt()}°/${today.minTempC.roundToInt()}°" else "--°/--°"
-        canvas.drawText(statusLine, padX, h - padBottom - 40f * s, textPaint(27f * s, Color.argb(240, 255, 255, 255), sansMedium, shadow = true))
-        canvas.drawText(hiLo, padX, h - padBottom, textPaint(27f * s, Color.argb(214, 255, 255, 255), sansRegular, shadow = true))
+        canvas.drawText(hiLo, padX, h * 0.905f, textPaint(38f * s, Color.argb(235, 255, 255, 255), sansRegular, shadow = true))
     }
 
     /** 上面ハイライトと下面シャドウを重ねて、立体感のある自然なモクモク雲クラスターを描画する。 */

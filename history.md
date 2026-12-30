@@ -13948,3 +13948,20 @@ extFullMoonLabel を追加し、computeMoonPhaseInfo で月齢に応じた伝統
   - Photodesk / Videodesk / Lightdesk のバックアップ後削除によるアプリ軽量化、位置情報低電力化・ウィジェット2時間周期同期
   - 天気全5種＋Health 2×2歩数計ウィジェットの実アスペクト比対応（HyperOS 4 等での縦伸び完全解消）および天候×時間帯リッチ背景刷新
 - **検証**: :app:testDebugUnitTest -PDEV_ABI=x86_64 全 PASS（46s）。
+## 追補114 (2026-12-30): 2×2 ウィジェットの縦長解消（天気・歩数計）＋天気の状態表示拡大＋歩数計を参考画像どおりに再現
+- **原因（Xiaomi 17 Ultra / HyperOS 4 実機写真）**: ランチャーが割り当てる 2×2 枠は縦長（約 480×555）で、純正は正方形（480×480）。前回は絵をこの縦長枠いっぱいに広げていたため、形が縦長のままだった。
+- **対応**:
+  - WeatherWidgets.kt: Compact2x2 を 620×620 の正方形 Bitmap で描画し、枠の縦横比に関わらず常に正方形カードを描く。大気質の「良好／不良」表示を削除し、天気状態（晴れ時々曇り等）を 52 ポイント相当の大きさで表示（長い名称は自動縮小）、気温は 140、最高/最低は 38 に拡大。巻雲と暈の線を薄くして自然に調整。
+  - HealthStepWidget.kt: 2×2 歩数計を参考画像どおりに再描画（左上に灰色トラックの三重リング＋白い歩行者、右に同色の凡例、下に「現在値/目標 歩・m・kcal」を各色で大きく 3 行、最下部に「更新 MM月dd日 HH:mm:ss」）。リログアイコンは配置しない。720×720 の正方形 Bitmap で描画。前回追加した esolve2x2RenderSize と縦長追従処理は撤去。
+  - レイアウト 4 ファイル（widget_weather_canvas_compact、widget_health_steps_2x2 系 3 種）の scaleType を itXY から itCenter に変更し、枠が縦長でも正方形カードを中央に表示。
+  - ウィジェット選択画面のプレビュー画像 4 枚（天気 2×2、歩数計 2×2 の自動/ダーク/ライト）を新デザインの実描画へ差し替え。
+- **検証**: :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest 成功、WeatherWidgetRenderTest OK（実描画 PNG を目視確認）。APK SHA-256 (pp-x86_64-debug.apk): 4C4DC138586A68C4B22EA140F6298475F45BDB604771134E30F059172CAB4678。
+- **未確認**: Xiaomi 17 Ultra 実機での配置後の見え方（エミュレーターでは HyperOS 固有のセル比率を再現できない）。GitHub への commit / push は未実施。
+## 追補115 (2026-12-30): v0.9.4.beta3（versionCode=56, versionName="0.9.4-beta.3", tag=v0.9.4-beta.3）リリース
+- **バージョン**: ersionCode = 56, ersionName = "0.9.4-beta.3"（アプリ内表示:  .9.4.beta3、GitHub タグ: 0.9.4-beta.3）
+- **主な含まれる変更（追補114）**:
+  - 天気 2×2 ウィジェットを常に正方形（620×620 + itCenter）で中央描画し、HyperOS 4 等での縦長化を解消
+  - 天気 2×2 の大気質「良好／不良」表示を削除し、天気状態・気温・最高/最低を大きく明瞭に表示（巻雲と暈の線も自然に調整）
+  - 歩数計 2×2 ウィジェットを正方形（720×720 + itCenter）で参考画像どおりに再設計（三重リング＋歩行者アイコン＋同色凡例＋3行数値＋秒付き更新日時、リログボタンなし）
+  - ウィジェット選択画面のプレビュー画像 4 枚を新デザインへ差し替え
+- **検証**: :app:testDebugUnitTest -PDEV_ABI=x86_64 全 PASS（36s）。
