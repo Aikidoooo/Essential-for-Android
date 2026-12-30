@@ -29,9 +29,15 @@ require(
 }
 val accountHost: String = accountUri.host
     ?: error("ACCOUNT_ORIGIN からホスト名を抽出できません。")
-// HyperOS向けの検証・配布はarm64に限定する。
+// HyperOS向けの検証・配布はarm64に限定する。開発時に -PDEV_ABI=x86_64 等を指定すれば単一ABIのみ高速ビルド可能。
 val hyperOsPackage = providers.gradleProperty("HYPEROS_PACKAGE").orElse("false").get().toBooleanStrict()
-val supportedAbis = if (hyperOsPackage) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+val devAbi = providers.gradleProperty("DEV_ABI").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val supportedAbis = when {
+    hyperOsPackage -> listOf("arm64-v8a")
+    devAbi != null -> listOf(devAbi)
+    else -> listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+}
+val singleAbiBuild = hyperOsPackage || devAbi != null
 val filmSherpaRelease = providers.gradleProperty("filmSherpaRelease").orNull == "true"
 val filmSherpaReleaseAcceptance = providers.gradleProperty("filmSherpaReleaseAcceptance").orNull == "true"
 require(!filmSherpaReleaseAcceptance || filmSherpaRelease) { "字幕のRelease受入には filmSherpaRelease=true が必要です。" }
@@ -45,8 +51,8 @@ android {
         applicationId = "jp.essential.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "0.9.4-beta.1"
+        versionCode = 55
+        versionName = "0.9.4-beta.2"
         buildConfigField("boolean", "IS_XIAOMI_PACKAGE", hyperOsPackage.toString())
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "ACCOUNT_ORIGIN", "\"$accountOrigin\"")
@@ -58,7 +64,7 @@ android {
 
         ndk {
             // universalなしのABI splitとndkフィルターはAGPで競合する。
-            if (!hyperOsPackage) abiFilters += supportedAbis
+            if (!singleAbiBuild) abiFilters += supportedAbis
         }
     }
 
@@ -67,7 +73,7 @@ android {
             isEnable = true
             reset()
             include(*supportedAbis.toTypedArray())
-            isUniversalApk = !hyperOsPackage
+            isUniversalApk = !singleAbiBuild
         }
     }
 

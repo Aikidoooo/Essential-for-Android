@@ -28,12 +28,15 @@ internal object WeatherSkyShader {
         uniform float uCloudCoverage;
         uniform float uCloudDensity;
         uniform float uCloudHeightBias;
+        uniform float uCloudEntranceOffset;
         uniform float uSunIntensity;
+        uniform float uSunHaloReveal;
         uniform float2 uSunPos;
         uniform float3 uSunColor;
         uniform float uRayStrength;
         uniform float uFlareStrength;
         uniform float uTwilightStrength;
+        uniform float uCirrusStrength;
         uniform float uFogStrength;
         uniform float uMilkyWayStrength;
         uniform float uMoonIntensity;
@@ -91,7 +94,7 @@ internal object WeatherSkyShader {
 
         float cloudNear(float2 uv, float depthScale, float speed, float timeOffset, float coverage) {
             float2 p = float2((uv.x - 0.5) * depthScale * 1.9, (uv.y + uCloudHeightBias) * depthScale * 1.7);
-            p.x += uTime * speed + timeOffset;
+            p.x += uTime * speed + timeOffset + uCloudEntranceOffset * 1.35;
             float w1 = fbm3(p * 0.62 + float2(uTime * speed * 0.18, 1.4)) - 0.5;
             float w2 = fbm3(p * 0.62 + float2(-2.3, uTime * speed * 0.14 + 0.8)) - 0.5;
             float base = fbm4(p + float2(w1 * 1.55, w2 * 1.25));
@@ -100,7 +103,7 @@ internal object WeatherSkyShader {
 
         float cloudFar(float2 uv, float depthScale, float speed, float timeOffset, float coverage) {
             float2 p = float2((uv.x - 0.5) * depthScale * 1.8, (uv.y + uCloudHeightBias) * depthScale * 1.6);
-            p.x += uTime * speed + timeOffset;
+            p.x += uTime * speed + timeOffset + uCloudEntranceOffset * 0.90;
             float w = fbm3(p * 0.55 + float2(-0.8, 1.3)) - 0.5;
             float base = fbm3(p + float2(w * 1.1 + 0.5, -w * 0.85 - 0.3));
             return smoothstep(coverage, coverage + 0.38, base);
@@ -155,7 +158,7 @@ internal object WeatherSkyShader {
             if (uSunIntensity > 0.001) {
                 float twDim = mix(1.0, 0.64, uTwilightStrength);
                 float glare = (0.011 / (sunDist * sunDist * 28.0 + 0.026)) * 0.34 * twDim;
-                float wideHalo = exp(-sunDist * 2.8) * 0.16 * twDim;
+                float wideHalo = exp(-sunDist * 2.6) * 0.14 * twDim;
                 float midCorona = exp(-sunDist * 9.0) * 0.22 * twDim;
                 float tightCorona = exp(-sunDist * 22.0) * 0.36;
                 sky += uSunColor * (wideHalo + midCorona) * uSunIntensity;
@@ -169,10 +172,17 @@ internal object WeatherSkyShader {
                 }
 
                 // 加算ベースの純白〜淡金の太陽芯（オレンジの輪っかが出ないようにする）
-                float coreR = 0.030;
-                float coreSoft = exp(-(sunDist * sunDist) / (coreR * coreR * 0.58));
-                float coreCrisp = smoothstep(coreR * 1.10, coreR * 0.30, sunDist);
-                sky += float3(1.0, 0.985, 0.94) * (coreCrisp * 0.72 + coreSoft * 0.46) * uSunIntensity;
+                float coreR = 0.026;
+                float coreSoft = exp(-(sunDist * sunDist) / (coreR * coreR * 0.80));
+                float coreCrisp = smoothstep(coreR * 1.55, coreR * 0.12, sunDist);
+                sky += float3(1.0, 0.985, 0.94) * (coreCrisp * 0.42 + coreSoft * 0.50) * uSunIntensity;
+
+                // 巻層雲越しに見える、ごく淡い 22° 暈（かさ）。起動モーションでは中心から滑らかに広がる。
+                if (uCirrusStrength > 0.001) {
+                    float haloRadius = mix(0.18, 0.25, uSunHaloReveal);
+                    float ringD = (sunDist - haloRadius) / 0.055;
+                    sky += float3(0.60, 0.66, 0.95) * exp(-(ringD * ringD)) * 0.065 * uSunIntensity * uSunHaloReveal * uCirrusStrength;
+                }
 
                 if (uRayStrength > 0.001) {
                     float ang = atan(toSun.y + 0.0001, toSun.x + 0.0001);
@@ -268,6 +278,18 @@ internal object WeatherSkyShader {
                 sky = mix(sky, nearColor, clamp(dNear * layerFade * uCloudDensity * 0.92, 0.0, 0.96));
             }
 
+            // 4.5) 巻雲（すじ雲）: 上空に斜めに流れる繊細な筋状の薄雲（起動時は横方向へ滑らかに滑り込む）
+            if (uCirrusStrength > 0.001) {
+                float2 cp = float2((uv.x - 0.5) * aspect * 0.95 + uv.y * 0.62, uv.y * 4.6 - (uv.x - 0.5) * 1.05);
+                float driftX = uCloudEntranceOffset * 0.85;
+                float streakA = fbm3(float2(cp.x * 0.85 + uTime * 0.012 + driftX, cp.y * 3.6 + 1.3));
+                float streakB = fbm3(float2(cp.x * 1.55 - uTime * 0.008 + driftX * 1.15 + 3.1, cp.y * 5.4 + 0.4));
+                float streak = smoothstep(0.53, 0.74, streakA * 0.62 + streakB * 0.46);
+                float cirrusMask = smoothstep(0.66, 0.08, uv.y) * (0.55 + 0.45 * exp(-sunDist * 1.6));
+                float3 cirrusColor = mix(float3(0.80, 0.85, 0.97), float3(1.0, 0.98, 0.95), exp(-sunDist * 2.6));
+                sky = mix(sky, cirrusColor, clamp(streak * cirrusMask * 0.34 * uCirrusStrength, 0.0, 0.5));
+            }
+
             // 5) 3D ボリューメトリック渦霧・雲海
             if (uFogStrength > 0.001) {
                 float2 fUv1 = float2(uv.x * 3.8 + uTime * 0.20, uv.y * 5.2);
@@ -305,6 +327,15 @@ internal object WeatherSkyShader {
         dayProgress: Float? = null,
         nightProgress: Float? = null,
         moonIntensity: Float = 0f,
+        sunReveal: Float = 1f,
+        sunHaloReveal: Float = 1f,
+        sunOffsetX: Float = 0f,
+        sunOffsetY: Float = 0f,
+        moonOffsetX: Float = 0f,
+        moonOffsetY: Float = 0f,
+        cloudReveal: Float = 1f,
+        cloudEntranceOffset: Float = 0f,
+        milkyWayReveal: Float = 1f,
     ) {
         val cloudCoverage = when (condition) {
             WeatherCondition.Clear -> when (timeOfDay) {
@@ -386,6 +417,20 @@ internal object WeatherSkyShader {
             }
         } else 0.0f
 
+        val cirrusStrength = when (timeOfDay) {
+            SkyTimeOfDay.Day -> when (condition) {
+                WeatherCondition.Clear -> 1.0f
+                WeatherCondition.PartlyCloudy -> 0.75f
+                else -> 0.0f
+            }
+            SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> when (condition) {
+                WeatherCondition.Clear -> 0.55f
+                WeatherCondition.PartlyCloudy -> 0.40f
+                else -> 0.0f
+            }
+            SkyTimeOfDay.Night -> 0.0f
+        }
+
         val fogStrength = when (condition) {
             WeatherCondition.Fog -> 1.0f
             WeatherCondition.Drizzle -> 0.34f
@@ -398,10 +443,9 @@ internal object WeatherSkyShader {
         else if (timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.PartlyCloudy) 0.42f
         else 0.0f
 
-        // uTime を長周期のまま丸めて、長時間表示時のモバイル GPU 浮動小数点精度低下を防止。
-        val wrappedTime = timeSeconds % 628.3185f
+        // 単調増加する連続時間をそのまま渡し、長時間放置でも雲や巻雲が一気に巻き戻る（ジャンプする）現象を完全に防止する。
         shader.setFloatUniform("uResolution", width.coerceAtLeast(1f), height.coerceAtLeast(1f))
-        shader.setFloatUniform("uTime", wrappedTime)
+        shader.setFloatUniform("uTime", timeSeconds)
         shader.setFloatUniform("uSkyTop", palette.top.red, palette.top.green, palette.top.blue)
         shader.setFloatUniform("uSkyMid", palette.middle.red, palette.middle.green, palette.middle.blue)
         shader.setFloatUniform("uSkyBottom", palette.bottom.red, palette.bottom.green, palette.bottom.blue)
@@ -409,19 +453,22 @@ internal object WeatherSkyShader {
         shader.setFloatUniform("uCloudLit", palette.cloudTopTint.red, palette.cloudTopTint.green, palette.cloudTopTint.blue)
         shader.setFloatUniform("uCloudShadow", palette.cloudBottomTint.red, palette.cloudBottomTint.green, palette.cloudBottomTint.blue)
         shader.setFloatUniform("uCloudCoverage", cloudCoverage)
-        shader.setFloatUniform("uCloudDensity", cloudDensity)
+        shader.setFloatUniform("uCloudDensity", cloudDensity * cloudReveal)
         shader.setFloatUniform("uCloudHeightBias", if (condition in setOf(WeatherCondition.Thunderstorm, WeatherCondition.Rain, WeatherCondition.Showers)) 0.04f else 0.0f)
-        shader.setFloatUniform("uSunIntensity", sunIntensity)
-        shader.setFloatUniform("uSunPos", sunX, sunY)
+        shader.setFloatUniform("uCloudEntranceOffset", cloudEntranceOffset)
+        shader.setFloatUniform("uSunIntensity", sunIntensity * sunReveal)
+        shader.setFloatUniform("uSunHaloReveal", sunHaloReveal)
+        shader.setFloatUniform("uSunPos", sunX + sunOffsetX, sunY + sunOffsetY)
         shader.setFloatUniform("uSunColor", sunColor.red, sunColor.green, sunColor.blue)
-        shader.setFloatUniform("uRayStrength", rayStrength)
-        shader.setFloatUniform("uFlareStrength", flareStrength)
+        shader.setFloatUniform("uRayStrength", rayStrength * sunHaloReveal)
+        shader.setFloatUniform("uFlareStrength", flareStrength * sunHaloReveal)
         shader.setFloatUniform("uTwilightStrength", twilightStrength)
-        shader.setFloatUniform("uFogStrength", fogStrength)
+        shader.setFloatUniform("uCirrusStrength", cirrusStrength * cloudReveal)
+        shader.setFloatUniform("uFogStrength", fogStrength * cloudReveal)
         val (moonX, moonY) = computeMoonOrbitPosition(nightProgress ?: 0.58f)
-        shader.setFloatUniform("uMilkyWayStrength", milkyWayStrength)
+        shader.setFloatUniform("uMilkyWayStrength", milkyWayStrength * milkyWayReveal)
         shader.setFloatUniform("uMoonIntensity", moonIntensity)
-        shader.setFloatUniform("uMoonPos", moonX, moonY)
+        shader.setFloatUniform("uMoonPos", moonX + moonOffsetX, moonY + moonOffsetY)
         shader.setFloatUniform("uLightningIntensity", lightningIntensity)
         shader.setFloatUniform("uLightningPos", lightningX, lightningY)
     }

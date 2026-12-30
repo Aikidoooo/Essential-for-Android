@@ -71,6 +71,7 @@ object WeatherBackdropState {
     )
     var celestialAlpha by mutableStateOf(1f)
     var moonAgeDays by mutableStateOf(computeMoonPhaseInfo(System.currentTimeMillis()).ageDays)
+    var isSouthernHemisphere by mutableStateOf(false)
     var dayProgress by mutableStateOf<Float?>(null)
     var nightProgress by mutableStateOf<Float?>(null)
 
@@ -85,7 +86,8 @@ object WeatherBackdropState {
 internal fun computeSunOrbitPosition(dayProgress: Float): Pair<Float, Float> {
     val p = dayProgress.coerceIn(0f, 1f)
     val x = 0.24f + p * 0.62f
-    val y = 0.39f - sin(p * PI).toFloat() * 0.25f
+    // Xiaomi 天気に合わせ、南中時は画面最上部（ステータスバー直下）まで太陽が昇る。
+    val y = 0.39f - sin(p * PI).toFloat() * 0.33f
     return x to y
 }
 
@@ -227,17 +229,18 @@ fun resolveWeatherSkyPalette(
     }
     WeatherCondition.Clear, WeatherCondition.PartlyCloudy -> when (timeOfDay) {
         SkyTimeOfDay.Day -> WeatherSkyPalette(
-            top = Color(0xFF0F4C9E),
-            middle = Color(0xFF2A7EE0),
-            bottom = Color(0xFF78BEF7),
-            cardSurface = Color(0xFF0E2F5C).copy(alpha = 0.56f),
-            cardBorder = Color.White.copy(alpha = 0.18f),
+            // Xiaomi 天気の晴天（青紫がかった深い空 → 下方ほど淡いペリウィンクル）に合わせる。
+            top = Color(0xFF45569B),
+            middle = Color(0xFF4863AE),
+            bottom = Color(0xFF7C9DD9),
+            cardSurface = Color(0xFF2B4290).copy(alpha = 0.30f),
+            cardBorder = Color.White.copy(alpha = 0.20f),
             accent = Color(0xFFFFD873),
-            cloudTopTint = Color(0xFFFFFFFF),
-            cloudBottomTint = Color(0xFF96C0EB),
+            cloudTopTint = Color(0xFFE6EAF8),
+            cloudBottomTint = Color(0xFF8C9BCC),
             cloudAlpha = if (condition == WeatherCondition.PartlyCloudy) 0.74f else 0.36f,
-            ambientGlow = Color(0xFFFFECA8).copy(alpha = 0.38f),
-            horizonGlow = Color(0xFFA8DCFF).copy(alpha = 0.38f),
+            ambientGlow = Color(0xFFFFF6E0).copy(alpha = 0.34f),
+            horizonGlow = Color(0xFF1F2A55).copy(alpha = 0.30f),
         )
         SkyTimeOfDay.Dawn -> WeatherSkyPalette(
             top = Color(0xFF152556),
@@ -377,11 +380,50 @@ internal fun WeatherAtmosphereBackground(
         else -> if (lightweightGlass) 140L else 90L
     }
 
-    val clock = rememberDecorativePhase(
-        durationMillis = 60_000,
-        enabled = motionEnabled && overridePhase == null,
-        frameIntervalMillis = particleIntervalMs,
-    )
+    // 単調増加する連続クロック（60秒での巻き戻りを完全に廃止し、長時間放置でも雲が一切ジャンプしないシームレスループを実現）。
+    val continuousSecondsState = remember { mutableStateOf(0f) }
+    androidx.compose.runtime.LaunchedEffect(motionEnabled, overridePhase, particleIntervalMs) {
+        if (!motionEnabled || overridePhase != null) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        var lastEmitNanos = 0L
+        val intervalNanos = particleIntervalMs * 1_000_000L
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { frameNanos ->
+                if (lastFrameNanos == 0L) {
+                    lastFrameNanos = frameNanos
+                    lastEmitNanos = frameNanos
+                    return@withFrameNanos
+                }
+                if (frameNanos - lastEmitNanos >= intervalNanos) {
+                    val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.0, 0.25).toFloat()
+                    continuousSecondsState.value += dtSec
+                    lastFrameNanos = frameNanos
+                    lastEmitNanos = frameNanos
+                }
+            }
+        }
+    }
+
+    // Xiaomi 天気アプリ起動時のように、左下（温度の左上あたり）から太陽・月が円弧を描いて出現し、
+    // 太陽・月が収束するころから雲が従来の約 1/3 の速度でゆったり浮かび上がる起動モーション。
+    // テスト静止画（overridePhase != null）では即座に 1f として既存描画検証との互換を維持する。
+    val entranceAnim = remember { androidx.compose.animation.core.Animatable(if (overridePhase != null) 1f else 0f) }
+    androidx.compose.runtime.LaunchedEffect(motionEnabled, condition, timeOfDay, overridePhase) {
+        if (overridePhase != null) {
+            entranceAnim.snapTo(1f)
+        } else if (motionEnabled) {
+            entranceAnim.snapTo(0f)
+            entranceAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = 3900,
+                    easing = androidx.compose.animation.core.LinearEasing,
+                ),
+            )
+        } else {
+            entranceAnim.snapTo(0f)
+        }
+    }
 
     val skyShader = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -521,20 +563,68 @@ internal fun WeatherAtmosphereBackground(
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        val t = overridePhase ?: clock.value
+        val elapsedSec = overridePhase?.let { it * 60f } ?: continuousSecondsState.value
+        val t = overridePhase ?: ((elapsedSec / 60f) % 1f)
         val native = drawContext.canvas.nativeCanvas
         val celestialFactor = celestialAlpha.coerceIn(0f, 1f)
+        val entrance = if (overridePhase != null) 1f else entranceAnim.value.coerceIn(0f, 1f)
+
+        // 各要素の独立イージング:
+        // - 太陽・月: 0.08s〜1.17s で左下（温度の左上あたり）から上方へ膨らむ円弧を描いて定位置へ出現
+        // - 雲: 太陽・月が出現し終わるころ（約 0.94s）から開始し、約 2.96s（従来の約 1/3 速度）でゆったり表示
+        val sunRaw = ((entrance - 0.02f) / 0.28f).coerceIn(0f, 1f)
+        val sunInv = 1f - sunRaw
+        val sunArc = 1f - sunInv * sunInv * sunInv * sunInv
+        val sunReveal = smoothstep(0.02f, 0.22f, entrance)
+        val sunHaloRaw = ((entrance - 0.12f) / 0.24f).coerceIn(0f, 1f)
+        val sunHaloInv = 1f - sunHaloRaw
+        val sunHaloReveal = 1f - sunHaloInv * sunHaloInv * sunHaloInv
+
+        val moonRaw = ((entrance - 0.03f) / 0.28f).coerceIn(0f, 1f)
+        val moonInv = 1f - moonRaw
+        val moonArc = 1f - moonInv * moonInv * moonInv * moonInv
+        val moonReveal = smoothstep(0.03f, 0.24f, entrance)
+        val starReveal = smoothstep(0.02f, 0.24f, entrance)
+
+        val cloudRaw = ((entrance - 0.24f) / 0.76f).coerceIn(0f, 1f)
+        val cloudInv = 1f - cloudRaw
+        val cloudEase = 1f - cloudInv * cloudInv * cloudInv
+        val cloudReveal = cloudEase
+        val cloudEntranceOffset = -(1f - cloudEase) * 0.62f
 
         val (lightningIntensity, lightningX, lightningY) = computeLightningState(t, isThunder)
         onLightningFlash?.invoke(lightningIntensity)
 
+        val activeDayProgress = dayProgress ?: WeatherBackdropState.dayProgress
+        val (targetSunX, targetSunY) = if (activeDayProgress != null) {
+            computeSunOrbitPosition(activeDayProgress)
+        } else {
+            when (timeOfDay) {
+                SkyTimeOfDay.Dawn -> computeSunOrbitPosition(0.06f)
+                SkyTimeOfDay.Dusk -> computeSunOrbitPosition(0.94f)
+                else -> computeSunOrbitPosition(0.58f)
+            }
+        }
+        // 左下（温度の左上あたり: x=0.13, y=0.25）から円弧を描いて定位置へ収束するオフセットを算出
+        val arcStartX = 0.13f
+        val arcStartY = 0.25f
+        val sunCurX = arcStartX + (targetSunX - arcStartX) * sunArc
+        val sunCurY = arcStartY + (targetSunY - arcStartY) * sunArc - sin(sunArc * PI).toFloat() * 0.095f
+        val sunOffsetX = sunCurX - targetSunX
+        val sunOffsetY = sunCurY - targetSunY
+
         val activeNightProgress = nightProgress ?: WeatherBackdropState.nightProgress ?: 0.58f
         val (moonFracX, moonFracY) = computeMoonOrbitPosition(activeNightProgress)
-        val moonX = w * moonFracX
-        val moonY = h * moonFracY
-        val moonDrawSize = w * 0.205f
-        val shaderMoonIntensity = if (showMoon && celestialFactor > 0.01f) {
-            (if (condition == WeatherCondition.PartlyCloudy) 0.72f else 1.0f) * celestialFactor
+        val moonCurX = arcStartX + (moonFracX - arcStartX) * moonArc
+        val moonCurY = arcStartY + (moonFracY - arcStartY) * moonArc - sin(moonArc * PI).toFloat() * 0.095f
+        val moonOffsetX = moonCurX - moonFracX
+        val moonOffsetY = moonCurY - moonFracY
+        val moonX = w * moonCurX
+        val moonY = h * moonCurY
+        val moonDrawSize = w * 0.205f * (0.86f + 0.14f * moonArc)
+        val moonActiveFactor = celestialFactor * moonReveal
+        val shaderMoonIntensity = if (showMoon && moonActiveFactor > 0.01f) {
+            (if (condition == WeatherCondition.PartlyCloudy) 0.72f else 1.0f) * moonActiveFactor
         } else 0f
 
         // 1) AGSL 3D シェーダーをネストせずに単一 Canvas へ直接描画（月光・太陽の大気散乱も一体計算）
@@ -543,16 +633,25 @@ internal fun WeatherAtmosphereBackground(
                 shader = skyShader,
                 width = w,
                 height = h,
-                timeSeconds = t * 6.0f,
+                timeSeconds = elapsedSec * 0.1f,
                 condition = condition,
                 timeOfDay = timeOfDay,
                 palette = palette,
                 lightningIntensity = lightningIntensity,
                 lightningX = lightningX,
                 lightningY = lightningY,
-                dayProgress = dayProgress ?: WeatherBackdropState.dayProgress,
+                dayProgress = activeDayProgress,
                 nightProgress = activeNightProgress,
                 moonIntensity = shaderMoonIntensity,
+                sunReveal = sunReveal * celestialFactor,
+                sunHaloReveal = sunHaloReveal * celestialFactor,
+                sunOffsetX = sunOffsetX,
+                sunOffsetY = sunOffsetY,
+                moonOffsetX = moonOffsetX,
+                moonOffsetY = moonOffsetY,
+                cloudReveal = cloudReveal,
+                cloudEntranceOffset = cloudEntranceOffset,
+                milkyWayReveal = starReveal,
             )
             shaderPaint.shader = skyShader
             native.drawRect(0f, 0f, w, h, shaderPaint)
@@ -565,18 +664,18 @@ internal fun WeatherAtmosphereBackground(
         }
 
         // 2) ネイティブ解像度の黒体放射 3 層星空 & 6/4 点回折スパイク星 & 流星
-        if (showStars) {
+        if (showStars && starReveal > 0.01f) {
             val starVisibility = when (condition) {
                 WeatherCondition.Clear -> 1f
                 WeatherCondition.PartlyCloudy -> 0.72f
                 else -> 0.38f
-            }
+            } * starReveal
             stars.forEach { star ->
                 val twinkle = 0.52f + 0.48f * sin(t * star.twinkleSpeed * (2f * PI.toFloat()) + star.twinklePhase)
                 val cx = w * star.x
                 val cy = h * star.y
                 // 月のすぐ近くの星は月光のグレアに溶け込ませ、天体写真らしい奥行きを保つ。
-                val moonAttenuation = if (showMoon && celestialFactor > 0.01f) {
+                val moonAttenuation = if (showMoon && moonActiveFactor > 0.01f) {
                     val dMoon = sqrt((cx - moonX) * (cx - moonX) + (cy - moonY) * (cy - moonY))
                     smoothstep(moonDrawSize * 0.48f, moonDrawSize * 1.45f, dMoon)
                 } else 1f
@@ -621,10 +720,10 @@ internal fun WeatherAtmosphereBackground(
         }
 
         // 3) 実写満月ベース月を SCREEN（光学的加算スクリーン）合成し、暗部が絶対に空より暗くならないように溶け込ませる
-        if (showMoon && moonSprite != null && celestialFactor > 0.01f) {
+        if (showMoon && moonSprite != null && moonActiveFactor > 0.01f) {
             // 背後の淡い大気散乱ベール（AGSL 側の月光散乱をさらに滑らかに補完）
             val veilR = w * 0.28f
-            val veilAlpha = (if (condition == WeatherCondition.PartlyCloudy) 0.14f else 0.18f) * celestialFactor
+            val veilAlpha = (if (condition == WeatherCondition.PartlyCloudy) 0.14f else 0.18f) * moonActiveFactor
             drawCircle(
                 brush = Brush.radialGradient(
                     0.0f to Color(0xFFDCEBFF).copy(alpha = veilAlpha),
@@ -645,15 +744,15 @@ internal fun WeatherAtmosphereBackground(
                 moonY + moonDrawSize * 0.5f,
             )
             // SCREEN 合成で空の青藍・天の川と物理的に溶け合わせ、切り抜きシール感・黒縁を完全に根絶する。
-            moonScreenPaint.alpha = ((if (condition == WeatherCondition.PartlyCloudy) 195 else 242) * celestialFactor).toInt()
+            moonScreenPaint.alpha = ((if (condition == WeatherCondition.PartlyCloudy) 195 else 242) * moonActiveFactor).toInt()
             native.drawBitmap(moonSprite, null, drawRect, moonScreenPaint)
 
             // 手前をごく薄い大気ヘイズで撫でて、月縁を夜空の空気層へ完全に馴染ませる。
             val hazeR = moonDrawSize * 0.72f
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to Color(0xFFEAF2FF).copy(alpha = 0.06f * celestialFactor),
-                    0.62f to Color(0xFFBBD2F5).copy(alpha = 0.045f * celestialFactor),
+                    0.0f to Color(0xFFEAF2FF).copy(alpha = 0.06f * moonActiveFactor),
+                    0.62f to Color(0xFFBBD2F5).copy(alpha = 0.045f * moonActiveFactor),
                     1.0f to Color.Transparent,
                     center = Offset(moonX, moonY),
                     radius = hazeR,
@@ -1014,6 +1113,8 @@ internal fun buildMoonPhaseBitmap(
     size: Int = 384,
     showEarthshine: Boolean = true,
     context: Context? = null,
+    isDaytime: Boolean = false,
+    isSouthernHemisphere: Boolean = false,
 ): Bitmap {
     val photoAlbedo = context?.let { MoonSurfaceTextureCache.loadAlbedo(it) } ?: MoonSurfaceTextureCache.cachedAlbedo
     if (photoAlbedo != null) {
@@ -1022,23 +1123,28 @@ internal fun buildMoonPhaseBitmap(
             ageDays = ageDays,
             size = size,
             showEarthshine = showEarthshine,
+            isDaytime = isDaytime,
+            isSouthernHemisphere = isSouthernHemisphere,
         )
     }
     return buildProceduralMoonPhaseBitmap(
         ageDays = ageDays,
         size = size,
         showEarthshine = showEarthshine,
+        isSouthernHemisphere = isSouthernHemisphere,
     )
 }
 
 /**
- * 実写満月テクスチャを正確に球面太陽光モデル（Lommel-Seeliger＋境界斜光エンボス＋冷青灰地球照）で陰影付けする。
+ * 実写満月テクスチャを正確に球面太陽光モデル（Lommel-Seeliger＋境界斜光エンボス＋昼夜別大気散乱）で陰影付けする。
  */
 private fun renderPhotoMoonPhaseBitmap(
     albedoSource: Bitmap,
     ageDays: Double,
     size: Int,
     showEarthshine: Boolean,
+    isDaytime: Boolean = false,
+    isSouthernHemisphere: Boolean = false,
 ): Bitmap {
     val scaled = if (albedoSource.width == size && albedoSource.height == size) {
         albedoSource
@@ -1064,7 +1170,7 @@ private fun renderPhotoMoonPhaseBitmap(
     val half = (size - 1) / 2f
     val radius = half * 0.992f
     val phaseRad = (ageDays / 29.530588853) * 2.0 * PI
-    val lx = sin(phaseRad).toFloat()
+    val lx = (if (isSouthernHemisphere) -sin(phaseRad) else sin(phaseRad)).toFloat()
     val ly = -0.10f
     val lz = (-cos(phaseRad)).toFloat()
     val lLen = sqrt(lx * lx + ly * ly + lz * lz).coerceAtLeast(0.001f)
@@ -1093,9 +1199,13 @@ private fun renderPhotoMoonPhaseBitmap(
             val sg = ((c ushr 8) and 0xFF) / 255f
             val sb = (c and 0xFF) / 255f
 
-            // 太陽光ベクトルと球面法線の内積（満ち欠け境界線）
+            // 太陽光ベクトルと球面法線の内積（満ち欠け境界線：昼間はさらに柔らかく大気へ溶かす）
             val baseNdl = nx * nxL + ny * nyL + nz * nzL
-            val smoothLit = smoothstep(-0.05f, 0.26f, baseNdl)
+            val smoothLit = if (isDaytime) {
+                smoothstep(-0.02f, 0.34f, baseNdl)
+            } else {
+                smoothstep(-0.05f, 0.26f, baseNdl)
+            }
 
             // 境界帯のみ、実写輝度勾配からごく繊細なマイクロ凹凸エンボスを加えて斜光感を出す。
             val pxLt = (px - 1).coerceAtLeast(0)
@@ -1103,7 +1213,8 @@ private fun renderPhotoMoonPhaseBitmap(
             val gx = lumaMap[py * size + pxRt] - lumaMap[py * size + pxLt]
             val gy = lumaMap[pyDn * size + px] - lumaMap[pyUp * size + px]
             val termZone = 1.0f - smoothstep(-0.02f, 0.42f, baseNdl)
-            val microSlope = (-(gx * nxL + gy * nyL) * 2.2f * termZone).coerceIn(-0.22f, 0.26f)
+            val microScale = if (isDaytime) 1.35f else 2.0f
+            val microSlope = (-(gx * nxL + gy * nyL) * microScale * termZone).coerceIn(-0.18f, 0.20f)
 
             // Lommel-Seeliger 則ベースで実写満月の白飛びを防ぎつつ、鮮明な立体感を維持する。
             val litRaw = if (baseNdl > -0.02f) {
@@ -1113,36 +1224,58 @@ private fun renderPhotoMoonPhaseBitmap(
                 0f
             }
             val litFactor = ((litRaw * 0.72f + smoothstep(-0.02f, 0.85f, baseNdl) * 0.28f) + microSlope * smoothLit)
-                .coerceIn(0f, 1.14f) * smoothLit
+                .coerceIn(0f, 1.12f) * smoothLit
 
-            // 空気遠近法: 暗い海ほど夜空の青藍をうっすら取り込み、明部も穏やかな銀青白へ整えて合成感を排除。
+            // 空気遠近法:
+            // - 昼間（isDaytime）: 大気のレイリー散乱が手前に厚く乗るため、暗い海ほど空へ溶け、明部も穏やかな青白〜白に整えて
+            //   「白黒写真の切り抜き貼り付け」感を根絶する。
+            // - 夜間: 暗い海に夜空の青藍を薄く取り込み、SCREEN 合成で自然に馴染ませる。
             val limb = 0.90f + 0.10f * sqrt(nz)
             val baseLuma = lumaMap[idx]
-            val aerialMix = if (showEarthshine) 0.08f else (0.14f + (1.0f - baseLuma) * 0.22f)
-            val atmR = 0.78f
-            val atmG = 0.86f
-            val atmB = 1.00f
-            val sunR = (sr * litFactor * limb * 1.04f).let { it * (1f - aerialMix * 0.35f) + (it * atmR) * (aerialMix * 0.35f) }.coerceIn(0f, 1f)
-            val sunG = (sg * litFactor * limb * 1.04f).let { it * (1f - aerialMix * 0.28f) + (it * atmG) * (aerialMix * 0.28f) }.coerceIn(0f, 1f)
-            val sunB = (sb * litFactor * limb * 1.06f).let { it * (1f - aerialMix * 0.18f) + (it * atmB) * (aerialMix * 0.18f) }.coerceIn(0f, 1f)
-
-            // 地球照（背景月は SCREEN 合成と調和する極控えめな青灰の地球照、カード月はくっきりめ）
-            val esWeight = if (showEarthshine) {
-                (0.24f + 0.09f * (1.0f - nz)) * (1.0f - smoothLit)
+            val sunR: Float
+            val sunG: Float
+            val sunB: Float
+            if (isDaytime) {
+                // 昼の月はコントラストを少し抑え、SCREEN 合成でハイライトだけが青空に澄んで浮かぶよう調整。
+                val softSr = (sr * 0.68f + 0.14f) * litFactor * limb * 0.86f
+                val softSg = (sg * 0.70f + 0.15f) * litFactor * limb * 0.90f
+                val softSb = (sb * 0.74f + 0.18f) * litFactor * limb * 0.98f
+                sunR = softSr.coerceIn(0f, 1f)
+                sunG = softSg.coerceIn(0f, 1f)
+                sunB = softSb.coerceIn(0f, 1f)
             } else {
-                (0.08f + 0.04f * (1.0f - nz)) * (1.0f - smoothLit)
+                val aerialMix = if (showEarthshine) 0.14f + (1.0f - baseLuma) * 0.18f else (0.14f + (1.0f - baseLuma) * 0.22f)
+                val atmR = 0.78f
+                val atmG = 0.86f
+                val atmB = 1.00f
+                sunR = (sr * litFactor * limb * 1.00f).let { it * (1f - aerialMix * 0.35f) + (it * atmR) * (aerialMix * 0.35f) }.coerceIn(0f, 1f)
+                sunG = (sg * litFactor * limb * 1.00f).let { it * (1f - aerialMix * 0.28f) + (it * atmG) * (aerialMix * 0.28f) }.coerceIn(0f, 1f)
+                sunB = (sb * litFactor * limb * 1.04f).let { it * (1f - aerialMix * 0.18f) + (it * atmB) * (aerialMix * 0.18f) }.coerceIn(0f, 1f)
             }
-            val esR = sr * esWeight * 0.62f
-            val esG = sg * esWeight * 0.76f
-            val esB = sb * esWeight * 1.12f
+
+            // 地球照:
+            // - 昼間は青空の散乱光が勝つため、影側は完全に空へ溶かす（円盤の輪郭線が出ない）。
+            // - 夜間は極めて繊細な青灰の地球照のみ残し、縁で自然に消えるようにする。
+            val esWeight = when {
+                isDaytime -> 0.0f
+                showEarthshine -> (0.065f + 0.025f * (1.0f - nz)) * (1.0f - smoothLit) * (1.0f - smoothstep(0.84f, 0.99f, dist))
+                else -> (0.055f + 0.025f * (1.0f - nz)) * (1.0f - smoothLit) * (1.0f - smoothstep(0.86f, 0.99f, dist))
+            }
+            val esR = sr * esWeight * 0.58f
+            val esG = sg * esWeight * 0.74f
+            val esB = sb * esWeight * 1.10f
 
             val outR = (sunR + esR).coerceIn(0f, 1f)
             val outG = (sunG + esG).coerceIn(0f, 1f)
             val outB = (sunB + esB).coerceIn(0f, 1f)
 
-            // 外周 2.5% を大気ソフトフェザーして切り抜き感を完全に消し、SCREEN 合成時は RGB の明るさで自然に溶かす。
-            val edgeFeather = 1.0f - smoothstep(0.955f, 1.002f, dist)
-            val alphaFactor = if (showEarthshine) 1.0f else (0.14f + 0.86f * smoothLit)
+            // 外周をソフトフェザーして切り抜き感・合成感を完全に排除する。
+            val edgeFeather = 1.0f - smoothstep(0.92f, 0.998f, dist)
+            val alphaFactor = when {
+                isDaytime -> smoothLit * (0.20f + 0.80f * baseLuma)
+                showEarthshine -> (0.12f + 0.88f * smoothLit)
+                else -> (0.12f + 0.88f * smoothLit)
+            }
             val outA = (srcA * edgeFeather * alphaFactor * 255f).toInt().coerceIn(0, 255)
             outPixels[idx] = (outA shl 24) or
                 ((outR * 255f).toInt().coerceIn(0, 255) shl 16) or
@@ -1157,7 +1290,12 @@ private fun renderPhotoMoonPhaseBitmap(
 }
 
 /** フォールバック用プロシージャル球面月面レンダラー（リソース未読込環境向け）。 */
-private fun buildProceduralMoonPhaseBitmap(ageDays: Double, size: Int = 384, showEarthshine: Boolean = true): Bitmap {
+private fun buildProceduralMoonPhaseBitmap(
+    ageDays: Double,
+    size: Int = 384,
+    showEarthshine: Boolean = true,
+    isSouthernHemisphere: Boolean = false,
+): Bitmap {
     val half = size / 2f
     val r = half * 0.88f
     val pixels = IntArray(size * size)
@@ -1246,7 +1384,7 @@ private fun buildProceduralMoonPhaseBitmap(ageDays: Double, size: Int = 384, sho
 
     // 光源方向（月齢 0..29.53 日に応じた正確な太陽光ベクトル）
     val phaseRad = (ageDays / 29.530588853) * 2.0 * PI
-    val lx = sin(phaseRad).toFloat()
+    val lx = (if (isSouthernHemisphere) -sin(phaseRad) else sin(phaseRad)).toFloat()
     val ly = -0.10f
     val lz = (-cos(phaseRad)).toFloat()
     val lLen = sqrt(lx * lx + ly * ly + lz * lz).coerceAtLeast(0.001f)
@@ -1358,7 +1496,13 @@ private fun buildRealisticMoonSprite(context: Context? = null, ageDays: Double =
     // 極端な新月付近だけは視認性を保つため、上弦寄りの地球照付きで描画する。
     val isNearNew = ageDays < 1.6 || ageDays > 27.9
     val displayAge = if (isNearNew) 3.2 else ageDays
-    return buildMoonPhaseBitmap(ageDays = displayAge, size = 256, showEarthshine = false, context = context)
+    return buildMoonPhaseBitmap(
+        ageDays = displayAge,
+        size = 256,
+        showEarthshine = false,
+        context = context,
+        isSouthernHemisphere = WeatherBackdropState.isSouthernHemisphere,
+    )
 }
 
 /** 柔らかい雪片ボケ玉スプライト。 */

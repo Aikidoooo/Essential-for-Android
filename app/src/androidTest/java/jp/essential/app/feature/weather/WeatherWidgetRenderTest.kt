@@ -93,6 +93,7 @@ class WeatherWidgetRenderTest {
             "hourly_dusk" to (WeatherWidgetKind.HourlyMedium to duskSnap),
             "weekly_snow" to (WeatherWidgetKind.WeeklyMedium to snowSnap),
             "slim_night" to (WeatherWidgetKind.Slim4x1 to nightSnap),
+            "compact_sunny" to (WeatherWidgetKind.Compact2x2 to base),
         )
         targets.forEach { (name, pair) ->
             val bmp = WeatherWidgetRenderer.renderWidgetBitmap(context, pair.first, city, pair.second)

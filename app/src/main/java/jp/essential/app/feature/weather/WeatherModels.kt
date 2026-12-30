@@ -9,6 +9,7 @@ data class WeatherCity(
     val latitude: Double,
     val longitude: Double,
     val countryCode: String = "",
+    val isCurrentLocation: Boolean = false,
 )
 
 /** WMO天気コードから整理した表示用の天候種別。 */
@@ -41,6 +42,7 @@ data class HourlyForecastItem(
     val weatherCode: Int,
     val isDay: Boolean,
     val windSpeedKmh: Double = 0.0,
+    val precipitationMm: Double = 0.0,
 )
 
 /** 1日ごとの予報データ。 */
@@ -51,6 +53,8 @@ data class DailyForecastItem(
     val maxTempC: Double,
     val minTempC: Double,
     val precipitationProbabilityMax: Int,
+    val precipitationSumMm: Double = 0.0,
+    val windSpeedMaxKmh: Double = 0.0,
 )
 
 /** 大気質（AQI）データ。 */
@@ -77,7 +81,19 @@ data class MoonPhaseInfo(
     val illumination: Float,
     val phaseLabel: String,
     val nextEventLabel: String,
-)
+    val nextEventTitle: String = "月の出",
+    val nextEventTime: String = "",
+    val daysUntilFullMoon: Int = 0,
+    val isSouthernHemisphere: Boolean = false,
+) {
+    /** 「次の満月」表示用ラベル。 */
+    val nextFullMoonLabel: String
+        get() = when (daysUntilFullMoon) {
+            0 -> "今日"
+            1 -> "明日"
+            else -> "$daysUntilFullMoon 日後"
+        }
+}
 
 /** 画面に表示する天気スナップショット全体。 */
 data class WeatherSnapshot(
@@ -104,6 +120,7 @@ data class WeatherSnapshot(
     val visibilityKm: Double? = null,
     val todayPrecipitationMm: Double = 0.0,
     val tomorrowPrecipitationMm: Double = 0.0,
+    val utcOffsetSeconds: Int? = null,
 ) {
     val condition: WeatherCondition get() = weatherConditionFromCode(weatherCode)
     val todayMaxTempC: Double get() = daily.firstOrNull()?.maxTempC ?: currentTempC
@@ -140,55 +157,212 @@ fun visibilityStatusLabel(visibilityKm: Double): String = when {
 }
 
 /**
- * 基準新月（2000-01-06T18:14:00Z）と朔望月（29.530588853日）から月齢・照度・日本の伝統月相名・
- * 次回の月の出／月の入の概算時刻を算出する。
+ * 太陽・月の黄経および観測地（緯度・経度・現地UTCオフセット）から、
+ * 月齢・輝面率・日本の伝統月相名・次の満月までの日数・観測地での実際の「月の出／月の入」時刻を算出する。
  */
-fun computeMoonPhaseInfo(epochMillis: Long, nowMinutesOfDay: Int? = null): MoonPhaseInfo {
+fun computeMoonPhaseInfo(
+    epochMillis: Long,
+    nowMinutesOfDay: Int? = null,
+    latitude: Double = 35.6762,
+    longitude: Double = 139.6503,
+    utcOffsetSeconds: Int? = null,
+): MoonPhaseInfo {
     val synodicMonth = 29.530588853
-    val referenceNewMoonMs = 947_182_440_000L // 2000-01-06T18:14:00Z
-    val daysSince = (epochMillis - referenceNewMoonMs) / 86_400_000.0
-    val age = ((daysSince % synodicMonth) + synodicMonth) % synodicMonth
-    val phaseFraction = age / synodicMonth
-    val illumination = ((1.0 - kotlin.math.cos(2.0 * kotlin.math.PI * phaseFraction)) * 0.5).toFloat().coerceIn(0f, 1f)
+    val jd = epochMillis / 86_400_000.0 + 2440587.5
+    val d = jd - 2451545.0
+
+    // 太陽・月の黄経（度）を簡約天文計算で算出
+    val sunLon = computeSunEclipticLongitudeDeg(d)
+    val moonPos = computeMoonEquatorialAndEcliptic(d)
+    val elongationDeg = normalizeDegrees(moonPos.eclipticLonDeg - sunLon)
+    val elongationRad = Math.toRadians(elongationDeg)
+
+    val illumination = ((1.0 - kotlin.math.cos(elongationRad)) * 0.5).toFloat().coerceIn(0f, 1f)
+    val age = (elongationDeg / 360.0) * synodicMonth
 
     val phaseLabel = when {
-        age < 1.2 || age >= 28.8 -> "新月"
-        age < 2.5 -> "二日月"
-        age < 4.5 -> "三日月"
-        age < 6.5 -> "五日月"
+        age < 1.0 || age >= 28.8 -> "新月"
+        age < 2.2 -> "二日月"
+        age < 4.2 -> "三日月"
+        age < 6.4 -> "五日月"
         age < 8.5 -> "上弦の月"
-        age < 12.2 -> "十日夜の月"
-        age < 13.6 -> "十三夜"
-        age < 14.4 -> "小望月"
+        age < 10.8 -> "十日夜の月"
+        age < 12.6 -> "十二夜"
+        age < 13.7 -> "十三夜"
+        age < 14.5 -> "小望月"
         age < 15.6 -> "満月"
         age < 16.6 -> "十六夜"
         age < 17.6 -> "立待月"
         age < 18.6 -> "居待月"
         age < 19.6 -> "寝待月"
         age < 20.8 -> "更待月"
-        age < 23.6 -> "下弦の月"
-        age < 26.8 -> "有明月"
-        else -> "晦日"
+        age < 23.4 -> "下弦の月"
+        age < 25.8 -> "有明月"
+        age < 27.6 -> "二十六夜"
+        else -> "晦日月"
     }
 
-    // 月齢に基づく月の出・月の入の標準的な概算時刻（分単位）
-    val riseMinutes = ((360 + (phaseFraction * 1440.0)).toInt()) % 1440
-    val setMinutes = (riseMinutes + 720) % 1440
-    val nowMin = nowMinutesOfDay ?: ((epochMillis / 60_000L + 540L) % 1440L).toInt()
-    val toRise = (riseMinutes - nowMin + 1440) % 1440
-    val toSet = (setMinutes - nowMin + 1440) % 1440
-    val nextEventLabel = if (toSet <= toRise) {
-        "月の入: %02d:%02d".format(setMinutes / 60, setMinutes % 60)
+    // 次の満月（黄経差 180°）までの残り日数
+    val degToFull = normalizeDegrees(180.0 - elongationDeg)
+    val daysUntilFullMoon = if (degToFull <= 6.0 || degToFull >= 354.0) {
+        0
     } else {
-        "月の出: %02d:%02d".format(riseMinutes / 60, riseMinutes % 60)
+        kotlin.math.ceil((degToFull / 360.0) * synodicMonth).toInt().coerceIn(1, 29)
     }
+
+    // 観測地の緯度・経度・現地UTCオフセットに基づき、現在時刻以降の最初の月の出／月の入を地平高度交差から探索
+    val resolvedOffsetSec = utcOffsetSeconds ?: ((longitude / 15.0).roundToInt() * 3600)
+    val nextEvent = findNextMoonRiseOrSet(
+        startEpochMillis = epochMillis,
+        latitude = latitude,
+        longitude = longitude,
+        utcOffsetSeconds = resolvedOffsetSec,
+    )
+    val (nextEventTitle, nextEventTime) = if (nextEvent != null) {
+        nextEvent
+    } else {
+        // 極夜・白夜等で 26 時間以内に地平線と交差しない場合のフォールバック
+        val phaseFraction = age / synodicMonth
+        val riseMinutes = ((360 + (phaseFraction * 1440.0)).toInt()) % 1440
+        val setMinutes = (riseMinutes + 720) % 1440
+        val nowMin = nowMinutesOfDay
+            ?: ((((epochMillis / 60_000L) + (resolvedOffsetSec / 60L)) % 1440L + 1440L) % 1440L).toInt()
+        val toRise = (riseMinutes - nowMin + 1440) % 1440
+        val toSet = (setMinutes - nowMin + 1440) % 1440
+        if (toSet <= toRise) {
+            "月の入" to "%02d:%02d".format(setMinutes / 60, setMinutes % 60)
+        } else {
+            "月の出" to "%02d:%02d".format(riseMinutes / 60, riseMinutes % 60)
+        }
+    }
+    val nextEventLabel = "$nextEventTitle: $nextEventTime"
 
     return MoonPhaseInfo(
         ageDays = age,
         illumination = illumination,
         phaseLabel = phaseLabel,
         nextEventLabel = nextEventLabel,
+        nextEventTitle = nextEventTitle,
+        nextEventTime = nextEventTime,
+        daysUntilFullMoon = daysUntilFullMoon,
+        isSouthernHemisphere = latitude < 0.0,
     )
+}
+
+/** 月の黄道座標・赤道座標を保持する内部構造体。 */
+private data class MoonCoordinates(
+    val eclipticLonDeg: Double,
+    val raRad: Double,
+    val decRad: Double,
+)
+
+private fun normalizeDegrees(deg: Double): Double = ((deg % 360.0) + 360.0) % 360.0
+
+/** J2000.0 からの経過日数 d に対する太陽の黄経（度）を算出する。 */
+private fun computeSunEclipticLongitudeDeg(d: Double): Double {
+    val g = Math.toRadians(normalizeDegrees(357.5291 + 0.98560028 * d))
+    val q = normalizeDegrees(280.459 + 0.98564736 * d)
+    return normalizeDegrees(q + 1.915 * kotlin.math.sin(g) + 0.020 * kotlin.math.sin(2.0 * g))
+}
+
+/** J2000.0 からの経過日数 d に対する月の黄経・赤経・赤緯を算出する。 */
+private fun computeMoonEquatorialAndEcliptic(d: Double): MoonCoordinates {
+    val l0 = normalizeDegrees(218.3164 + 13.176396 * d) // 平均黄経
+    val m = Math.toRadians(normalizeDegrees(134.9634 + 13.064993 * d)) // 平均近点角
+    val f = Math.toRadians(normalizeDegrees(93.2721 + 13.229350 * d)) // 緯度引数
+    val dElong = Math.toRadians(normalizeDegrees(297.8502 + 12.190749 * d)) // 平均離角
+
+    // 主要摂動項（中心差・出差・二均差・黄緯）を含む高精度黄道座標
+    val lonDeg = normalizeDegrees(
+        l0 +
+            6.289 * kotlin.math.sin(m) +
+            1.274 * kotlin.math.sin(2.0 * dElong - m) +
+            0.658 * kotlin.math.sin(2.0 * dElong) +
+            0.214 * kotlin.math.sin(2.0 * m),
+    )
+    val latDeg = 5.128 * kotlin.math.sin(f) + 0.280 * kotlin.math.sin(m + f)
+
+    val lonRad = Math.toRadians(lonDeg)
+    val latRad = Math.toRadians(latDeg)
+    val oblRad = Math.toRadians(23.4393 - 0.0000003563 * d)
+
+    val sinLon = kotlin.math.sin(lonRad)
+    val cosLon = kotlin.math.cos(lonRad)
+    val sinLat = kotlin.math.sin(latRad)
+    val cosLat = kotlin.math.cos(latRad)
+    val sinObl = kotlin.math.sin(oblRad)
+    val cosObl = kotlin.math.cos(oblRad)
+
+    val raRad = kotlin.math.atan2(sinLon * cosObl - kotlin.math.tan(latRad) * sinObl, cosLon)
+    val decRad = kotlin.math.asin((sinLat * cosObl + cosLat * sinObl * sinLon).coerceIn(-1.0, 1.0))
+    return MoonCoordinates(eclipticLonDeg = lonDeg, raRad = raRad, decRad = decRad)
+}
+
+/** 指定時刻・観測地（緯度・経度）での月の真高度（度）を算出する。 */
+private fun computeMoonAltitudeDeg(epochMillis: Long, latitude: Double, longitude: Double): Double {
+    val jd = epochMillis / 86_400_000.0 + 2440587.5
+    val d = jd - 2451545.0
+    val moon = computeMoonEquatorialAndEcliptic(d)
+
+    // グリニッジ平均恒星時（度）＋観測地経度 → 地方恒星時
+    val gmstDeg = normalizeDegrees(280.46061837 + 360.98564736629 * d)
+    val lstRad = Math.toRadians(normalizeDegrees(gmstDeg + longitude))
+    val hourAngle = lstRad - moon.raRad
+
+    val latRad = Math.toRadians(latitude)
+    val sinAlt = (kotlin.math.sin(latRad) * kotlin.math.sin(moon.decRad) +
+        kotlin.math.cos(latRad) * kotlin.math.cos(moon.decRad) * kotlin.math.cos(hourAngle)).coerceIn(-1.0, 1.0)
+    return Math.toDegrees(kotlin.math.asin(sinAlt))
+}
+
+/**
+ * 現在時刻から 26 時間先まで 10 分刻みで月の地平高度をスキャンし、
+ * 最初に訪れる「月の出」または「月の入」の現地時刻（HH:mm）を二分探索で求める。
+ */
+private fun findNextMoonRiseOrSet(
+    startEpochMillis: Long,
+    latitude: Double,
+    longitude: Double,
+    utcOffsetSeconds: Int,
+): Pair<String, String>? {
+    // 月の地平視差（約 +0.95°）と大気差・視半径（約 -0.83°）を合わせた見かけ地平高度基準（約 +0.125°）
+    val horizonDeg = 0.125
+    val stepMs = 10L * 60L * 1000L
+    val maxSteps = 26 * 6 // 26時間分
+
+    var prevTime = startEpochMillis
+    var prevVal = computeMoonAltitudeDeg(prevTime, latitude, longitude) - horizonDeg
+
+    for (step in 1..maxSteps) {
+        val currTime = startEpochMillis + step * stepMs
+        val currVal = computeMoonAltitudeDeg(currTime, latitude, longitude) - horizonDeg
+        if ((prevVal < 0.0 && currVal >= 0.0) || (prevVal >= 0.0 && currVal < 0.0)) {
+            val isRise = prevVal < 0.0 && currVal >= 0.0
+            var lo = prevTime
+            var hi = currTime
+            var loVal = prevVal
+            // 6 回二分探索（10分 / 64 ≒ 9秒精度）
+            repeat(6) {
+                val mid = (lo + hi) / 2L
+                val midVal = computeMoonAltitudeDeg(mid, latitude, longitude) - horizonDeg
+                if ((loVal < 0.0 && midVal < 0.0) || (loVal >= 0.0 && midVal >= 0.0)) {
+                    lo = mid
+                    loVal = midVal
+                } else {
+                    hi = mid
+                }
+            }
+            val eventUtcMs = (lo + hi) / 2L
+            val localTotalMinutes = ((((eventUtcMs + 30_000L) / 60_000L) + (utcOffsetSeconds / 60L)) % 1440L + 1440L) % 1440L
+            val hh = (localTotalMinutes / 60L).toInt()
+            val mm = (localTotalMinutes % 60L).toInt()
+            val title = if (isRise) "月の出" else "月の入"
+            return title to "%02d:%02d".format(hh, mm)
+        }
+        prevTime = currTime
+        prevVal = currVal
+    }
+    return null
 }
 
 /** WMO天気コードを表示用カテゴリへ変換する。 */

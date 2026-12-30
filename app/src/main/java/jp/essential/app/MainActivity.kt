@@ -20,7 +20,6 @@ import java.security.KeyStore
 import jp.essential.app.ui.EssentialRoot
 import jp.essential.app.storage.StorageMaintenance
 import jp.essential.app.update.GitHubUpdateRepository
-import jp.essential.app.feature.fastedit.sharedPhotoUriFromIntent
 import jp.essential.app.feature.run.RunStepSyncCoordinator
 
 class MainActivity : ComponentActivity() {
@@ -430,18 +429,6 @@ class MainActivity : ComponentActivity() {
             sharedUrl.value = extractFirstHttpUrl(sharedText)
             if (sharedUrl.value != null) {
                 requestedFeature.value = FEATURE_DOWNLOADER
-            }
-        }
-        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
-            @Suppress("DEPRECATION")
-            val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            val photoUri = sharedPhotoUriFromIntent(intent.action, intent.type, streamUri?.toString())
-            if (photoUri != null) {
-                sharedUrl.value = null
-                sharedPhotoUri.value = photoUri
-                sharedPhotoRevision.intValue++
-                requestedFeature.value = FEATURE_PHOTO_EDIT
             }
         }
         return false

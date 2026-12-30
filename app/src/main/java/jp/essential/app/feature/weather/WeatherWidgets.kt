@@ -43,21 +43,22 @@ internal enum class WeatherWidgetKind(
     val widthPx: Int,
     val heightPx: Int,
     val cornerRadiusPx: Float,
+    val layoutRes: Int,
 ) {
     /** 4×4 詳細予報（現在気温・6 時間予報・5 日間レンジバー）。 */
-    ForecastLarge(widthPx = 920, heightPx = 920, cornerRadiusPx = 76f),
+    ForecastLarge(widthPx = 920, heightPx = 920, cornerRadiusPx = 76f, layoutRes = R.layout.widget_weather_canvas_large),
 
     /** 4×2 時間別予報（現在気温・6 時間予報）。 */
-    HourlyMedium(widthPx = 920, heightPx = 430, cornerRadiusPx = 72f),
+    HourlyMedium(widthPx = 920, heightPx = 430, cornerRadiusPx = 72f, layoutRes = R.layout.widget_weather_canvas_hourly),
 
     /** 4×2 週間予報（現在気温・5 日間横並び予報）。 */
-    WeeklyMedium(widthPx = 920, heightPx = 430, cornerRadiusPx = 72f),
+    WeeklyMedium(widthPx = 920, heightPx = 430, cornerRadiusPx = 72f, layoutRes = R.layout.widget_weather_canvas_weekly),
 
     /** 2×2 コンパクト現在天気（都市名・大気温・天候背景・状態/AQI）。 */
-    Compact2x2(widthPx = 450, heightPx = 450, cornerRadiusPx = 72f),
+    Compact2x2(widthPx = 450, heightPx = 450, cornerRadiusPx = 72f, layoutRes = R.layout.widget_weather_canvas_compact),
 
     /** 4×1 スリムミニバー（現在気温・都市名・状態・大アイコン）。 */
-    Slim4x1(widthPx = 920, heightPx = 210, cornerRadiusPx = 64f),
+    Slim4x1(widthPx = 920, heightPx = 210, cornerRadiusPx = 64f, layoutRes = R.layout.widget_weather_canvas_slim),
 }
 
 /** すべての天気ホーム画面ウィジェットで共有する基底プロバイダー。 */
@@ -79,11 +80,11 @@ abstract class BaseWeatherWidgetProvider : AppWidgetProvider() {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
         WeatherWidgetUpdater.renderAll(context, appWidgetManager, appWidgetIds, widgetKind)
         WeatherWidgetUpdater.scheduleLowPowerSync(context)
-        // キャッシュが古い場合はバックグラウンドで最新天気を取得して反映する。
+        // キャッシュが古い（約 2 時間超）場合のみバックグラウンドで最新天気を取得して反映する（位置情報センサーは不使用）。
         val repo = WeatherRepository(context)
         val cached = repo.loadCachedSnapshot(repo.loadSelectedCity())
         val isStale = cached == null ||
-            (System.currentTimeMillis() - cached.fetchedAtMillis) >= 20L * 60L * 1000L
+            (System.currentTimeMillis() - cached.fetchedAtMillis) >= 110L * 60L * 1000L
         if (isStale) {
             WeatherWidgetUpdater.triggerImmediateSync(context)
         }
@@ -184,8 +185,9 @@ class WeatherWidgetSyncJobService : JobService() {
 internal object WeatherWidgetUpdater {
     private const val SYNC_JOB_ID = 4308
     private const val ONE_SHOT_JOB_ID = 4309
-    private const val SYNC_INTERVAL_MILLIS = 30L * 60L * 1000L // 30 分周期
-    private const val SYNC_FLEX_MILLIS = 10L * 60L * 1000L     // 10 分柔軟枠
+    // 最大限の低電力化のため 2 時間周期＋30 分の柔軟枠で OS の Doze バッチへ合流させる（位置情報センサー不使用）。
+    private const val SYNC_INTERVAL_MILLIS = 120L * 60L * 1000L // 2 時間周期
+    private const val SYNC_FLEX_MILLIS = 30L * 60L * 1000L      // 30 分柔軟枠
 
     private val providers: List<Pair<Class<out BaseWeatherWidgetProvider>, WeatherWidgetKind>> = listOf(
         WeatherForecastLargeWidgetProvider::class.java to WeatherWidgetKind.ForecastLarge,
@@ -226,6 +228,7 @@ internal object WeatherWidgetUpdater {
         )
             .setPeriodic(SYNC_INTERVAL_MILLIS, SYNC_FLEX_MILLIS)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setRequiresBatteryNotLow(true)
             .setPersisted(false)
             .build()
         runCatching { scheduler.schedule(info) }
@@ -264,7 +267,6 @@ internal object WeatherWidgetUpdater {
         val repo = WeatherRepository(appContext)
         val city = repo.loadSelectedCity()
         val snapshot = repo.loadCachedSnapshot(city)
-        val bitmap = WeatherWidgetRenderer.renderWidgetBitmap(appContext, kind, city, snapshot)
         val clickIntent = Intent(appContext, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             putExtra(MainActivity.EXTRA_OPEN_FEATURE, MainActivity.FEATURE_WEATHER)
@@ -277,18 +279,73 @@ internal object WeatherWidgetUpdater {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         appWidgetIds.forEach { widgetId ->
-            val views = RemoteViews(appContext.packageName, R.layout.widget_weather_canvas).apply {
+            val (renderW, renderH) = resolveWidgetRenderSize(manager, widgetId, kind)
+            val bitmap = WeatherWidgetRenderer.renderWidgetBitmap(
+                context = appContext,
+                kind = kind,
+                city = city,
+                snapshot = snapshot,
+                overrideWidthPx = renderW,
+                overrideHeightPx = renderH,
+            )
+            val views = RemoteViews(appContext.packageName, kind.layoutRes).apply {
                 setImageViewBitmap(R.id.weather_widget_image, bitmap)
                 setOnClickPendingIntent(R.id.weather_widget_root, pendingIntent)
             }
             manager.updateAppWidget(widgetId, views)
         }
     }
+
+    /**
+     * ランチャー（HyperOS 4 等）が実際に割り当てているウィジェット枠のアスペクト比を取得し、
+     * fitXY 描画でも文字や角丸が縦横に引き伸ばされない最適な Bitmap 解像度を算出する。
+     */
+    private fun resolveWidgetRenderSize(
+        manager: AppWidgetManager,
+        widgetId: Int,
+        kind: WeatherWidgetKind,
+    ): Pair<Int, Int> {
+        val options = runCatching { manager.getAppWidgetOptions(widgetId) }.getOrNull()
+            ?: return kind.widthPx to kind.heightPx
+
+        var widthDp = 0f
+        var heightDp = 0f
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            @Suppress("DEPRECATION")
+            val sizes = options.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+            val primary = sizes?.firstOrNull()
+            if (primary != null && primary.width > 10f && primary.height > 10f) {
+                widthDp = primary.width
+                heightDp = primary.height
+            }
+        }
+        if (widthDp <= 10f || heightDp <= 10f) {
+            // ポートレート表示では MIN_WIDTH × MAX_HEIGHT が実セル寸法に最も近い。
+            val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0).toFloat()
+            val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0).toFloat()
+            if (minW > 10f && maxH > 10f) {
+                widthDp = minW
+                heightDp = maxH
+            }
+        }
+        if (widthDp <= 10f || heightDp <= 10f) {
+            return kind.widthPx to kind.heightPx
+        }
+
+        val defaultRatio = kind.widthPx.toFloat() / kind.heightPx.toFloat()
+        val rawRatio = (widthDp / heightDp).coerceIn(defaultRatio * 0.62f, defaultRatio * 1.55f)
+        val baseW = kind.widthPx
+        val computedH = (baseW / rawRatio).roundToInt().coerceIn(
+            (kind.heightPx * 0.65f).roundToInt(),
+            (kind.heightPx * 1.55f).roundToInt(),
+        )
+        return baseW to computedH
+    }
 }
 
 /**
  * 5 種類のホーム画面天気ウィジェットをネイティブ Canvas で高精細描画するレンダラー。
- * 天候×時間帯グラデーション・太陽コロナ・実写月面・薄雲・雨雪・気温レンジバー・立体天気アイコンを統一描画する。
+ * 天候×時間帯グラデーション・太陽コロナ・実写月面・立体雲・雨雪・気温レンジバー・立体天気アイコンを統一描画する。
  */
 internal object WeatherWidgetRenderer {
 
@@ -301,13 +358,15 @@ internal object WeatherWidgetRenderer {
         kind: WeatherWidgetKind,
         city: WeatherCity,
         snapshot: WeatherSnapshot?,
+        overrideWidthPx: Int? = null,
+        overrideHeightPx: Int? = null,
     ): Bitmap {
-        val w = kind.widthPx
-        val h = kind.heightPx
+        val w = overrideWidthPx ?: kind.widthPx
+        val h = overrideHeightPx ?: kind.heightPx
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
-        val radius = kind.cornerRadiusPx
+        val radius = kind.cornerRadiusPx * (minOf(w, h).toFloat() / minOf(kind.widthPx, kind.heightPx).toFloat())
 
         // 角丸クリップで美しいカード外形を作る
         val clipPath = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
@@ -348,14 +407,26 @@ internal object WeatherWidgetRenderer {
             kind = kind,
             dayProgress = dayProgress,
             nightProgress = nightProgress,
+            latitude = city.latitude,
+            longitude = city.longitude,
+            utcOffsetSeconds = snapshot?.utcOffsetSeconds,
         )
 
+        // 4×4・4×2・4×1 は標準設計サイズを等比スケーリング＋中央配置し、HyperOS 4 等のセル比率差で文字やアイコンが歪まないようにする。
         when (kind) {
-            WeatherWidgetKind.ForecastLarge -> drawLargeForecast(canvas, w.toFloat(), h.toFloat(), city, snapshot, isDay)
-            WeatherWidgetKind.HourlyMedium -> drawHourlyMedium(canvas, w.toFloat(), h.toFloat(), city, snapshot, isDay)
-            WeatherWidgetKind.WeeklyMedium -> drawWeeklyMedium(canvas, w.toFloat(), h.toFloat(), city, snapshot, isDay)
+            WeatherWidgetKind.ForecastLarge -> drawScaledContent(canvas, w.toFloat(), h.toFloat(), 920f, 920f) {
+                drawLargeForecast(canvas, 920f, 920f, city, snapshot, isDay)
+            }
+            WeatherWidgetKind.HourlyMedium -> drawScaledContent(canvas, w.toFloat(), h.toFloat(), 920f, 430f) {
+                drawHourlyMedium(canvas, 920f, 430f, city, snapshot, isDay)
+            }
+            WeatherWidgetKind.WeeklyMedium -> drawScaledContent(canvas, w.toFloat(), h.toFloat(), 920f, 430f) {
+                drawWeeklyMedium(canvas, 920f, 430f, city, snapshot, isDay)
+            }
             WeatherWidgetKind.Compact2x2 -> drawCompact2x2(canvas, w.toFloat(), h.toFloat(), city, snapshot)
-            WeatherWidgetKind.Slim4x1 -> drawSlim4x1(canvas, w.toFloat(), h.toFloat(), city, snapshot, isDay)
+            WeatherWidgetKind.Slim4x1 -> drawScaledContent(canvas, w.toFloat(), h.toFloat(), 920f, 210f) {
+                drawSlim4x1(canvas, 920f, 210f, city, snapshot, isDay)
+            }
         }
 
         // 上辺〜外枠のごく繊細なガラスハイライトリム
@@ -386,6 +457,9 @@ internal object WeatherWidgetRenderer {
         kind: WeatherWidgetKind,
         dayProgress: Float,
         nightProgress: Float,
+        latitude: Double = 35.6762,
+        longitude: Double = 139.6503,
+        utcOffsetSeconds: Int? = null,
     ) {
         // ベース空グラデーション（天候×時間帯に完全追従）
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -451,15 +525,26 @@ internal object WeatherWidgetRenderer {
                 canvas.drawCircle(sx, sy, sr, starPaint)
             }
 
-            // 全サイズで夜空の晴れ/薄曇り時に実写月面を SCREEN 合成（4×4 / 4×2 / 4×1 は右上アイコンと競合しない位置へ）
+            // 全サイズで夜空の晴れ/薄曇り時に実写月面を SCREEN 合成（現在地の緯度経度・半球に対応）
             if (condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy)) {
-                val ageDays = computeMoonPhaseInfo(System.currentTimeMillis()).ageDays
+                val moonInfo = computeMoonPhaseInfo(
+                    epochMillis = System.currentTimeMillis(),
+                    latitude = latitude,
+                    longitude = longitude,
+                    utcOffsetSeconds = utcOffsetSeconds,
+                )
                 val moonSizePx = when (kind) {
                     WeatherWidgetKind.ForecastLarge -> 192
                     WeatherWidgetKind.Compact2x2 -> 160
                     else -> 136
                 }
-                val moonBmp = buildMoonPhaseBitmap(ageDays = ageDays, size = moonSizePx, showEarthshine = false, context = context)
+                val moonBmp = buildMoonPhaseBitmap(
+                    ageDays = moonInfo.ageDays,
+                    size = moonSizePx,
+                    showEarthshine = false,
+                    context = context,
+                    isSouthernHemisphere = moonInfo.isSouthernHemisphere,
+                )
                 val moonPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                     xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
                     alpha = when {
@@ -479,59 +564,119 @@ internal object WeatherWidgetRenderer {
             }
         } else if (timeOfDay != SkyTimeOfDay.Night && condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy, WeatherCondition.Showers)) {
             // 太陽の位置を朝(左寄り)→昼(中央〜やや右)→夕(右寄り)へ連動させる
-            val sunX = w * (0.54f + dayProgress * 0.30f)
-            val sunY = h * (if (timeOfDay == SkyTimeOfDay.Day) 0.16f else 0.36f)
+            val unit = minOf(w, h)
+            val sunX = w * (if (kind == WeatherWidgetKind.Compact2x2) 0.78f else (0.54f + dayProgress * 0.30f))
+            val sunY = h * (if (timeOfDay == SkyTimeOfDay.Day) 0.18f else 0.34f)
             val coreColor = when (timeOfDay) {
-                SkyTimeOfDay.Dawn -> Color.argb(128, 255, 206, 165)
-                SkyTimeOfDay.Dusk -> Color.argb(136, 255, 168, 112)
-                else -> Color.argb(124, 255, 238, 182)
+                SkyTimeOfDay.Dawn -> Color.argb(175, 255, 212, 168)
+                SkyTimeOfDay.Dusk -> Color.argb(185, 255, 174, 114)
+                else -> Color.argb(172, 255, 244, 198)
             }
             val midColor = when (timeOfDay) {
-                SkyTimeOfDay.Dawn -> Color.argb(52, 255, 164, 152)
-                SkyTimeOfDay.Dusk -> Color.argb(58, 245, 118, 92)
-                else -> Color.argb(46, 255, 214, 148)
+                SkyTimeOfDay.Dawn -> Color.argb(78, 255, 168, 152)
+                SkyTimeOfDay.Dusk -> Color.argb(86, 245, 122, 92)
+                else -> Color.argb(66, 255, 220, 158)
             }
             val sunGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    sunX, sunY, w * 0.62f,
+                    sunX, sunY, unit * 0.78f,
                     intArrayOf(coreColor, midColor, Color.TRANSPARENT),
                     floatArrayOf(0f, 0.38f, 1f),
                     Shader.TileMode.CLAMP,
                 )
             }
             canvas.drawRect(0f, 0f, w, h, sunGlowPaint)
+
+            // 晴天・薄曇り時は22°暈＋柔らかな太陽芯＋巻雲ストリークを描画して一目で晴れ空と分かる質感にする。
+            if (condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy)) {
+                val haloR = unit * 0.34f
+                val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = unit * 0.045f
+                    color = Color.argb(if (condition == WeatherCondition.Clear) 28 else 20, 255, 246, 220)
+                }
+                canvas.drawCircle(sunX, sunY, haloR, haloPaint)
+
+                val discR = unit * (if (kind == WeatherWidgetKind.Compact2x2) 0.16f else 0.12f)
+                val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        sunX, sunY, discR,
+                        intArrayOf(Color.argb(252, 255, 254, 244), Color.argb(210, 255, 240, 186), Color.TRANSPARENT),
+                        floatArrayOf(0f, 0.52f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawCircle(sunX, sunY, discR, discPaint)
+
+                // 上空の繊細な巻雲ストリーク（青空の奥行きと空気感を演出）
+                val cirrusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    color = Color.argb(if (timeOfDay == SkyTimeOfDay.Day) 44 else 52, 255, 252, 248)
+                }
+                for (k in 0..2) {
+                    val yBase = h * (0.12f + k * 0.14f)
+                    cirrusPaint.strokeWidth = unit * (0.022f - k * 0.004f)
+                    val path = Path().apply {
+                        moveTo(-w * 0.05f, yBase + h * 0.05f)
+                        quadTo(w * 0.45f, yBase - h * 0.04f, w * 1.05f, yBase + h * 0.03f)
+                    }
+                    canvas.drawPath(path, cirrusPaint)
+                }
+            }
         }
 
-        // 柔らかい薄雲・厚雲ベール（天候と時間帯で色温度・密度を切替）
-        val cloudAlpha = when (condition) {
-            WeatherCondition.Cloudy, WeatherCondition.Rain, WeatherCondition.Showers, WeatherCondition.Thunderstorm -> 68
-            WeatherCondition.Fog, WeatherCondition.Snow, WeatherCondition.Drizzle -> 52
-            WeatherCondition.PartlyCloudy -> 38
-            WeatherCondition.Clear -> if (timeOfDay == SkyTimeOfDay.Night) 16 else 22
-        }
-        val puffPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val cloudRgb = when {
-            timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.Thunderstorm -> Triple(92, 116, 164)
-            timeOfDay == SkyTimeOfDay.Night -> Triple(156, 178, 224)
-            timeOfDay == SkyTimeOfDay.Dawn || timeOfDay == SkyTimeOfDay.Dusk -> Triple(255, 212, 196)
-            condition in setOf(WeatherCondition.Rain, WeatherCondition.Cloudy, WeatherCondition.Thunderstorm) -> Triple(210, 222, 238)
-            else -> Triple(255, 255, 255)
-        }
-        for ((cxF, cyF, rF) in listOf(Triple(0.20f, 0.18f, 0.34f), Triple(0.56f, 0.28f, 0.42f), Triple(0.86f, 0.14f, 0.30f), Triple(0.38f, 0.50f, 0.38f))) {
-            val cx = w * cxF
-            val cy = h * cyF
-            val rad = w * rF
-            puffPaint.shader = RadialGradient(
-                cx, cy, rad,
-                intArrayOf(
-                    Color.argb(cloudAlpha, cloudRgb.first, cloudRgb.second, cloudRgb.third),
-                    Color.argb(cloudAlpha / 3, cloudRgb.first, cloudRgb.second, cloudRgb.third),
-                    Color.TRANSPARENT,
-                ),
-                floatArrayOf(0f, 0.54f, 1f),
-                Shader.TileMode.CLAMP,
+        // 天候と時間帯に応じた立体モクモク雲クラスター（上面ハイライト＋下面シェーディング）
+        val unit = minOf(w, h)
+        val cloudClusters: List<Triple<Float, Float, Float>> = when (condition) {
+            WeatherCondition.Clear -> if (timeOfDay == SkyTimeOfDay.Night) emptyList()
+            else listOf(Triple(0.84f, 0.64f, 0.24f))
+            WeatherCondition.PartlyCloudy -> listOf(
+                Triple(0.76f, 0.50f, 0.34f),
+                Triple(0.24f, 0.62f, 0.28f),
+                Triple(0.58f, 0.72f, 0.30f),
             )
-            canvas.drawCircle(cx, cy, rad, puffPaint)
+            WeatherCondition.Cloudy, WeatherCondition.Fog -> listOf(
+                Triple(0.22f, 0.28f, 0.40f),
+                Triple(0.74f, 0.32f, 0.42f),
+                Triple(0.46f, 0.54f, 0.44f),
+                Triple(0.82f, 0.68f, 0.36f),
+            )
+            WeatherCondition.Rain, WeatherCondition.Showers, WeatherCondition.Drizzle, WeatherCondition.Thunderstorm -> listOf(
+                Triple(0.24f, 0.22f, 0.42f),
+                Triple(0.72f, 0.20f, 0.44f),
+                Triple(0.48f, 0.34f, 0.40f),
+            )
+            WeatherCondition.Snow -> listOf(
+                Triple(0.26f, 0.26f, 0.38f),
+                Triple(0.74f, 0.30f, 0.38f),
+                Triple(0.52f, 0.52f, 0.36f),
+            )
+        }
+        val (cloudTopRgb, cloudBotRgb, cloudStrength) = when {
+            timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.Thunderstorm ->
+                Triple(Triple(92, 114, 158), Triple(46, 60, 96), 0.78f)
+            timeOfDay == SkyTimeOfDay.Night ->
+                Triple(Triple(152, 174, 218), Triple(74, 92, 138), if (condition == WeatherCondition.PartlyCloudy) 0.55f else 0.74f)
+            timeOfDay == SkyTimeOfDay.Dawn || timeOfDay == SkyTimeOfDay.Dusk ->
+                Triple(Triple(255, 224, 206), Triple(182, 132, 158), if (condition == WeatherCondition.Clear) 0.45f else 0.78f)
+            condition in setOf(WeatherCondition.Rain, WeatherCondition.Showers, WeatherCondition.Thunderstorm) ->
+                Triple(Triple(178, 194, 216), Triple(102, 118, 144), 0.82f)
+            condition == WeatherCondition.Cloudy ->
+                Triple(Triple(236, 242, 250), Triple(158, 174, 198), 0.80f)
+            else ->
+                Triple(Triple(255, 255, 255), Triple(192, 212, 238), if (condition == WeatherCondition.Clear) 0.42f else 0.78f)
+        }
+        for ((cxF, cyF, rF) in cloudClusters) {
+            drawVolumetricCloudCluster(
+                canvas = canvas,
+                cx = w * cxF,
+                cy = h * cyF,
+                baseR = unit * rF,
+                topRgb = cloudTopRgb,
+                botRgb = cloudBotRgb,
+                strength = cloudStrength,
+            )
         }
 
         // 霧（Fog）: 水平ミスト層
@@ -654,7 +799,11 @@ internal object WeatherWidgetRenderer {
         canvas.drawText(tempText, pad, 174f, tempPaint)
 
         val tempRight = pad + tempPaint.measureText(tempText) + 26f
-        canvas.drawText(city.name, tempRight, 114f, textPaint(42f, Color.WHITE, sansMedium, shadow = true))
+        val cityPaint = textPaint(42f, Color.WHITE, sansMedium, shadow = true)
+        canvas.drawText(city.name, tempRight, 114f, cityPaint)
+        if (city.isCurrentLocation) {
+            drawWidgetLocationArrow(canvas, tempRight + cityPaint.measureText(city.name) + 12f, 114f, 26f)
+        }
         canvas.drawText("$condLabel  $hiLo", tempRight, 162f, textPaint(30f, Color.argb(222, 255, 255, 255), sansRegular))
 
         drawRichWeatherIcon(
@@ -749,7 +898,11 @@ internal object WeatherWidgetRenderer {
         val tempPaint = textPaint(122f, Color.WHITE, sansLight, shadow = true)
         canvas.drawText(tempText, pad, 146f, tempPaint)
         val infoX = pad + tempPaint.measureText(tempText) + 22f
-        canvas.drawText(city.name, infoX, 96f, textPaint(38f, Color.WHITE, sansMedium, shadow = true))
+        val cityPaint = textPaint(38f, Color.WHITE, sansMedium, shadow = true)
+        canvas.drawText(city.name, infoX, 96f, cityPaint)
+        if (city.isCurrentLocation) {
+            drawWidgetLocationArrow(canvas, infoX + cityPaint.measureText(city.name) + 10f, 96f, 24f)
+        }
         canvas.drawText("$condLabel  $hiLo", infoX, 140f, textPaint(27f, Color.argb(218, 255, 255, 255), sansRegular))
 
         drawRichWeatherIcon(canvas, snapshot?.condition ?: WeatherCondition.Clear, isDay, w - pad - 58f, 108f, 112f)
@@ -785,7 +938,11 @@ internal object WeatherWidgetRenderer {
         val tempPaint = textPaint(122f, Color.WHITE, sansLight, shadow = true)
         canvas.drawText(tempText, pad, 146f, tempPaint)
         val infoX = pad + tempPaint.measureText(tempText) + 22f
-        canvas.drawText(city.name, infoX, 96f, textPaint(38f, Color.WHITE, sansMedium, shadow = true))
+        val cityPaint = textPaint(38f, Color.WHITE, sansMedium, shadow = true)
+        canvas.drawText(city.name, infoX, 96f, cityPaint)
+        if (city.isCurrentLocation) {
+            drawWidgetLocationArrow(canvas, infoX + cityPaint.measureText(city.name) + 10f, 96f, 24f)
+        }
         canvas.drawText("$condLabel  $hiLo", infoX, 140f, textPaint(27f, Color.argb(218, 255, 255, 255), sansRegular))
 
         drawRichWeatherIcon(canvas, snapshot?.condition ?: WeatherCondition.Clear, isDay, w - pad - 58f, 108f, 112f)
@@ -812,18 +969,153 @@ internal object WeatherWidgetRenderer {
         city: WeatherCity,
         snapshot: WeatherSnapshot?,
     ) {
-        val pad = 42f
-        canvas.drawText(city.name, pad, 78f, textPaint(36f, Color.WHITE, sansMedium, shadow = true))
+        val unit = minOf(w, h)
+        val s = unit / 450f
+        val padX = 40f * s
+        val padTop = 36f * s
+        val padBottom = 40f * s
+
+        // 下部テキストの可読性を保つ控えめな保護グラデーション（背景の雲・空を邪魔しない薄さ）
+        val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, h * 0.58f, 0f, h,
+                intArrayOf(Color.TRANSPARENT, Color.argb(64, 18, 32, 62)),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, h * 0.58f, w, h, scrimPaint)
+
+        val cityPaint = textPaint(36f * s, Color.WHITE, sansMedium, shadow = true)
+        val cityY = padTop + 40f * s
+        canvas.drawText(city.name, padX, cityY, cityPaint)
+        if (city.isCurrentLocation) {
+            val arrowX = padX + cityPaint.measureText(city.name) + 10f * s
+            val arrowSize = 24f * s
+            val arrowY = cityY - arrowSize * 0.88f
+            val arrowPath = Path().apply {
+                moveTo(arrowX + arrowSize * 0.88f, arrowY + arrowSize * 0.12f)
+                lineTo(arrowX + arrowSize * 0.10f, arrowY + arrowSize * 0.48f)
+                lineTo(arrowX + arrowSize * 0.46f, arrowY + arrowSize * 0.54f)
+                lineTo(arrowX + arrowSize * 0.52f, arrowY + arrowSize * 0.90f)
+                close()
+            }
+            val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(242, 255, 255, 255)
+                setShadowLayer(4f * s, 0f, 1.5f * s, Color.argb(90, 0, 0, 0))
+            }
+            canvas.drawPath(arrowPath, arrowPaint)
+        }
+
         val tempText = snapshot?.let { "${it.currentTempC.roundToInt()}°" } ?: "--°"
-        canvas.drawText(tempText, pad, 224f, textPaint(132f, Color.WHITE, sansLight, shadow = true))
+        canvas.drawText(tempText, padX, cityY + 138f * s, textPaint(128f * s, Color.WHITE, sansLight, shadow = true))
 
         val condLabel = snapshot?.condition?.label ?: "取得待ち"
         val aqiLabel = snapshot?.airQuality?.label
-        val statusLine = if (aqiLabel != null) "$condLabel $aqiLabel" else condLabel
+        val statusLine = if (aqiLabel != null) "$condLabel  $aqiLabel" else condLabel
         val today = snapshot?.daily?.firstOrNull()
         val hiLo = if (today != null) "${today.maxTempC.roundToInt()}°/${today.minTempC.roundToInt()}°" else "--°/--°"
-        canvas.drawText(statusLine, pad, h - 88f, textPaint(28f, Color.argb(232, 255, 255, 255), sansMedium, shadow = true))
-        canvas.drawText(hiLo, pad, h - 46f, textPaint(28f, Color.argb(206, 255, 255, 255), sansRegular))
+        canvas.drawText(statusLine, padX, h - padBottom - 40f * s, textPaint(27f * s, Color.argb(240, 255, 255, 255), sansMedium, shadow = true))
+        canvas.drawText(hiLo, padX, h - padBottom, textPaint(27f * s, Color.argb(214, 255, 255, 255), sansRegular, shadow = true))
+    }
+
+    /** 上面ハイライトと下面シャドウを重ねて、立体感のある自然なモクモク雲クラスターを描画する。 */
+    private fun drawVolumetricCloudCluster(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        baseR: Float,
+        topRgb: Triple<Int, Int, Int>,
+        botRgb: Triple<Int, Int, Int>,
+        strength: Float,
+    ) {
+        val puffs = listOf(
+            Triple(-0.62f, 0.14f, 0.54f),
+            Triple(-0.24f, -0.10f, 0.68f),
+            Triple(0.22f, -0.06f, 0.64f),
+            Triple(0.64f, 0.16f, 0.50f),
+            Triple(0.02f, 0.18f, 0.62f),
+        )
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val litPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val botA = (138 * strength).roundToInt().coerceIn(0, 220)
+        val topA = (162 * strength).roundToInt().coerceIn(0, 235)
+
+        // 1) 下面の柔らかい影層
+        for ((dxF, dyF, rF) in puffs) {
+            val px = cx + baseR * dxF
+            val py = cy + baseR * (dyF + 0.12f)
+            val pr = baseR * rF * 1.06f
+            shadowPaint.shader = RadialGradient(
+                px, py, pr,
+                intArrayOf(
+                    Color.argb(botA, botRgb.first, botRgb.second, botRgb.third),
+                    Color.argb((botA * 0.45f).roundToInt(), botRgb.first, botRgb.second, botRgb.third),
+                    Color.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.56f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawCircle(px, py, pr, shadowPaint)
+        }
+        // 2) 上面の明るい太陽光ハイライト層
+        for ((dxF, dyF, rF) in puffs) {
+            val px = cx + baseR * dxF
+            val py = cy + baseR * (dyF - 0.06f)
+            val pr = baseR * rF * 0.94f
+            litPaint.shader = RadialGradient(
+                px, py - pr * 0.14f, pr,
+                intArrayOf(
+                    Color.argb(topA, topRgb.first, topRgb.second, topRgb.third),
+                    Color.argb((topA * 0.42f).roundToInt(), topRgb.first, topRgb.second, topRgb.third),
+                    Color.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.54f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawCircle(px, py, pr, litPaint)
+        }
+    }
+
+    /** 基準設計サイズ (baseW × baseH) を実セルサイズ (w × h) へ等比スケーリング＆中央配置で描画する。 */
+    private inline fun drawScaledContent(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        baseW: Float,
+        baseH: Float,
+        block: () -> Unit,
+    ) {
+        val scale = minOf(w / baseW, h / baseH)
+        val dx = (w - baseW * scale) * 0.5f
+        val dy = (h - baseH * scale) * 0.5f
+        canvas.save()
+        canvas.translate(dx, dy)
+        canvas.scale(scale, scale)
+        block()
+        canvas.restore()
+    }
+
+    /** ウィジェット内の地名横に現在地ナビゲーション矢印アイコンを描画する。 */
+    private fun drawWidgetLocationArrow(
+        canvas: Canvas,
+        x: Float,
+        baselineY: Float,
+        size: Float,
+    ) {
+        val y = baselineY - size * 0.88f
+        val arrowPath = Path().apply {
+            moveTo(x + size * 0.88f, y + size * 0.12f)
+            lineTo(x + size * 0.10f, y + size * 0.48f)
+            lineTo(x + size * 0.46f, y + size * 0.54f)
+            lineTo(x + size * 0.52f, y + size * 0.90f)
+            close()
+        }
+        val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 255, 255, 255)
+            setShadowLayer(4f, 0f, 1.5f, Color.argb(90, 0, 0, 0))
+        }
+        canvas.drawPath(arrowPath, arrowPaint)
     }
 
     private fun drawSlim4x1(
@@ -843,7 +1135,11 @@ internal object WeatherWidgetRenderer {
         val condLabel = snapshot?.condition?.label ?: "取得待ち"
         val today = snapshot?.daily?.firstOrNull()
         val hiLo = if (today != null) "${today.maxTempC.roundToInt()}°/${today.minTempC.roundToInt()}°" else "--°/--°"
-        canvas.drawText(city.name, infoX, h * 0.44f, textPaint(36f, Color.WHITE, sansMedium, shadow = true))
+        val cityPaint = textPaint(36f, Color.WHITE, sansMedium, shadow = true)
+        canvas.drawText(city.name, infoX, h * 0.44f, cityPaint)
+        if (city.isCurrentLocation) {
+            drawWidgetLocationArrow(canvas, infoX + cityPaint.measureText(city.name) + 10f, h * 0.44f, 22f)
+        }
         canvas.drawText("$condLabel  $hiLo", infoX, h * 0.72f, textPaint(28f, Color.argb(218, 255, 255, 255), sansRegular))
 
         drawRichWeatherIcon(canvas, snapshot?.condition ?: WeatherCondition.Clear, isDay, w - pad - 54f, h * 0.50f, 102f)

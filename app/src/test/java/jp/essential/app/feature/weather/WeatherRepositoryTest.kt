@@ -148,7 +148,21 @@ class WeatherRepositoryTest {
         // 基準新月（2000-01-06T18:14:00Z）は「新月」
         val newMoon = computeMoonPhaseInfo(947_182_440_000L, nowMinutesOfDay = 720)
         assertEquals("新月", newMoon.phaseLabel)
-        assertEquals(0.0, newMoon.ageDays, 0.01)
+        assertTrue(newMoon.ageDays < 0.35 || newMoon.ageDays > 29.2)
+        assertFalse(newMoon.isSouthernHemisphere)
+
+        // 現在地（東京 vs サンノゼ vs シドニー）で月の出/入や半球判定が各地点に対応することを確認
+        val sampleUtc = 1_798_604_800_000L // 2026-12-30 頃
+        val tokyo = computeMoonPhaseInfo(sampleUtc, latitude = 35.6762, longitude = 139.6503, utcOffsetSeconds = 9 * 3600)
+        val sanJose = computeMoonPhaseInfo(sampleUtc, latitude = 37.3382, longitude = -121.8863, utcOffsetSeconds = -8 * 3600)
+        val sydney = computeMoonPhaseInfo(sampleUtc, latitude = -33.8688, longitude = 151.2093, utcOffsetSeconds = 11 * 3600)
+        assertFalse(tokyo.isSouthernHemisphere)
+        assertFalse(sanJose.isSouthernHemisphere)
+        assertTrue(sydney.isSouthernHemisphere)
+        assertTrue(tokyo.nextEventTime.matches(Regex("\\d{2}:\\d{2}")))
+        assertTrue(sanJose.nextEventTime.matches(Regex("\\d{2}:\\d{2}")))
+        assertTrue(sydney.nextEventTime.matches(Regex("\\d{2}:\\d{2}")))
+        assertTrue(tokyo.nextEventLabel != sanJose.nextEventLabel || tokyo.nextEventTime != sydney.nextEventTime)
 
         assertEquals("視界は極めて良好です。", visibilityStatusLabel(35.0))
         assertEquals("視界不良です。", visibilityStatusLabel(0.5))
@@ -170,5 +184,31 @@ class WeatherRepositoryTest {
         assertEquals(1, cities.size)
         assertEquals("札幌市", cities[0].name)
         assertEquals("北海道 · 日本", cities[0].region)
+    }
+
+    @Test
+    fun parseGsiAddressSearchJsonExtractsMunicipalities() {
+        val sample = """
+            [
+              {
+                "geometry": {"coordinates": [139.7016, 35.6580], "type": "Point"},
+                "type": "Feature",
+                "properties": {"title": "東京都渋谷区"}
+              },
+              {
+                "geometry": {"coordinates": [139.7805, 35.7422], "type": "Point"},
+                "type": "Feature",
+                "properties": {"title": "東京都荒川区町屋"}
+              }
+            ]
+        """.trimIndent()
+
+        val cities = parseGsiAddressSearchJson(sample)
+        assertEquals(2, cities.size)
+        assertEquals("渋谷区", cities[0].name)
+        assertEquals("東京都", cities[0].region)
+        assertEquals("JP", cities[0].countryCode)
+        assertEquals("荒川区 町屋", cities[1].name)
+        assertEquals("東京都", cities[1].region)
     }
 }

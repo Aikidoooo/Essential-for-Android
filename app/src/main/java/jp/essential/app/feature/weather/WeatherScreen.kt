@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +108,7 @@ fun WeatherScreen(
     val repository = remember(context) { WeatherRepository(context) }
 
     var selectedCity by remember { mutableStateOf(repository.loadSelectedCity()) }
+    var savedCities by remember { mutableStateOf(repository.loadSavedCities()) }
     var snapshot by remember { mutableStateOf<WeatherSnapshot?>(repository.loadCachedSnapshot(selectedCity)) }
     var loading by remember { mutableStateOf(snapshot == null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -139,7 +142,45 @@ fun WeatherScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        // 基本的に現在地基準のときは、OS キャッシュ済み位置（GPS 不使用・低電力）から最新市区町村を自動同期する。
+        if (!selectedCity.isCurrentLocation) return@LaunchedEffect
+        val hasPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) return@LaunchedEffect
+        val manager = context.getSystemService(android.location.LocationManager::class.java)
+        val cachedLocation = runCatching {
+            listOf(
+                android.location.LocationManager.PASSIVE_PROVIDER,
+                android.location.LocationManager.NETWORK_PROVIDER,
+            ).mapNotNull { provider ->
+                @Suppress("MissingPermission")
+                runCatching { manager?.getLastKnownLocation(provider) }.getOrNull()
+            }.maxByOrNull { it.time }
+        }.getOrNull() ?: return@LaunchedEffect
+        val movedEnough = kotlin.math.hypot(
+            cachedLocation.latitude - selectedCity.latitude,
+            cachedLocation.longitude - selectedCity.longitude,
+        ) > 0.02 || selectedCity.name == "現在地"
+        if (movedEnough) {
+            val resolved = repository.resolveCityFromCoordinates(cachedLocation.latitude, cachedLocation.longitude)
+            selectedCity = resolved
+            repository.saveSelectedCity(resolved)
+        }
+    }
+
     LaunchedEffect(selectedCity) {
+        // 旧版で「現在地」という仮名で保存されていた場合は、座標から実際の地名へ自動復元する。
+        if (selectedCity.isCurrentLocation && selectedCity.name == "現在地") {
+            val resolved = repository.resolveCityFromCoordinates(selectedCity.latitude, selectedCity.longitude)
+            if (resolved.name.isNotBlank() && resolved.name != "現在地") {
+                selectedCity = resolved
+                repository.saveSelectedCity(resolved)
+                return@LaunchedEffect
+            }
+        }
         val cached = repository.loadCachedSnapshot(selectedCity)
         snapshot = cached
         // 15分以内かつ最新項目（AQI・日の出・視程・気象庁対応）を含むキャッシュなら即表示する。
@@ -171,6 +212,7 @@ fun WeatherScreen(
     }
     val condition = snapshot?.condition ?: WeatherCondition.Clear
     val palette = remember(condition, timeOfDay) { resolveWeatherSkyPalette(condition, timeOfDay) }
+    var forecastMode by remember { mutableStateOf(ForecastDisplayMode.Weather) }
     val listState = rememberLazyListState()
     val headerBackdropAlpha by remember {
         derivedStateOf {
@@ -197,8 +239,16 @@ fun WeatherScreen(
         }
         WeatherBackdropState.nightProgress = nightProg
     }
-    LaunchedEffect(snapshot?.fetchedAtMillis, currentMinutes) {
-        WeatherBackdropState.moonAgeDays = computeMoonPhaseInfo(System.currentTimeMillis(), currentMinutes).ageDays
+    LaunchedEffect(selectedCity, snapshot?.fetchedAtMillis, currentMinutes) {
+        val info = computeMoonPhaseInfo(
+            epochMillis = System.currentTimeMillis(),
+            nowMinutesOfDay = currentMinutes,
+            latitude = selectedCity.latitude,
+            longitude = selectedCity.longitude,
+            utcOffsetSeconds = snapshot?.utcOffsetSeconds,
+        )
+        WeatherBackdropState.moonAgeDays = info.ageDays
+        WeatherBackdropState.isSouthernHemisphere = info.isSouthernHemisphere
     }
     LaunchedEffect(headerBackdropAlpha) {
         WeatherBackdropState.celestialAlpha = 1f - headerBackdropAlpha
@@ -269,6 +319,26 @@ fun WeatherScreen(
                 .graphicsLayer {
                     // 先頭からさらに引っ張った量に応じてコンテンツ全体を控えめに弾性追従させる。
                     translationY = (pullState.distanceFraction.coerceIn(0f, 1.35f) * 32.dp.toPx())
+                    // ヘッダー領域へ入るコンテンツを DstIn マスクで滑らかに透過させるためオフスクリーン合成する。
+                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                }
+                .drawWithContent {
+                    drawContent()
+                    val fadeStart = (headerHeight - 6.dp).toPx().coerceAtLeast(0f)
+                    val fadeEnd = (headerHeight + 18.dp).toPx().coerceAtLeast(fadeStart + 1f)
+                    if (size.height > 0f) {
+                        val s = (fadeStart / size.height).coerceIn(0f, 1f)
+                        val e = (fadeEnd / size.height).coerceIn(s + 0.001f, 1f)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                s to Color.Transparent,
+                                e to Color.Black,
+                                1f to Color.Black,
+                            ),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                        )
+                    }
                 },
             contentPadding = PaddingValues(
                 start = 16.dp,
@@ -340,26 +410,31 @@ fun WeatherScreen(
                     }
                 }
 
-                // 7日間予報カード（先頭3行＋全幅ボタン）
-                if (activeSnapshot.daily.isNotEmpty()) {
-                    item(key = "weather-daily-card") {
+                // 24時間予報カード（天気 / 降水 / 風 の 3 モード切替付き・7日間予報の上へ配置）
+                if (activeSnapshot.hourly.isNotEmpty()) {
+                    item(key = "weather-hourly-card") {
                         ProgressiveWidget(1) {
-                            SevenDayForecastCard(
-                                items = activeSnapshot.daily,
+                            HourlyCurveForecastCard(
+                                items = activeSnapshot.hourly,
+                                mode = forecastMode,
+                                onModeChange = { forecastMode = it },
                                 palette = palette,
-                                onOpenAll = { showDailySheet = true },
                             )
                         }
                     }
                 }
 
-                // 24時間予報カード（連続気温ベジェ曲線＋風速）
-                if (activeSnapshot.hourly.isNotEmpty()) {
-                    item(key = "weather-hourly-card") {
+                // 7日間予報カード（24時間予報の切替モードと完全同期）
+                if (activeSnapshot.daily.isNotEmpty()) {
+                    item(key = "weather-daily-card") {
                         ProgressiveWidget(2) {
-                            HourlyCurveForecastCard(
-                                items = activeSnapshot.hourly,
+                            SevenDayForecastCard(
+                                items = activeSnapshot.daily,
+                                mode = forecastMode,
+                                currentTempC = activeSnapshot.currentTempC,
+                                currentMinutesOfDay = currentMinutes,
                                 palette = palette,
+                                onOpenAll = { showDailySheet = true },
                             )
                         }
                     }
@@ -468,26 +543,29 @@ fun WeatherScreen(
                     }
                 }
 
-                // 平均気温差 / 月相
+                // 月の満ち欠け（1×2 フルワイドカード・現在地の緯度経度と現地タイムゾーンに対応）
                 item(key = "weather-metrics-row5") {
-                    val moonPhase = remember(activeSnapshot.fetchedAtMillis / 3_600_000L, currentMinutes) {
-                        computeMoonPhaseInfo(System.currentTimeMillis(), currentMinutes)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    val moonPhase = remember(
+                        selectedCity.latitude,
+                        selectedCity.longitude,
+                        activeSnapshot.utcOffsetSeconds,
+                        activeSnapshot.fetchedAtMillis / 3_600_000L,
+                        currentMinutes,
                     ) {
-                        AverageTempCard(
-                            daily = activeSnapshot.daily,
-                            palette = palette,
-                            modifier = Modifier.weight(1f),
-                        )
-                        MoonPhaseCard(
-                            info = moonPhase,
-                            palette = palette,
-                            modifier = Modifier.weight(1f),
+                        computeMoonPhaseInfo(
+                            epochMillis = System.currentTimeMillis(),
+                            nowMinutesOfDay = currentMinutes,
+                            latitude = selectedCity.latitude,
+                            longitude = selectedCity.longitude,
+                            utcOffsetSeconds = activeSnapshot.utcOffsetSeconds,
                         )
                     }
+                    MoonPhaseCard(
+                        info = moonPhase,
+                        palette = palette,
+                        timeOfDay = timeOfDay,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 // 使用中のデータ提供元（日本: 気象庁 / 海外: Open-Meteo）を控えめに表示
@@ -508,12 +586,10 @@ fun WeatherScreen(
         }
         }
 
-        // 固定トップヘッダー（スクロールすると背景が滑らかに立ち上がり、時刻との重なりを防ぐ）
+        // 固定トップヘッダー（背景帯を置かず空をそのまま通し、裏のカードは LazyColumn 上端フェードで自然に溶かす）
         WeatherStickyHeader(
             city = selectedCity,
             topInset = safeTop,
-            backdropAlpha = headerBackdropAlpha,
-            palette = palette,
             onOpenCityPicker = { showCitySheet = true },
         )
     }
@@ -531,11 +607,18 @@ fun WeatherScreen(
             WeatherCityPickerSheet(
                 repository = repository,
                 selectedCity = selectedCity,
+                savedCities = savedCities,
                 accent = palette.accent,
                 onSelect = { city ->
                     selectedCity = city
                     repository.saveSelectedCity(city)
+                    if (!city.isCurrentLocation) {
+                        savedCities = repository.addSavedCity(city)
+                    }
                     showCitySheet = false
+                },
+                onRemoveSaved = { city ->
+                    savedCities = repository.removeSavedCity(city)
                 },
             )
         }
@@ -552,7 +635,12 @@ fun WeatherScreen(
                 containerColor = palette.middle,
                 contentColor = Color.White,
             ) {
-                DailyForecastDetailSheet(items = activeSnapshot.daily)
+                DailyForecastDetailSheet(
+                    items = activeSnapshot.daily,
+                    mode = forecastMode,
+                    currentTempC = activeSnapshot.currentTempC,
+                    currentMinutesOfDay = currentMinutes,
+                )
             }
         }
     }
@@ -598,12 +686,21 @@ private fun WeatherGlassCard(
             1f to Color.White.copy(alpha = 0.06f),
         )
     }
+    // 上端から薄く透ける白いガラス光沢（空の色が透けて見える Xiaomi 天気のカード質感）。
+    val sheenBrush = remember {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.11f),
+            0.55f to Color.White.copy(alpha = 0.03f),
+            1f to Color.Transparent,
+        )
+    }
     Box(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(surfaceColor, shape)
+                .background(sheenBrush, shape)
                 .border(0.85.dp, rimBrush, shape),
         ) {
             content()
@@ -622,21 +719,12 @@ private fun WeatherGlassCard(
 private fun WeatherStickyHeader(
     city: WeatherCity,
     topInset: Dp,
-    backdropAlpha: Float,
-    palette: WeatherSkyPalette,
     onOpenCityPicker: () -> Unit,
 ) {
-    // スクロール時はステータスバーとヘッダー文字の下端までしっかり遮蔽し、裏のカード・風速文字との重なりを防ぐ。
+    // 背景の影帯・不透明グラデーションは一切置かず、空・太陽・雲を最上部まで連続させる。
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to palette.top.copy(alpha = (1.0f * backdropAlpha).coerceIn(0f, 1f)),
-                    0.82f to palette.middle.copy(alpha = (0.98f * backdropAlpha).coerceIn(0f, 1f)),
-                    1f to Color.Transparent,
-                ),
-            )
             .padding(top = topInset)
             .height(64.dp)
             .padding(horizontal = 20.dp),
@@ -665,6 +753,15 @@ private fun WeatherStickyHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (city.isCurrentLocation) {
+                    CurrentLocationArrowGlyph(
+                        color = Color.White.copy(alpha = 0.94f),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .semantics { contentDescription = "現在地" }
+                            .testTag("weather-current-location-arrow"),
+                    )
+                }
             }
 
             Box(
@@ -762,9 +859,145 @@ private fun WeatherHeroSection(
     }
 }
 
+/** 24時間予報と7日間予報で同期切替する表示モード。 */
+private enum class ForecastDisplayMode(
+    val title: String,
+    val hourlySubtitle: String,
+    val weeklyHeader: String,
+    val weeklyButtonLabel: String,
+) {
+    Weather("天気", "24時間予報", "7日間予報", "7日間天気予報"),
+    Precipitation("降水", "強さ・降水確率", "7日間の降水", "7日間の降水予報"),
+    Wind("風", "風速 (m/s)・推移", "7日間の風", "7日間の風予報"),
+}
+
+@Composable
+private fun ForecastModeSegmentedControl(
+    selected: ForecastDisplayMode,
+    onSelect: (ForecastDisplayMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pillShape = CircleShape
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(pillShape)
+            .background(Color.Black.copy(alpha = 0.16f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.14f), pillShape)
+            .padding(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        ForecastDisplayMode.entries.forEach { mode ->
+            val isSelected = mode == selected
+            val bgAlpha by animateFloatAsState(
+                targetValue = if (isSelected) 0.24f else 0f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+                label = "予報モード切替背景",
+            )
+            val tag = when (mode) {
+                ForecastDisplayMode.Weather -> "weather-mode-weather"
+                ForecastDisplayMode.Precipitation -> "weather-mode-precip"
+                ForecastDisplayMode.Wind -> "weather-mode-wind"
+            }
+            Box(
+                modifier = Modifier
+                    .width(42.dp)
+                    .fillMaxHeight()
+                    .clip(pillShape)
+                    .background(Color.White.copy(alpha = bgAlpha))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onSelect(mode) }
+                    .testTag(tag),
+                contentAlignment = Alignment.Center,
+            ) {
+                val tint = Color.White.copy(alpha = if (isSelected) 0.98f else 0.68f)
+                when (mode) {
+                    ForecastDisplayMode.Weather -> ForecastCloudTabGlyph(tint, Modifier.size(18.dp))
+                    ForecastDisplayMode.Precipitation -> ForecastDropTabGlyph(tint, Modifier.size(16.dp))
+                    ForecastDisplayMode.Wind -> ForecastWindTabGlyph(tint, Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForecastCloudTabGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        // 雲シルエット＋右上の小さな太陽（参考画像準拠）
+        drawCircle(color.copy(alpha = 0.85f), radius = w * 0.16f, center = Offset(w * 0.72f, h * 0.34f))
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.14f, h * 0.48f),
+            size = Size(w * 0.68f, h * 0.32f),
+            cornerRadius = CornerRadius(h * 0.16f),
+        )
+        drawCircle(color, radius = w * 0.21f, center = Offset(w * 0.42f, h * 0.46f))
+        drawCircle(color, radius = w * 0.16f, center = Offset(w * 0.62f, h * 0.50f))
+    }
+}
+
+@Composable
+private fun ForecastDropTabGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.10f)
+            cubicTo(w * 0.78f, h * 0.44f, w * 0.84f, h * 0.64f, w * 0.82f, h * 0.72f)
+            cubicTo(w * 0.78f, h * 0.88f, w * 0.64f, h * 0.94f, w * 0.50f, h * 0.94f)
+            cubicTo(w * 0.36f, h * 0.94f, w * 0.22f, h * 0.88f, w * 0.18f, h * 0.72f)
+            cubicTo(w * 0.16f, h * 0.64f, w * 0.22f, h * 0.44f, w * 0.50f, h * 0.10f)
+            close()
+        }
+        drawPath(path, color = color)
+    }
+}
+
+@Composable
+private fun ForecastWindTabGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(2.0f)
+        // 上の風線＋カール
+        drawLine(color, Offset(w * 0.12f, h * 0.34f), Offset(w * 0.66f, h * 0.34f), stroke, StrokeCap.Round)
+        drawArc(
+            color = color,
+            startAngle = -90f,
+            sweepAngle = 210f,
+            useCenter = false,
+            topLeft = Offset(w * 0.56f, h * 0.14f),
+            size = Size(w * 0.22f, h * 0.20f),
+            style = Stroke(stroke, cap = StrokeCap.Round),
+        )
+        // 中央の風線
+        drawLine(color, Offset(w * 0.08f, h * 0.54f), Offset(w * 0.84f, h * 0.54f), stroke, StrokeCap.Round)
+        // 下の風線＋カール
+        drawLine(color, Offset(w * 0.18f, h * 0.72f), Offset(w * 0.62f, h * 0.72f), stroke, StrokeCap.Round)
+        drawArc(
+            color = color,
+            startAngle = -30f,
+            sweepAngle = 190f,
+            useCenter = false,
+            topLeft = Offset(w * 0.52f, h * 0.72f),
+            size = Size(w * 0.20f, h * 0.18f),
+            style = Stroke(stroke, cap = StrokeCap.Round),
+        )
+    }
+}
+
 @Composable
 private fun SevenDayForecastCard(
     items: List<DailyForecastItem>,
+    mode: ForecastDisplayMode,
+    currentTempC: Double,
+    currentMinutesOfDay: Int,
     palette: WeatherSkyPalette,
     onOpenAll: () -> Unit,
 ) {
@@ -773,6 +1006,7 @@ private fun SevenDayForecastCard(
     val rangeMin = remember(weekItems) { weekItems.minOfOrNull { it.minTempC } ?: 0.0 }
     val rangeMax = remember(weekItems) { weekItems.maxOfOrNull { it.maxTempC } ?: 1.0 }
     val span = (rangeMax - rangeMin).coerceAtLeast(1.0)
+    val weekWindMax = remember(weekItems) { (weekItems.maxOfOrNull { it.windSpeedMaxKmh } ?: 10.0).coerceAtLeast(12.0) }
     val btnInteraction = remember { MutableInteractionSource() }
     val btnPressed by btnInteraction.collectIsPressedAsState()
     val btnScale by animateFloatAsState(
@@ -795,9 +1029,9 @@ private fun SevenDayForecastCard(
                 SmallCalendarGlyph(color = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "7日間予報",
+                    text = mode.weeklyHeader,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                    color = Color.White.copy(alpha = 0.70f),
+                    color = Color.White.copy(alpha = 0.74f),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -805,9 +1039,14 @@ private fun SevenDayForecastCard(
             preview.forEachIndexed { index, item ->
                 ForecastDayRow(
                     item = item,
+                    mode = mode,
+                    isToday = index == 0,
                     isDayIcon = index != 0,
                     startFraction = ((item.minTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
                     endFraction = ((item.maxTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
+                    currentTempFraction = ((currentTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
+                    weekWindMaxKmh = weekWindMax,
+                    currentMinutesOfDay = currentMinutesOfDay,
                 )
                 if (index < preview.lastIndex) {
                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.7.dp)
@@ -830,7 +1069,7 @@ private fun SevenDayForecastCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "7日間天気予報",
+                    text = mode.weeklyButtonLabel,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = Color.White,
                 )
@@ -842,21 +1081,27 @@ private fun SevenDayForecastCard(
 @Composable
 private fun ForecastDayRow(
     item: DailyForecastItem,
-    isDayIcon: Boolean,
+    mode: ForecastDisplayMode,
+    isToday: Boolean = false,
+    isDayIcon: Boolean = true,
     startFraction: Float,
     endFraction: Float,
+    currentTempFraction: Float = 0.5f,
+    weekWindMaxKmh: Double = 20.0,
+    currentMinutesOfDay: Int = 720,
     showDateAndRain: Boolean = false,
 ) {
     val shortDate = remember(item.dateIso) { formatShortDate(item.dateIso) }
+    val cond = remember(item.weatherCode) { weatherConditionFromCode(item.weatherCode) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (showDateAndRain) 54.dp else 48.dp),
+            .height(if (showDateAndRain) 56.dp else 50.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showDateAndRain) {
             Column(
-                modifier = Modifier.width(62.dp),
+                modifier = Modifier.width(56.dp),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
@@ -879,73 +1124,210 @@ private fun ForecastDayRow(
                 text = item.dayLabel,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                 color = Color.White,
-                modifier = Modifier.width(60.dp),
+                modifier = Modifier.width(52.dp),
                 maxLines = 1,
             )
         }
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                WeatherConditionIcon(
-                    condition = weatherConditionFromCode(item.weatherCode),
-                    isDay = isDayIcon,
-                    dark = true,
-                    size = 26.dp,
+
+        when (mode) {
+            ForecastDisplayMode.Weather -> {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        WeatherConditionIcon(
+                            condition = cond,
+                            isDay = isDayIcon,
+                            dark = true,
+                            size = 24.dp,
+                        )
+                        if (item.precipitationProbabilityMax >= 30) {
+                            Text(
+                                text = "${item.precipitationProbabilityMax}%",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = Color(0xFF8BE2FF),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = formatDegree(item.minTempC),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                    color = Color.White.copy(alpha = 0.78f),
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(36.dp),
+                    maxLines = 1,
                 )
-                if (showDateAndRain) {
+                Spacer(Modifier.width(10.dp))
+                Canvas(modifier = Modifier.width(if (showDateAndRain) 72.dp else 82.dp).height(6.dp)) {
+                    val radius = CornerRadius(size.height / 2f)
+                    drawRoundRect(color = Color.White.copy(alpha = 0.14f), size = size, cornerRadius = radius)
+                    val left = size.width * startFraction
+                    val barW = (size.width * (endFraction - startFraction)).coerceAtLeast(size.height * 1.6f)
+                    val clampedLeft = left.coerceAtMost((size.width - barW).coerceAtLeast(0f))
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF8BE2FF), Color(0xFFBDF2C8)),
+                            startX = clampedLeft,
+                            endX = clampedLeft + barW,
+                        ),
+                        topLeft = Offset(clampedLeft, 0f),
+                        size = Size(barW, size.height),
+                        cornerRadius = radius,
+                    )
+                    if (isToday) {
+                        val dotX = (size.width * currentTempFraction).coerceIn(size.height * 0.5f, size.width - size.height * 0.5f)
+                        drawCircle(Color.White, radius = size.height * 0.58f, center = Offset(dotX, size.height * 0.5f))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = formatDegree(item.maxTempC),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = Color.White,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(38.dp),
+                    maxLines = 1,
+                )
+            }
+
+            ForecastDisplayMode.Precipitation -> {
+                // 12 本のミニ縦スロットバー（2時間ごとの降水強度イメージ・今日は現在時間帯スロットを白枠ハイライト）
+                val currentSlot = ((currentMinutesOfDay / 120).coerceIn(0, 11))
+                val isSnowDay = cond == WeatherCondition.Snow
+                val precipRatio = (item.precipitationSumMm / 12.0).toFloat().coerceIn(0f, 1f)
+                val probRatio = (item.precipitationProbabilityMax / 100f).coerceIn(0f, 1f)
+                val seedHash = item.dateIso.hashCode()
+                Canvas(modifier = Modifier.weight(1f).height(24.dp).padding(horizontal = 8.dp)) {
+                    val slots = 12
+                    val gap = 3.5.dp.toPx()
+                    val slotW = ((size.width - gap * (slots - 1)) / slots).coerceAtLeast(3f)
+                    val corner = CornerRadius(slotW * 0.45f)
+                    for (s in 0 until slots) {
+                        val x = s * (slotW + gap)
+                        val isDaySlot = s in 4..8
+                        val trackAlpha = if (isDaySlot) 0.19f else 0.12f
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = trackAlpha),
+                            topLeft = Offset(x, 0f),
+                            size = Size(slotW, size.height),
+                            cornerRadius = corner,
+                        )
+                        // 降水がある日はスロットごとの強弱に応じて下から水色/白バーを点灯
+                        if (item.precipitationProbabilityMax >= 25 || item.precipitationSumMm >= 0.3) {
+                            val wave = (0.5f + 0.5f * sin((s * 0.9f) + (seedHash and 7) * 0.7f)).toFloat()
+                            val activeScore = (probRatio * 0.65f + precipRatio * 0.55f) * (0.45f + 0.55f * wave)
+                            if (activeScore > 0.34f) {
+                                val fillH = (size.height * activeScore.coerceIn(0.18f, 0.95f))
+                                drawRoundRect(
+                                    color = if (isSnowDay) Color.White.copy(alpha = 0.92f) else Color(0xFF7DD8FF),
+                                    topLeft = Offset(x, size.height - fillH),
+                                    size = Size(slotW, fillH),
+                                    cornerRadius = corner,
+                                )
+                            }
+                        }
+                        if (isToday && s == currentSlot) {
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = 0.90f),
+                                topLeft = Offset(x, 0f),
+                                size = Size(slotW, size.height),
+                                cornerRadius = corner,
+                                style = Stroke(width = 1.2.dp.toPx()),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "${formatPrecipitationMm(item.precipitationSumMm)} mm",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = Color.White.copy(alpha = 0.90f),
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(54.dp),
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier.width(58.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (item.precipitationProbabilityMax >= 20) {
+                        ForecastDropTabGlyph(
+                            color = if (isSnowDay) Color.White else Color(0xFF7DD8FF),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                    }
                     Text(
-                        text = if (item.precipitationProbabilityMax >= 10) "${item.precipitationProbabilityMax}%" else "",
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        text = "${item.precipitationProbabilityMax}%",
+                        style = MaterialTheme.typography.bodyMedium.copy(
                             fontFeatureSettings = "tnum",
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = Color(0xFF8BE2FF),
-                        modifier = Modifier.width(34.dp),
+                        color = if (item.precipitationProbabilityMax >= 20) Color.White else Color.White.copy(alpha = 0.65f),
                         maxLines = 1,
                     )
                 }
             }
+
+            ForecastDisplayMode.Wind -> {
+                val windMs = (item.windSpeedMaxKmh / 3.6).coerceAtLeast(0.0)
+                val windFrac = (item.windSpeedMaxKmh / weekWindMaxKmh).toFloat().coerceIn(0.10f, 1f)
+                val windLevel = when {
+                    windMs < 3.5 -> "穏やか"
+                    windMs < 7.5 -> "やや強い"
+                    else -> "強風"
+                }
+                Canvas(modifier = Modifier.weight(1f).height(7.dp).padding(horizontal = 10.dp)) {
+                    val radius = CornerRadius(size.height / 2f)
+                    drawRoundRect(color = Color.White.copy(alpha = 0.14f), size = size, cornerRadius = radius)
+                    val barW = (size.width * windFrac).coerceAtLeast(size.height * 1.6f)
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF56D8E8), Color(0xFF8BE2FF)),
+                            startX = 0f,
+                            endX = barW,
+                        ),
+                        topLeft = Offset.Zero,
+                        size = Size(barW, size.height),
+                        cornerRadius = radius,
+                    )
+                }
+                Text(
+                    text = "${windMs.roundToInt()} m/s",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = Color.White,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(50.dp),
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = windLevel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.74f),
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(54.dp),
+                    maxLines = 1,
+                )
+            }
         }
-        Text(
-            text = formatDegree(item.minTempC),
-            style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
-            color = Color.White.copy(alpha = 0.78f),
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(36.dp),
-            maxLines = 1,
-        )
-        Spacer(Modifier.width(10.dp))
-        Canvas(modifier = Modifier.width(if (showDateAndRain) 68.dp else 78.dp).height(6.dp)) {
-            val radius = CornerRadius(size.height / 2f)
-            drawRoundRect(color = Color.White.copy(alpha = 0.12f), size = size, cornerRadius = radius)
-            val left = size.width * startFraction
-            val barW = (size.width * (endFraction - startFraction)).coerceAtLeast(size.height * 1.6f)
-            val clampedLeft = left.coerceAtMost((size.width - barW).coerceAtLeast(0f))
-            drawRoundRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color(0xFF8BE2FF), Color(0xFFBDF2C8)),
-                    startX = clampedLeft,
-                    endX = clampedLeft + barW,
-                ),
-                topLeft = Offset(clampedLeft, 0f),
-                size = Size(barW, size.height),
-                cornerRadius = radius,
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = formatDegree(item.maxTempC),
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = "tnum",
-            ),
-            color = Color.White,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(38.dp),
-            maxLines = 1,
-        )
     }
 }
 
@@ -961,6 +1343,8 @@ private fun formatShortDate(dateIso: String): String {
 @Composable
 private fun HourlyCurveForecastCard(
     items: List<HourlyForecastItem>,
+    mode: ForecastDisplayMode,
+    onModeChange: (ForecastDisplayMode) -> Unit,
     palette: WeatherSkyPalette,
 ) {
     val itemWidth = 68.dp
@@ -968,123 +1352,359 @@ private fun HourlyCurveForecastCard(
     val minTemp = remember(items) { items.minOfOrNull { it.temperatureC } ?: 0.0 }
     val maxTemp = remember(items) { items.maxOfOrNull { it.temperatureC } ?: 1.0 }
     val tempSpan = (maxTemp - minTemp).coerceAtLeast(2.0)
+    val maxWindMs = remember(items) {
+        (items.maxOfOrNull { it.windSpeedKmh / 3.6 } ?: 4.0).coerceAtLeast(4.0)
+    }
 
     WeatherGlassCard(palette = palette) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "24時間予報",
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                color = Color.White.copy(alpha = 0.72f),
-                modifier = Modifier.padding(horizontal = 18.dp),
-            )
+            // ヘッダー: 左にモード名＆サブ見出し、右に 3 モード切替ピル（天気 / 降水 / 風）
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = mode.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                    )
+                    Text(
+                        text = mode.hourlySubtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.70f),
+                    )
+                }
+                ForecastModeSegmentedControl(
+                    selected = mode,
+                    onSelect = onModeChange,
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
             ) {
-                Column(modifier = Modifier.width(totalWidth)) {
-                    // 上段: 時刻
-                    Row {
-                        items.forEachIndexed { idx, item ->
-                            Text(
-                                text = item.timeLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.65f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier.width(itemWidth),
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // 中段: 連続気温ベジェ曲線
-                    Canvas(modifier = Modifier.width(totalWidth).height(44.dp)) {
-                        val step = size.width / items.size
-                        val topY = 10.dp.toPx()
-                        val usableH = (size.height - 20.dp.toPx()).coerceAtLeast(10f)
-                        val points = items.mapIndexed { idx, item ->
-                            val frac = ((item.temperatureC - minTemp) / tempSpan).toFloat().coerceIn(0f, 1f)
-                            Offset(step * (idx + 0.5f), topY + usableH * (1f - frac))
-                        }
-                        if (points.size >= 2) {
-                            val curve = Path().apply {
-                                moveTo(0f, points.first().y)
-                                lineTo(points.first().x, points.first().y)
-                                for (i in 0 until points.lastIndex) {
-                                    val p0 = points[i]
-                                    val p1 = points[i + 1]
-                                    val midX = (p0.x + p1.x) / 2f
-                                    cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                when (mode) {
+                    ForecastDisplayMode.Weather -> {
+                        Column(modifier = Modifier.width(totalWidth)) {
+                            // 上段: 時刻
+                            Row {
+                                items.forEachIndexed { idx, item ->
+                                    Text(
+                                        text = item.timeLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.68f),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.width(itemWidth),
+                                    )
                                 }
-                                lineTo(size.width, points.last().y)
                             }
-                            drawPath(
-                                path = curve,
-                                color = Color(0xFF9EE8F0).copy(alpha = 0.25f),
-                                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
-                            )
-                            drawPath(
-                                path = curve,
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(Color(0xFFB5F0F5), Color(0xFF8BE2FF), Color(0xFFB5F0C8)),
-                                ),
-                                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
-                            )
-                        }
-                        // 各時間枠のうっすら縦グリッドと現在位置ハイライトドット
-                        for (i in 1 until items.size) {
-                            drawLine(
-                                color = Color.White.copy(alpha = 0.06f),
-                                start = Offset(step * i, 0f),
-                                end = Offset(step * i, size.height),
-                                strokeWidth = 1.6f,
-                            )
-                        }
-                        points.firstOrNull()?.let { p ->
-                            drawCircle(Color.White.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = p)
-                            drawCircle(Color.White, radius = 3.5.dp.toPx(), center = p)
+
+                            Spacer(Modifier.height(10.dp))
+
+                            // 中段: 連続気温ベジェ曲線
+                            Canvas(modifier = Modifier.width(totalWidth).height(44.dp)) {
+                                val step = size.width / items.size
+                                val topY = 10.dp.toPx()
+                                val usableH = (size.height - 20.dp.toPx()).coerceAtLeast(10f)
+                                val points = items.mapIndexed { idx, item ->
+                                    val frac = ((item.temperatureC - minTemp) / tempSpan).toFloat().coerceIn(0f, 1f)
+                                    Offset(step * (idx + 0.5f), topY + usableH * (1f - frac))
+                                }
+                                if (points.size >= 2) {
+                                    val curve = Path().apply {
+                                        moveTo(0f, points.first().y)
+                                        lineTo(points.first().x, points.first().y)
+                                        for (i in 0 until points.lastIndex) {
+                                            val p0 = points[i]
+                                            val p1 = points[i + 1]
+                                            val midX = (p0.x + p1.x) / 2f
+                                            cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                                        }
+                                        lineTo(size.width, points.last().y)
+                                    }
+                                    drawPath(
+                                        path = curve,
+                                        color = Color(0xFF9EE8F0).copy(alpha = 0.25f),
+                                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
+                                    )
+                                    drawPath(
+                                        path = curve,
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color(0xFFB5F0F5), Color(0xFF8BE2FF), Color(0xFFB5F0C8)),
+                                        ),
+                                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+                                    )
+                                }
+                                for (i in 1 until items.size) {
+                                    drawLine(
+                                        color = Color.White.copy(alpha = 0.06f),
+                                        start = Offset(step * i, 0f),
+                                        end = Offset(step * i, size.height),
+                                        strokeWidth = 1.6f,
+                                    )
+                                }
+                                points.firstOrNull()?.let { p ->
+                                    drawCircle(Color.White.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = p)
+                                    drawCircle(Color.White, radius = 3.5.dp.toPx(), center = p)
+                                }
+                            }
+
+                            // 下段: 気温・天気アイコン・風速
+                            Row {
+                                items.forEach { item ->
+                                    Column(
+                                        modifier = Modifier.width(itemWidth).padding(top = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = formatDegree(item.temperatureC),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = Color.White,
+                                        )
+                                        WeatherConditionIcon(
+                                            condition = weatherConditionFromCode(item.weatherCode),
+                                            isDay = item.isDay,
+                                            dark = true,
+                                            size = 24.dp,
+                                        )
+                                        Text(
+                                            text = "%.1fkm/h".format(item.windSpeedKmh),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = Color.White.copy(alpha = 0.68f),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    // 下段: 気温・天気アイコン・風速
-                    Row {
-                        items.forEach { item ->
-                            Column(
-                                modifier = Modifier.width(itemWidth).padding(top = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = formatDegree(item.temperatureC),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Medium,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = Color.White,
+                    ForecastDisplayMode.Precipitation -> {
+                        Column(modifier = Modifier.width(totalWidth)) {
+                            // 上段: 時刻
+                            Row {
+                                items.forEachIndexed { idx, item ->
+                                    Text(
+                                        text = formatHourShortLabel(item.timeLabel),
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.90f),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.width(itemWidth),
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+
+                            // 中段: 角丸縦カプセルバー（内側に 2 本の水平点線＋降水強度に応じた水色塗り）＋下部点線区切り
+                            Canvas(modifier = Modifier.width(totalWidth).height(86.dp)) {
+                                val step = size.width / items.size
+                                val barW = 32.dp.toPx()
+                                val barH = 70.dp.toPx()
+                                val radius = CornerRadius(10.dp.toPx())
+                                val dashEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                                items.forEachIndexed { idx, item ->
+                                    val cx = step * (idx + 0.5f)
+                                    val left = cx - barW / 2f
+                                    val top = 2.dp.toPx()
+                                    val trackAlpha = if (item.isDay) 0.17f else 0.11f
+                                    drawRoundRect(
+                                        color = Color.White.copy(alpha = trackAlpha),
+                                        topLeft = Offset(left, top),
+                                        size = Size(barW, barH),
+                                        cornerRadius = radius,
+                                    )
+                                    // 強さに応じた水色塗り
+                                    val intensity = maxOf(
+                                        (item.precipitationMm / 6.0).toFloat().coerceIn(0f, 1f),
+                                        if (item.precipitationProbability >= 30) (item.precipitationProbability / 100f) * 0.65f else 0f,
+                                    )
+                                    if (intensity > 0.04f) {
+                                        val fillH = (barH * intensity).coerceAtLeast(8.dp.toPx())
+                                        drawRoundRect(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(Color(0xFF7DD8FF), Color(0xFF38BDF8)),
+                                                startY = top + barH - fillH,
+                                                endY = top + barH,
+                                            ),
+                                            topLeft = Offset(left, top + barH - fillH),
+                                            size = Size(barW, fillH),
+                                            cornerRadius = radius,
+                                        )
+                                    }
+                                    // カプセル内側の 2 本の水平点線ガイド
+                                    for (lineIdx in 1..2) {
+                                        val ly = top + barH * (lineIdx / 3f)
+                                        drawLine(
+                                            color = Color.White.copy(alpha = 0.28f),
+                                            start = Offset(left + 2.dp.toPx(), ly),
+                                            end = Offset(left + barW - 2.dp.toPx(), ly),
+                                            strokeWidth = 1.2.dp.toPx(),
+                                            pathEffect = dashEffect,
+                                        )
+                                    }
+                                }
+                                // 下部の横点線区切り
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.34f),
+                                    start = Offset(0f, size.height - 2.dp.toPx()),
+                                    end = Offset(size.width, size.height - 2.dp.toPx()),
+                                    strokeWidth = 1.2.dp.toPx(),
+                                    pathEffect = dashEffect,
                                 )
-                                WeatherConditionIcon(
-                                    condition = weatherConditionFromCode(item.weatherCode),
-                                    isDay = item.isDay,
-                                    dark = true,
-                                    size = 24.dp,
-                                )
-                                Text(
-                                    text = "%.1fkm/h".format(item.windSpeedKmh),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = Color.White.copy(alpha = 0.68f),
-                                    maxLines = 1,
-                                )
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+
+                            // 下段: 降水確率
+                            Row {
+                                items.forEach { item ->
+                                    Text(
+                                        text = "${item.precipitationProbability}%",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFeatureSettings = "tnum",
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = if (item.precipitationProbability >= 30) Color(0xFF8BE2FF) else Color.White.copy(alpha = 0.78f),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.width(itemWidth),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    ForecastDisplayMode.Wind -> {
+                        Column(modifier = Modifier.width(totalWidth)) {
+                            // 上段: 時刻
+                            Row {
+                                items.forEachIndexed { idx, item ->
+                                    Text(
+                                        text = formatHourShortLabel(item.timeLabel),
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.90f),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.width(itemWidth),
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+
+                            // 中段: 風速数値 (m/s) + 縦の点線区切り
+                            Box(modifier = Modifier.width(totalWidth)) {
+                                Canvas(modifier = Modifier.matchParentSize()) {
+                                    val step = size.width / items.size
+                                    val dashEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                                    for (i in 1 until items.size) {
+                                        drawLine(
+                                            color = Color.White.copy(alpha = 0.22f),
+                                            start = Offset(step * i, 0f),
+                                            end = Offset(step * i, size.height),
+                                            strokeWidth = 1.dp.toPx(),
+                                            pathEffect = dashEffect,
+                                        )
+                                    }
+                                }
+                                Row {
+                                    items.forEach { item ->
+                                        val ms = (item.windSpeedKmh / 3.6).roundToInt()
+                                        Column(
+                                            modifier = Modifier.width(itemWidth).padding(vertical = 8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "$ms",
+                                                style = MaterialTheme.typography.titleLarge.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFeatureSettings = "tnum",
+                                                ),
+                                                color = Color.White,
+                                            )
+                                            Text(
+                                                text = "m/s",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White.copy(alpha = 0.80f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 下段: シアン〜アクアの連続風速エリア曲線＋現在ドット
+                            Canvas(modifier = Modifier.width(totalWidth).height(46.dp)) {
+                                val step = size.width / items.size
+                                val topY = 8.dp.toPx()
+                                val bottomY = size.height - 6.dp.toPx()
+                                val usableH = (bottomY - topY).coerceAtLeast(8f)
+                                val points = items.mapIndexed { idx, item ->
+                                    val frac = ((item.windSpeedKmh / 3.6) / maxWindMs).toFloat().coerceIn(0.08f, 1f)
+                                    Offset(step * (idx + 0.5f), bottomY - usableH * frac)
+                                }
+                                if (points.size >= 2) {
+                                    val linePath = Path().apply {
+                                        moveTo(0f, points.first().y)
+                                        lineTo(points.first().x, points.first().y)
+                                        for (i in 0 until points.lastIndex) {
+                                            val p0 = points[i]
+                                            val p1 = points[i + 1]
+                                            val midX = (p0.x + p1.x) / 2f
+                                            cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                                        }
+                                        lineTo(size.width, points.last().y)
+                                    }
+                                    val fillPath = Path().apply {
+                                        addPath(linePath)
+                                        lineTo(size.width, size.height)
+                                        lineTo(0f, size.height)
+                                        close()
+                                    }
+                                    drawPath(
+                                        path = fillPath,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(Color(0xFF4FD8E0).copy(alpha = 0.34f), Color(0xFF4FD8E0).copy(alpha = 0.08f)),
+                                            startY = topY,
+                                            endY = size.height,
+                                        ),
+                                    )
+                                    drawPath(
+                                        path = linePath,
+                                        color = Color(0xFF5CE1E6),
+                                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round),
+                                    )
+                                    // 現在ドット（黒枠・白芯）
+                                    val p0 = points.first()
+                                    drawCircle(Color(0xFF0F172A), radius = 5.5.dp.toPx(), center = p0)
+                                    drawCircle(Color.White, radius = 3.0.dp.toPx(), center = p0)
+                                }
                             }
                         }
                     }
@@ -1092,6 +1712,13 @@ private fun HourlyCurveForecastCard(
             }
         }
     }
+}
+
+/** `14:00` を `14時` へ整形する（`現在` などはそのまま）。 */
+private fun formatHourShortLabel(label: String): String {
+    if (label == "現在") return label
+    val hourPart = label.substringBefore(':').toIntOrNull() ?: return label
+    return "${hourPart}時"
 }
 
 @Composable
@@ -1897,71 +2524,6 @@ private fun VisibilityMetricCard(
     }
 }
 
-/** 平均気温差カード（今日最高気温 − 7日間平均最高気温）。 */
-@Composable
-private fun AverageTempCard(
-    daily: List<DailyForecastItem>,
-    palette: WeatherSkyPalette,
-    modifier: Modifier = Modifier,
-) {
-    val todayMax = daily.firstOrNull()?.maxTempC ?: 0.0
-    val avgMax = if (daily.isNotEmpty()) daily.map { it.maxTempC }.average() else todayMax
-    val diff = (todayMax - avgMax).roundToInt()
-    val diffLabel = if (diff > 0) "+$diff°C" else "$diff°C"
-    val relation = when {
-        diff > 0 -> "平均最高気温より高い"
-        diff < 0 -> "平均最高気温より低い"
-        else -> "平均最高気温と同等"
-    }
-    WeatherGlassCard(palette = palette, modifier = modifier.height(198.dp)) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                MetricHeaderLabel(
-                    icon = { TrendGlyph(color = Color.White.copy(alpha = 0.68f), modifier = Modifier.size(14.dp)) },
-                    text = "平均",
-                )
-                Text(
-                    text = diffLabel,
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = 34.sp,
-                        fontWeight = FontWeight.Normal,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = Color.White,
-                    maxLines = 1,
-                )
-                Text(
-                    text = relation,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = Color.White.copy(alpha = 0.88f),
-                    maxLines = 2,
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("今日", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.68f))
-                    Text(
-                        "最高: ${todayMax.roundToInt()}°",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-                        color = Color.White.copy(alpha = 0.90f),
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("平均", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.68f))
-                    Text(
-                        "最高: ${avgMax.roundToInt()}°",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-                        color = Color.White.copy(alpha = 0.90f),
-                    )
-                }
-            }
-        }
-    }
-}
-
 /**
  * 一番下〜途中から先頭へスクロールして戻ってきた直後の「1回目の引き下げ」では
  * プル更新（リログ）が発火しないようにするためのネストスクロール・ガード。
@@ -2037,50 +2599,175 @@ private class TopPullRefreshGuard(
     }
 }
 
-/** 実写満月アルベド＋物理ベース陰影の球面月面と伝統月相名を表示する月相カード。 */
+/** 実写満月アルベド＋物理ベース陰影の球面月面と伝統月相名を表示する 1×2 横長月相カード。 */
 @Composable
 private fun MoonPhaseCard(
     info: MoonPhaseInfo,
     palette: WeatherSkyPalette,
+    timeOfDay: SkyTimeOfDay,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    // 0.25 日単位で実写満月ベースの 420px 球面月面テクスチャをキャッシュし、不要な再生成を防ぐ。
+    val isDaytime = timeOfDay != SkyTimeOfDay.Night
+    // 0.25 日単位＋昼夜別に実写満月ベースの 420px 球面月面テクスチャをキャッシュし、不要な再生成を防ぐ。
     val ageBucket = (info.ageDays * 4.0).roundToInt() / 4.0
-    val moonBitmap = remember(ageBucket, context) {
-        buildMoonPhaseBitmap(ageDays = ageBucket, size = 420, showEarthshine = true, context = context)
+    val moonBitmap = remember(ageBucket, isDaytime, info.isSouthernHemisphere, context) {
+        buildMoonPhaseBitmap(
+            ageDays = ageBucket,
+            size = 420,
+            showEarthshine = !isDaytime,
+            context = context,
+            isDaytime = isDaytime,
+            isSouthernHemisphere = info.isSouthernHemisphere,
+        )
     }
-    WeatherGlassCard(palette = palette, modifier = modifier.height(198.dp)) {
+    val illuminationPercent = (info.illumination * 100f).roundToInt().coerceIn(0, 100)
+    WeatherGlassCard(palette = palette, modifier = modifier.height(206.dp)) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                MoonMiniGlyph(ageDays = info.ageDays, color = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(15.dp))
+                MoonMiniGlyph(
+                    ageDays = info.ageDays,
+                    color = Color.White.copy(alpha = 0.94f),
+                    isSouthernHemisphere = info.isSouthernHemisphere,
+                    modifier = Modifier.size(16.dp),
+                )
                 Text(
                     text = info.phaseLabel,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                     color = Color.White,
                     maxLines = 1,
                 )
             }
-            Image(
-                bitmap = moonBitmap.asImageBitmap(),
-                contentDescription = info.phaseLabel,
-                modifier = Modifier.size(126.dp),
-            )
-            Text(
-                text = info.nextEventLabel,
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                color = Color.White.copy(alpha = 0.86f),
-                maxLines = 1,
-            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // 左側: 輝面率・月の出/入・次の満月の3行指標テーブル
+                Column(
+                    modifier = Modifier.weight(1.18f),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    MoonMetricRow(label = "輝面率", value = "$illuminationPercent%")
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.14f),
+                        thickness = 0.7.dp,
+                        modifier = Modifier.padding(vertical = 9.dp),
+                    )
+                    MoonMetricRow(label = info.nextEventTitle, value = info.nextEventTime)
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.14f),
+                        thickness = 0.7.dp,
+                        modifier = Modifier.padding(vertical = 9.dp),
+                    )
+                    MoonMetricRow(label = "次の満月", value = info.nextFullMoonLabel)
+                }
+
+                // 右側: 光学的 SCREEN 合成＋昼夜大気ハローによる高精細球面月面
+                Box(
+                    modifier = Modifier.size(138.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val haloRadius = size.minDimension * 0.56f
+                        val haloAlpha = if (isDaytime) 0.11f else 0.20f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.0f to Color(0xFFDCEBFF).copy(alpha = haloAlpha),
+                                0.55f to Color(0xFF9EBBE8).copy(alpha = haloAlpha * 0.42f),
+                                1.0f to Color.Transparent,
+                                center = center,
+                                radius = haloRadius,
+                            ),
+                            radius = haloRadius,
+                            center = center,
+                        )
+                        val moonPx = (size.minDimension * 0.92f).roundToInt()
+                        val offsetPx = ((size.minDimension - moonPx) / 2f).roundToInt()
+                        drawImage(
+                            image = moonBitmap.asImageBitmap(),
+                            dstOffset = androidx.compose.ui.unit.IntOffset(offsetPx, offsetPx),
+                            dstSize = androidx.compose.ui.unit.IntSize(moonPx, moonPx),
+                            alpha = if (isDaytime) 0.88f else 0.95f,
+                            blendMode = androidx.compose.ui.graphics.BlendMode.Screen,
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+/** 1×2 月相カード内の指標 1 行（左ラベル・右数値）。 */
+@Composable
+private fun MoonMetricRow(
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = Color.White.copy(alpha = 0.88f),
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 現在地設定時に地名の横へ表示する斜めナビゲーション矢印アイコン。 */
+@Composable
+private fun CurrentLocationArrowGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val arrowPath = Path().apply {
+            moveTo(w * 0.88f, h * 0.12f)
+            lineTo(w * 0.10f, h * 0.48f)
+            lineTo(w * 0.46f, h * 0.54f)
+            lineTo(w * 0.52f, h * 0.90f)
+            close()
+        }
+        // 地名テキストのドロップシャドウと馴染む薄い影を下に敷く。
+        drawPath(
+            path = arrowPath,
+            color = Color.Black.copy(alpha = 0.22f),
+        )
+        drawPath(
+            path = arrowPath,
+            color = color,
+        )
     }
 }
 
@@ -2214,22 +2901,33 @@ private fun TrendGlyph(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun MoonMiniGlyph(ageDays: Double, color: Color, modifier: Modifier = Modifier) {
+private fun MoonMiniGlyph(
+    ageDays: Double,
+    color: Color,
+    modifier: Modifier = Modifier,
+    isSouthernHemisphere: Boolean = false,
+) {
     Canvas(modifier) {
         val c = Offset(size.width / 2f, size.height / 2f)
         val r = size.minDimension * 0.44f
         drawCircle(color.copy(alpha = 0.28f), radius = r, center = c)
         drawCircle(color, radius = r, center = c, style = Stroke(1.3.dp.toPx()))
         val litFraction = ((1.0 - cos((ageDays / 29.530588853) * 2.0 * PI)) * 0.5).toFloat().coerceIn(0f, 1f)
-        val start = if (ageDays <= 14.765) -90f else 90f
-        drawArc(
-            color = color,
-            startAngle = start,
-            sweepAngle = 180f * (litFraction * 2f).coerceIn(0.1f, 1f),
-            useCenter = true,
-            topLeft = Offset(c.x - r, c.y - r),
-            size = Size(r * 2f, r * 2f),
-        )
+        if (litFraction >= 0.96f) {
+            drawCircle(color, radius = r, center = c)
+        } else if (litFraction > 0.04f) {
+            val waxing = ageDays <= 14.765
+            val lightOnRight = if (isSouthernHemisphere) !waxing else waxing
+            val start = if (lightOnRight) -90f else 90f
+            drawArc(
+                color = color,
+                startAngle = start,
+                sweepAngle = 180f * (litFraction * 2f).coerceIn(0.15f, 1f),
+                useCenter = true,
+                topLeft = Offset(c.x - r, c.y - r),
+                size = Size(r * 2f, r * 2f),
+            )
+        }
     }
 }
 
@@ -2255,11 +2953,17 @@ private fun WeatherLoadingPlaceholder(palette: WeatherSkyPalette) {
 }
 
 @Composable
-private fun DailyForecastDetailSheet(items: List<DailyForecastItem>) {
+private fun DailyForecastDetailSheet(
+    items: List<DailyForecastItem>,
+    mode: ForecastDisplayMode,
+    currentTempC: Double,
+    currentMinutesOfDay: Int,
+) {
     val weekItems = remember(items) { items.take(7) }
     val weekMin = remember(weekItems) { weekItems.minOfOrNull { it.minTempC } ?: 0.0 }
     val weekMax = remember(weekItems) { weekItems.maxOfOrNull { it.maxTempC } ?: 1.0 }
     val span = (weekMax - weekMin).coerceAtLeast(1.0)
+    val weekWindMax = remember(weekItems) { (weekItems.maxOfOrNull { it.windSpeedMaxKmh } ?: 10.0).coerceAtLeast(12.0) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2270,7 +2974,7 @@ private fun DailyForecastDetailSheet(items: List<DailyForecastItem>) {
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
-            text = "7日間天気予報",
+            text = mode.weeklyButtonLabel,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             color = Color.White,
@@ -2279,9 +2983,14 @@ private fun DailyForecastDetailSheet(items: List<DailyForecastItem>) {
         weekItems.forEachIndexed { index, item ->
             ForecastDayRow(
                 item = item,
+                mode = mode,
+                isToday = index == 0,
                 isDayIcon = true,
                 startFraction = ((item.minTempC - weekMin) / span).toFloat().coerceIn(0f, 1f),
                 endFraction = ((item.maxTempC - weekMin) / span).toFloat().coerceIn(0f, 1f),
+                currentTempFraction = ((currentTempC - weekMin) / span).toFloat().coerceIn(0f, 1f),
+                weekWindMaxKmh = weekWindMax,
+                currentMinutesOfDay = currentMinutesOfDay,
                 showDateAndRain = true,
             )
             if (index < weekItems.lastIndex) {
@@ -2349,8 +3058,10 @@ private fun AqiValueTile(label: String, value: String, unit: String, modifier: M
 private fun WeatherCityPickerSheet(
     repository: WeatherRepository,
     selectedCity: WeatherCity,
+    savedCities: List<WeatherCity>,
     accent: Color,
     onSelect: (WeatherCity) -> Unit,
+    onRemoveSaved: (WeatherCity) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2369,27 +3080,64 @@ private fun WeatherCityPickerSheet(
         locating = true
         searchError = null
         val manager = context.getSystemService(android.location.LocationManager::class.java)
-        val location = runCatching {
+        // 最大限の低電力化のため GPS 衛星測位は使用せず、OS キャッシュ済み位置（PASSIVE → NETWORK）を最優先する。
+        val cachedLocation = runCatching {
             val providers = listOf(
-                android.location.LocationManager.NETWORK_PROVIDER,
-                android.location.LocationManager.GPS_PROVIDER,
                 android.location.LocationManager.PASSIVE_PROVIDER,
+                android.location.LocationManager.NETWORK_PROVIDER,
             )
-            providers.firstNotNullOfOrNull { provider ->
+            providers.mapNotNull { provider ->
                 @Suppress("MissingPermission")
-                manager?.getLastKnownLocation(provider)
-            }
+                runCatching { manager?.getLastKnownLocation(provider) }.getOrNull()
+            }.maxByOrNull { it.time }
         }.getOrNull()
-        if (location == null) {
-            locating = false
-            searchError = "現在地を取得できませんでした"
+
+        fun finishWithLocation(loc: android.location.Location?) {
+            if (loc == null) {
+                locating = false
+                searchError = "現在地を取得できませんでした"
+                return
+            }
+            scope.launch {
+                val city = repository.resolveCityFromCoordinates(loc.latitude, loc.longitude)
+                locating = false
+                onSelect(city)
+            }
+        }
+
+        // 6 時間以内のキャッシュ位置があればセンサーを起動せず即座に使用する（消費電力ほぼゼロ）。
+        val sixHoursMs = 6L * 60L * 60L * 1000L
+        if (cachedLocation != null && (System.currentTimeMillis() - cachedLocation.time) <= sixHoursMs) {
+            finishWithLocation(cachedLocation)
             return
         }
-        scope.launch {
-            val city = repository.resolveCityFromCoordinates(location.latitude, location.longitude)
-            locating = false
-            onSelect(city)
+
+        // キャッシュが無い／古い場合のみ、API 30+ の単発ネットワーク測位を 1 回だけ短時間で実行する（GPS 不使用）。
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+            manager != null &&
+            runCatching { manager.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)
+        ) {
+            val cancelSignal = android.os.CancellationSignal()
+            val timeoutJob = scope.launch {
+                delay(4000L)
+                cancelSignal.cancel()
+            }
+            try {
+                @Suppress("MissingPermission")
+                manager.getCurrentLocation(
+                    android.location.LocationManager.NETWORK_PROVIDER,
+                    cancelSignal,
+                    context.mainExecutor,
+                ) { fresh ->
+                    timeoutJob.cancel()
+                    finishWithLocation(fresh ?: cachedLocation)
+                }
+                return
+            } catch (_: Throwable) {
+                timeoutJob.cancel()
+            }
         }
+        finishWithLocation(cachedLocation)
     }
 
     val locationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -2423,12 +3171,15 @@ private fun WeatherCityPickerSheet(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("都市", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+        Text("地域を追加・切替", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color.White.copy(alpha = 0.10f))
+                .background(
+                    if (selectedCity.isCurrentLocation) Color.White.copy(alpha = 0.18f)
+                    else Color.White.copy(alpha = 0.10f),
+                )
                 .clickable(enabled = !locating) {
                     val granted = androidx.core.content.ContextCompat.checkSelfPermission(
                         context,
@@ -2445,19 +3196,33 @@ private fun WeatherCityPickerSheet(
             if (locating) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
             } else {
+                CurrentLocationArrowGlyph(color = Color.White.copy(alpha = 0.94f), modifier = Modifier.size(16.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (locating) "現在地を確認中…" else "現在地を基準にする",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+                if (selectedCity.isCurrentLocation && !locating) {
+                    Text(
+                        text = "${selectedCity.name}（使用中）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (selectedCity.isCurrentLocation) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
             }
-            Text(
-                text = if (locating) "現在地を確認中…" else "現在地を使う（日本は気象庁）",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = Color.White,
-            )
         }
         GlassInput(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("都市名を検索", color = Color.White.copy(alpha = 0.55f)) },
+            placeholder = { Text("市区町村・都市名を検索（例: 渋谷区）", color = Color.White.copy(alpha = 0.55f)) },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().testTag("weather-city-search-input"),
@@ -2469,13 +3234,86 @@ private fun WeatherCityPickerSheet(
         } else if (searchError != null) {
             Text(searchError.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 12.dp))
         } else if (results.isEmpty()) {
-            Text("該当する都市がありません", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 12.dp))
+            Text("該当する地域がありません", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 12.dp))
         } else {
             LazyColumn(modifier = Modifier.fillMaxWidth().height(340.dp)) {
-                items(results, key = { "${it.name}_${it.latitude}_${it.longitude}" }) { city ->
-                    val isSelected = city.name == selectedCity.name &&
-                        kotlin.math.abs(city.latitude - selectedCity.latitude) < 0.05 &&
-                        kotlin.math.abs(city.longitude - selectedCity.longitude) < 0.05
+                if (query.isBlank() && savedCities.isNotEmpty()) {
+                    item(key = "header-saved-history") {
+                        Text(
+                            text = "追加した地域（履歴）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.62f),
+                            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 6.dp),
+                        )
+                    }
+                    items(savedCities, key = { "saved_${it.name}_${it.latitude}_${it.longitude}" }) { city ->
+                        val isSelected = !selectedCity.isCurrentLocation &&
+                            city.name == selectedCity.name &&
+                            kotlin.math.abs(city.latitude - selectedCity.latitude) < 0.03 &&
+                            kotlin.math.abs(city.longitude - selectedCity.longitude) < 0.03
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onSelect(city) }
+                                .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = city.name,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (city.region.isNotEmpty()) {
+                                    Text(
+                                        text = city.region,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.62f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (isSelected) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onRemoveSaved(city) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "×",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White.copy(alpha = 0.58f),
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
+                    }
+                    item(key = "header-preset-cities") {
+                        Text(
+                            text = "主な地域",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.62f),
+                            modifier = Modifier.padding(start = 6.dp, top = 14.dp, bottom = 6.dp),
+                        )
+                    }
+                }
+                items(results, key = { "res_${it.name}_${it.latitude}_${it.longitude}" }) { city ->
+                    val isSelected = !selectedCity.isCurrentLocation &&
+                        city.name == selectedCity.name &&
+                        kotlin.math.abs(city.latitude - selectedCity.latitude) < 0.03 &&
+                        kotlin.math.abs(city.longitude - selectedCity.longitude) < 0.03
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

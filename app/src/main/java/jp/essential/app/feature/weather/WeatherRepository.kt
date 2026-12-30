@@ -18,17 +18,61 @@ import java.util.Locale
 
 /** Open-Meteo API から天気・大気質・都市候補を取得し、ローカルへキャッシュするリポジトリ。 */
 class WeatherRepository(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val preferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** 保存済みの選択都市を返す（未設定時は東京）。 */
+    /** 保存済みの選択都市を返す（未設定時は現在地基準として東京を初期値にする）。 */
     fun loadSelectedCity(): WeatherCity {
-        val raw = preferences.getString(KEY_SELECTED_CITY, null) ?: return WeatherPresetCities.first()
-        return runCatching { decodeCity(JSONObject(raw)) }.getOrElse { WeatherPresetCities.first() }
+        val raw = preferences.getString(KEY_SELECTED_CITY, null)
+            ?: return WeatherPresetCities.first().copy(isCurrentLocation = true)
+        return runCatching { decodeCity(JSONObject(raw)) }
+            .getOrElse { WeatherPresetCities.first().copy(isCurrentLocation = true) }
     }
 
     /** 選択都市を永続化する。 */
     fun saveSelectedCity(city: WeatherCity) {
         preferences.edit().putString(KEY_SELECTED_CITY, encodeCity(city).toString()).apply()
+    }
+
+    /** 「+」で追加した地域の履歴一覧を読み込む（新しい順）。 */
+    fun loadSavedCities(): List<WeatherCity> {
+        val raw = preferences.getString(KEY_SAVED_CITIES, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx -> decodeCity(arr.getJSONObject(idx)) }
+        }.getOrDefault(emptyList())
+    }
+
+    /** 「+」で選択した地域を履歴の先頭へ追加保存する（同一地点は重複排除、最大20件）。 */
+    fun addSavedCity(city: WeatherCity): List<WeatherCity> {
+        if (city.isCurrentLocation) return loadSavedCities()
+        val normalized = city.copy(isCurrentLocation = false)
+        val current = loadSavedCities().filterNot { existing ->
+            existing.name == normalized.name &&
+                kotlin.math.abs(existing.latitude - normalized.latitude) < 0.02 &&
+                kotlin.math.abs(existing.longitude - normalized.longitude) < 0.02
+        }
+        val updated = (listOf(normalized) + current).take(20)
+        saveSavedCities(updated)
+        return updated
+    }
+
+    /** 履歴から指定の地域を削除する。 */
+    fun removeSavedCity(city: WeatherCity): List<WeatherCity> {
+        val updated = loadSavedCities().filterNot { existing ->
+            existing.name == city.name &&
+                kotlin.math.abs(existing.latitude - city.latitude) < 0.02 &&
+                kotlin.math.abs(existing.longitude - city.longitude) < 0.02
+        }
+        saveSavedCities(updated)
+        return updated
+    }
+
+    private fun saveSavedCities(cities: List<WeatherCity>) {
+        val arr = JSONArray().apply {
+            cities.forEach { put(encodeCity(it)) }
+        }
+        preferences.edit().putString(KEY_SAVED_CITIES, arr.toString()).apply()
     }
 
     /** 前回取得済みの天気スナップショットをキャッシュから読み込む。 */
@@ -71,38 +115,111 @@ class WeatherRepository(context: Context) {
         }
     }
 
-    /** 座標から最寄りの都市情報（国コード付き）を解決する。 */
+    /** 座標から実際の地名（市区町村・都市名）と国コードを解決する（現在地設定でも地名を保持）。 */
     suspend fun resolveCityFromCoordinates(latitude: Double, longitude: Double): WeatherCity = withContext(Dispatchers.IO) {
-        // まず日本範囲内か簡易判定し、日本ならプリセットとの距離も参考に名称を付ける。
         val likelyJapan = latitude in 20.0..46.0 && longitude in 122.0..154.5
+
+        // 1. OS 標準 Geocoder（日本語ロケール）で実地名を取得
+        val geocoded = runCatching { reverseGeocodeWithAndroid(latitude, longitude) }.getOrNull()
+        if (geocoded != null && geocoded.name.isNotBlank()) {
+            return@withContext geocoded
+        }
+
+        // 2. Geocoder が空を返した場合は軽量な逆ジオコーディング API で実地名を取得
+        val webGeocoded = runCatching { reverseGeocodeWithWeb(latitude, longitude) }.getOrNull()
+        if (webGeocoded != null && webGeocoded.name.isNotBlank()) {
+            return@withContext webGeocoded
+        }
+
+        // 3. オフライン等のフォールバック: 日本なら最寄りプリセットまたは気象庁府県名
         val nearestPreset = WeatherPresetCities.minByOrNull { preset ->
-            val dy = preset.latitude - latitude
-            val dx = preset.longitude - longitude
-            kotlin.math.hypot(dx, dy)
+            kotlin.math.hypot(preset.longitude - longitude, preset.latitude - latitude)
         }
         val isNearPreset = nearestPreset != null &&
             kotlin.math.hypot(nearestPreset.latitude - latitude, nearestPreset.longitude - longitude) < 0.25
-        if (isNearPreset && nearestPreset != null) {
-            return@withContext nearestPreset
+        if (isNearPreset) {
+            return@withContext nearestPreset!!.copy(
+                latitude = latitude,
+                longitude = longitude,
+                isCurrentLocation = true,
+            )
         }
         if (likelyJapan) {
             val office = JmaOfficePoints.minByOrNull { point ->
                 kotlin.math.hypot(point.latitude - latitude, point.longitude - longitude)
             }
-            return@withContext WeatherCity(
-                name = office?.name ?: "現在地",
-                region = "日本",
-                latitude = latitude,
-                longitude = longitude,
-                countryCode = "JP",
-            )
+            if (office != null) {
+                return@withContext WeatherCity(
+                    name = office.name,
+                    region = "日本",
+                    latitude = latitude,
+                    longitude = longitude,
+                    countryCode = "JP",
+                    isCurrentLocation = true,
+                )
+            }
         }
         WeatherCity(
-            name = "現在地",
-            region = "%.2f, %.2f".format(Locale.US, latitude, longitude),
+            name = "%.2f, %.2f".format(Locale.US, latitude, longitude),
+            region = "",
             latitude = latitude,
             longitude = longitude,
-            countryCode = "",
+            countryCode = if (likelyJapan) "JP" else "",
+            isCurrentLocation = true,
+        )
+    }
+
+    /** Android 標準 Geocoder を用いて座標から日本語の実地名を取得する。 */
+    private fun reverseGeocodeWithAndroid(latitude: Double, longitude: Double): WeatherCity? {
+        if (!android.location.Geocoder.isPresent()) return null
+        val geocoder = android.location.Geocoder(appContext, Locale.JAPANESE)
+        @Suppress("DEPRECATION")
+        val list = geocoder.getFromLocation(latitude, longitude, 1) ?: return null
+        val addr = list.firstOrNull() ?: return null
+        val country = addr.countryCode.orEmpty()
+        val placeName = listOfNotNull(
+            addr.locality?.takeIf { it.isNotBlank() },
+            addr.subLocality?.takeIf { it.isNotBlank() },
+            addr.subAdminArea?.takeIf { it.isNotBlank() },
+            addr.adminArea?.takeIf { it.isNotBlank() },
+        ).firstOrNull() ?: return null
+        val regionName = listOfNotNull(
+            addr.adminArea?.takeIf { it.isNotBlank() && it != placeName },
+            addr.countryName?.takeIf { it.isNotBlank() },
+        ).firstOrNull().orEmpty()
+        return WeatherCity(
+            name = placeName,
+            region = regionName,
+            latitude = latitude,
+            longitude = longitude,
+            countryCode = country,
+            isCurrentLocation = true,
+        )
+    }
+
+    /** ネットワーク逆ジオコーディングで座標から実地名を取得する（Geocoder 未応答時のフォールバック）。 */
+    private fun reverseGeocodeWithWeb(latitude: Double, longitude: Double): WeatherCity? {
+        val url = "https://api.bigdatacloud.net/data/reverse-geocode-client" +
+            "?latitude=$latitude&longitude=$longitude&localityLanguage=ja"
+        val body = httpGet(url)
+        val obj = JSONObject(body)
+        val placeName = listOf(
+            obj.optString("city", ""),
+            obj.optString("locality", ""),
+            obj.optString("principalSubdivision", ""),
+        ).firstOrNull { it.isNotBlank() } ?: return null
+        val regionName = listOf(
+            obj.optString("principalSubdivision", ""),
+            obj.optString("countryName", ""),
+        ).firstOrNull { it.isNotBlank() && it != placeName }.orEmpty()
+        val country = obj.optString("countryCode", "")
+        return WeatherCity(
+            name = placeName,
+            region = regionName,
+            latitude = latitude,
+            longitude = longitude,
+            countryCode = country,
+            isCurrentLocation = true,
         )
     }
 
@@ -159,15 +276,41 @@ class WeatherRepository(context: Context) {
         return parsed
     }
 
-    /** 都市名で候補を検索する（日本語優先・最大10件）。 */
+    /**
+     * 市区町村・都市名で候補を検索する（日本の市区町村は国土地理院 API を優先し、海外・一般都市は Open-Meteo と統合）。
+     */
     suspend fun searchCities(query: String): Result<List<WeatherCity>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext Result.success(WeatherPresetCities)
         runCatching {
-            val encoded = URLEncoder.encode(trimmed, "UTF-8")
-            val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=10&language=ja&format=json"
-            val body = httpGet(url)
-            parseGeocodingJson(body)
+            coroutineScope {
+                val encoded = URLEncoder.encode(trimmed, "UTF-8")
+                val gsiDeferred = async {
+                    runCatching {
+                        val gsiUrl = "https://msearch.gsi.go.jp/address-search/AddressSearch?q=$encoded"
+                        parseGsiAddressSearchJson(httpGet(gsiUrl))
+                    }.getOrDefault(emptyList())
+                }
+                val openMeteoDeferred = async {
+                    runCatching {
+                        val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=10&language=ja&format=json"
+                        parseGeocodingJson(httpGet(url))
+                    }.getOrDefault(emptyList())
+                }
+                val gsiResults = gsiDeferred.await()
+                val openMeteoResults = openMeteoDeferred.await()
+                val merged = mutableListOf<WeatherCity>()
+                for (candidate in gsiResults + openMeteoResults) {
+                    val duplicate = merged.any { existing ->
+                        existing.name == candidate.name &&
+                            kotlin.math.abs(existing.latitude - candidate.latitude) < 0.03 &&
+                            kotlin.math.abs(existing.longitude - candidate.longitude) < 0.03
+                    }
+                    if (!duplicate) merged += candidate
+                    if (merged.size >= 15) break
+                }
+                merged
+            }
         }
     }
 
@@ -194,6 +337,7 @@ class WeatherRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "weather_prefs"
         private const val KEY_SELECTED_CITY = "selected_city"
+        private const val KEY_SAVED_CITIES = "saved_cities_history"
         private const val KEY_AMEDAS_TABLE = "jma_amedas_table"
         private const val KEY_AMEDAS_TABLE_AT = "jma_amedas_table_at"
     }
@@ -215,6 +359,8 @@ internal fun mergeWithJma(
                 precipitationProbabilityMax = if (jmaDay.precipitationProbabilityMax == 0 && fallback != null) {
                     fallback.precipitationProbabilityMax
                 } else jmaDay.precipitationProbabilityMax,
+                precipitationSumMm = fallback?.precipitationSumMm ?: jmaDay.precipitationSumMm,
+                windSpeedMaxKmh = fallback?.windSpeedMaxKmh ?: jmaDay.windSpeedMaxKmh,
             )
         }
     } else base.daily
@@ -239,8 +385,8 @@ internal fun buildForecastUrl(city: WeatherCity): String {
     return "https://api.open-meteo.com/v1/forecast" +
         "?latitude=$lat&longitude=$lon" +
         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl,visibility" +
-        "&hourly=temperature_2m,precipitation_probability,weather_code,is_day,wind_speed_10m,uv_index" +
-        "&daily=weather_code,temperature_2m_max,temperature_2m_min,uv_index_max,precipitation_probability_max,precipitation_sum,sunrise,sunset" +
+        "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,is_day,wind_speed_10m,uv_index" +
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min,uv_index_max,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,sunrise,sunset" +
         "&timezone=auto&forecast_days=7"
 }
 
@@ -261,6 +407,7 @@ internal fun parseWeatherForecastJson(
 ): WeatherSnapshot {
     val root = WeatherJsonParser.parseObject(jsonString)
     val current = root["current"].asJsonObject() ?: error("current が見つかりません")
+    val utcOffsetSeconds = root["utc_offset_seconds"].asJsonInt()
     val currentTimeRaw = current["time"].asJsonString()
     val currentTemp = current["temperature_2m"].asJsonDouble() ?: error("temperature_2m が見つかりません")
     val apparentTemp = current["apparent_temperature"].asJsonDouble() ?: currentTemp
@@ -280,6 +427,7 @@ internal fun parseWeatherForecastJson(
         val times = hourlyObj["time"].asJsonArray()
         val temps = hourlyObj["temperature_2m"].asJsonArray()
         val probs = hourlyObj["precipitation_probability"].asJsonArray()
+        val precips = hourlyObj["precipitation"].asJsonArray()
         val codes = hourlyObj["weather_code"].asJsonArray()
         val days = hourlyObj["is_day"].asJsonArray()
         val winds = hourlyObj["wind_speed_10m"].asJsonArray()
@@ -307,6 +455,7 @@ internal fun parseWeatherForecastJson(
                 weatherCode = codes.getOrNull(i).asJsonInt() ?: weatherCode,
                 isDay = (days.getOrNull(i).asJsonInt() ?: if (isDay) 1 else 0) == 1,
                 windSpeedKmh = (winds.getOrNull(i).asJsonDouble() ?: windSpeed).coerceAtLeast(0.0),
+                precipitationMm = (precips.getOrNull(i).asJsonDouble() ?: 0.0).coerceAtLeast(0.0),
             )
         }
     }
@@ -326,6 +475,7 @@ internal fun parseWeatherForecastJson(
         val uvs = dailyObj["uv_index_max"].asJsonArray()
         val precipMax = dailyObj["precipitation_probability_max"].asJsonArray()
         val precipSum = dailyObj["precipitation_sum"].asJsonArray()
+        val windMax = dailyObj["wind_speed_10m_max"].asJsonArray()
         val sunrises = dailyObj["sunrise"].asJsonArray()
         val sunsets = dailyObj["sunset"].asJsonArray()
 
@@ -349,6 +499,8 @@ internal fun parseWeatherForecastJson(
                 maxTempC = maxTemps.getOrNull(i).asJsonDouble() ?: currentTemp,
                 minTempC = minTemps.getOrNull(i).asJsonDouble() ?: currentTemp,
                 precipitationProbabilityMax = (precipMax.getOrNull(i).asJsonInt() ?: 0).coerceIn(0, 100),
+                precipitationSumMm = (precipSum.getOrNull(i).asJsonDouble() ?: 0.0).coerceAtLeast(0.0),
+                windSpeedMaxKmh = (windMax.getOrNull(i).asJsonDouble() ?: windSpeed).coerceAtLeast(0.0),
             )
         }
     }
@@ -375,6 +527,7 @@ internal fun parseWeatherForecastJson(
         visibilityKm = visibilityKm,
         todayPrecipitationMm = todayPrecipMm,
         tomorrowPrecipitationMm = tomorrowPrecipMm,
+        utcOffsetSeconds = utcOffsetSeconds,
     )
 }
 
@@ -414,6 +567,60 @@ internal fun parseGeocodingJson(jsonString: String): List<WeatherCity> {
             longitude = lon,
             countryCode = countryCode,
         )
+    }
+    return list
+}
+
+/** 国土地理院 住所検索 API（AddressSearch）の JSON 配列から日本の市区町村・町域候補を抽出する。 */
+internal fun parseGsiAddressSearchJson(json: String): List<WeatherCity> {
+    val wrapped = runCatching { WeatherJsonParser.parseObject("{\"items\":$json}") }.getOrNull() ?: return emptyList()
+    val array = wrapped["items"].asJsonArray()
+    val list = mutableListOf<WeatherCity>()
+    val prefRegex = Regex("^(北海道|東京都|京都府|大阪府|.{2,3}県)(.+)$")
+    val muniRegex = Regex("^(.+?(?:市.+?区|区|市|町|村))(.*)$")
+
+    for (entry in array) {
+        val item = entry.asJsonObject() ?: continue
+        val props = item["properties"].asJsonObject() ?: continue
+        val geom = item["geometry"].asJsonObject() ?: continue
+        val coords = geom["coordinates"].asJsonArray()
+        if (coords.size < 2) continue
+        val lon = coords[0].asJsonDouble() ?: continue
+        val lat = coords[1].asJsonDouble() ?: continue
+        val title = props["title"].asJsonString().trim()
+        if (title.isEmpty()) continue
+
+        val prefMatch = prefRegex.find(title)
+        val (displayName, regionName) = if (prefMatch != null) {
+            val pref = prefMatch.groupValues[1]
+            val rest = prefMatch.groupValues[2].trim()
+            val muniMatch = muniRegex.find(rest)
+            if (muniMatch != null) {
+                val muni = muniMatch.groupValues[1].trim()
+                val sub = muniMatch.groupValues[2].trim()
+                if (sub.isNotEmpty() && sub.length <= 10) {
+                    "$muni $sub" to pref
+                } else {
+                    muni to pref
+                }
+            } else {
+                rest.ifEmpty { pref } to pref
+            }
+        } else {
+            title to "日本"
+        }
+
+        val duplicate = list.any { it.name == displayName && it.region == regionName }
+        if (!duplicate) {
+            list += WeatherCity(
+                name = displayName,
+                region = regionName,
+                latitude = lat,
+                longitude = lon,
+                countryCode = "JP",
+            )
+        }
+        if (list.size >= 10) break
     }
     return list
 }
@@ -462,6 +669,7 @@ private fun encodeCity(city: WeatherCity): JSONObject = JSONObject().apply {
     put("latitude", city.latitude)
     put("longitude", city.longitude)
     put("countryCode", city.countryCode)
+    put("isCurrentLocation", city.isCurrentLocation)
 }
 
 private fun decodeCity(obj: JSONObject): WeatherCity = WeatherCity(
@@ -470,6 +678,7 @@ private fun decodeCity(obj: JSONObject): WeatherCity = WeatherCity(
     latitude = obj.getDouble("latitude"),
     longitude = obj.getDouble("longitude"),
     countryCode = obj.optString("countryCode", ""),
+    isCurrentLocation = obj.optBoolean("isCurrentLocation", false),
 )
 
 private fun encodeCachedSnapshot(snapshot: WeatherSnapshot): JSONObject = JSONObject().apply {
@@ -499,6 +708,7 @@ private fun encodeCachedSnapshot(snapshot: WeatherSnapshot): JSONObject = JSONOb
                 put("weatherCode", h.weatherCode)
                 put("isDay", h.isDay)
                 put("windSpeedKmh", h.windSpeedKmh)
+                put("precipitationMm", h.precipitationMm)
             })
         }
     })
@@ -511,6 +721,8 @@ private fun encodeCachedSnapshot(snapshot: WeatherSnapshot): JSONObject = JSONOb
                 put("maxTempC", d.maxTempC)
                 put("minTempC", d.minTempC)
                 put("precipitationProbabilityMax", d.precipitationProbabilityMax)
+                put("precipitationSumMm", d.precipitationSumMm)
+                put("windSpeedMaxKmh", d.windSpeedMaxKmh)
             })
         }
     })
@@ -527,6 +739,7 @@ private fun encodeCachedSnapshot(snapshot: WeatherSnapshot): JSONObject = JSONOb
     snapshot.visibilityKm?.let { put("visibilityKm", it) }
     put("todayPrecipitationMm", snapshot.todayPrecipitationMm)
     put("tomorrowPrecipitationMm", snapshot.tomorrowPrecipitationMm)
+    snapshot.utcOffsetSeconds?.let { put("utcOffsetSeconds", it) }
 }
 
 private fun decodeCachedSnapshot(obj: JSONObject): WeatherSnapshot {
@@ -541,6 +754,7 @@ private fun decodeCachedSnapshot(obj: JSONObject): WeatherSnapshot {
             weatherCode = h.optInt("weatherCode", 0),
             isDay = h.optBoolean("isDay", true),
             windSpeedKmh = h.optDouble("windSpeedKmh", 0.0),
+            precipitationMm = h.optDouble("precipitationMm", 0.0),
         )
     }
     val dailyArray = obj.optJSONArray("daily") ?: JSONArray()
@@ -553,6 +767,8 @@ private fun decodeCachedSnapshot(obj: JSONObject): WeatherSnapshot {
             maxTempC = d.getDouble("maxTempC"),
             minTempC = d.getDouble("minTempC"),
             precipitationProbabilityMax = d.optInt("precipitationProbabilityMax", 0),
+            precipitationSumMm = d.optDouble("precipitationSumMm", 0.0),
+            windSpeedMaxKmh = d.optDouble("windSpeedMaxKmh", 0.0),
         )
     }
     val aqiObj = obj.optJSONObject("airQuality")
@@ -589,5 +805,6 @@ private fun decodeCachedSnapshot(obj: JSONObject): WeatherSnapshot {
         visibilityKm = if (obj.has("visibilityKm")) obj.optDouble("visibilityKm") else null,
         todayPrecipitationMm = obj.optDouble("todayPrecipitationMm", 0.0),
         tomorrowPrecipitationMm = obj.optDouble("tomorrowPrecipitationMm", 0.0),
+        utcOffsetSeconds = if (obj.has("utcOffsetSeconds")) obj.optInt("utcOffsetSeconds") else null,
     )
 }

@@ -13713,3 +13713,238 @@ oise / bm が、Adreno 840（mediump / FP16）で桁落ち・量子化された
   - `:app:testDebugUnitTest --tests "jp.essential.app.update.*" :app:compileDebugAndroidTestKotlin` → **BUILD SUCCESSFUL in 42s**。
   - `release.yml` のタグ・`versionName` 整合検証 → `RELEASE_YML_MATCH_OK`。
   - 旧 `v0.9.4-beta.1` Release / タグを差し替え、再ビルド・公開を開始。
+## 追補100 (2026-12-30): 下部タブバーの影を削除（次バージョン向け開発）
+- **依頼**: 「タブのデザインとして影を消してください。」
+- **変更ファイル**: `app/src/main/java/jp/essential/app/ui/EssentialApp.kt`（`LiquidGlassNavigationBar`）
+  - バー本体の `shadowElevation`（10dp / 12dp）および未使用 `barShadowColor` を削除。
+  - 選択中ピル（水滴クッション）の 3 層ソフトシャドウ（広域アンビエント影・方向性ドロップシャドウ・接地コンタクトシャドウ）を削除。
+  - 選択中ピルの下端リムのみ、影っぽさを抑えた極細ハイライト/リム（`0.05..0.20` alpha）へ調整。
+  - プロフィールアバター選択中の `shadowElevation`（4dp / 6dp）を削除。
+  - 他タブアイコン選択中のオフセット影（`offset(y = 1.5.dp)` 2 重描画）および未使用 `iconShadowTint` を削除。
+  - ※ ホーム画面カード（`PressableGlassCard`）の影は対象外として維持。
+- **検証**:
+  - `:app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.ui.NavigationWaterLensTest"` → **BUILD SUCCESSFUL in 33s**。
+  - APK SHA-256:
+    - `app-x86_64-debug.apk`: `b91fdc9afd0506bf3252dd8c65e1aeb71c791ad00d8e15ba4a9bd6d9ae0feabb`
+    - `app-arm64-v8a-debug.apk`: `ade0747edbe9a598fe49e6dde0a91620bc9d09c072b978fe649a93cdee7ed5e1`
+  - 端末・エミュレーター未接続（`NO_EMULATOR_CONNECTED`）のため実画面キャプチャは未実施。
+  - GitHub への push は次バージョン作業とあわせて実施予定（未実施）。- **実画面確認（追記）**: `Pixel_10a` エミュレーターを起動して最新 Debug APK を反映。ホーム（`v_tab_home2.png`）・天気（`v_tab_weather2.png`）・プロフィール（`v_tab_profile2.png`）の 3 画面すべてで、バー本体・選択中ピル・各アイコン・プロフィールアバターの影が消えてフラットかつ透明感のある Liquid Glass 表示になっていることを目視確認済み。
+## 追補101 (2026-12-30): 晴天の天気画面を Xiaomi 天気アプリへ寄せる
+- **依頼**: Xiaomi 天気（晴天時）の参考画像 2 枚と比較し、Essential 天気の違いを修正。
+- **差分と対応**:
+  - 空色: 水色寄り(`0F4C9E/2A7EE0/78BEF7`) → 青紫の深い空(`45569B/4863AE/7C9DD9`)。地平線グローの水色帯を廃止（`horizonGlow` を暗い藍へ）。
+  - 雲: `WeatherSkyShader.kt` に巻雲（すじ雲）レイヤー `uCirrusStrength` を追加（晴れ昼 1.0 / 薄曇り昼 0.75 / 朝夕 0.55・0.40）。雲色も青紫の白へ（`cloudTopTint=E6EAF8`）。
+  - 太陽: 円盤を小さく柔らかく、広い光輪を追加、巻雲越しの淡い 22° 暈（かさ）を追加。南中時は最上部まで昇る軌道（`computeSunOrbitPosition` の振幅 0.25→0.33）。
+  - カード: 濃紺不透明(`0E2F5C α0.56`) → 空が透ける半透明の青(`2B4290 α0.30`)＋上端の薄い白ガラス光沢（`WeatherGlassCard` の `sheenBrush`）。
+- **変更ファイル**: `WeatherAtmosphereBackground.kt`, `WeatherSkyShader.kt`, `WeatherScreen.kt`。
+- **検証**: `:app:assembleDebug` 成功。`Pixel_10a` 実画面（`scratch/xiaomi_sunny/x_top2.png`）で確認。
+- **備考**: エミュレーター容量不足のため、自作のテスト用APK(`jp.essential.app.debug.test`)とアプリの更新DL残骸のみ削除して再インストール。ユニットテスト・GitHub への反映は未実施。
+## 追補102 (2026-12-30): 天気画面の上部スクロール影帯の撤廃と Xiaomi 風起動モーション（太陽・月・雲）の実装
+- **依頼**:
+  1. 下にスクロールしたときに上の部分だけ影になるのをやめてほしい。
+  2. 添付動画（Xiaomi 天気アプリ起動時）のように、Essential でも天気画面を開いたときの太陽・月・雲の起動モーションをつけてほしい。
+- **変更ファイル**:
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`:
+    - `WeatherStickyHeader` から背景グラデーション帯（`palette.top` / `palette.middle`）を完全削除し、空・太陽・雲を最上部まで影や帯なしで連続表示。
+    - `LazyColumn` に `CompositingStrategy.Offscreen` + `drawWithContent` による上端フェードマスク（`BlendMode.DstIn`）を追加し、スクロール時のカードや文字がヘッダー裏へ自然に溶けて重ならないようにした。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt`:
+    - 起動モーション用ユニフォーム（`uCloudEntranceOffset`, `uSunHaloReveal`）および `updateUniforms` の後方互換パラメータ（`sunReveal`, `sunHaloReveal`, `sunOffsetX`, `sunOffsetY`, `moonOffsetY`, `cloudReveal`, `cloudEntranceOffset`, `milkyWayReveal`）を追加。
+    - 22° 暈（かさ）が起動時に中心から滑らかに広がり、巻雲・遠景雲・近景雲が横方向へドリフトインしながら立ち上がるよう調整。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt`:
+    - 天気タブ遷移時および天候・時間帯切替時に `Animatable(0f → 1f)`（1,350ms、`CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)`）で起動モーションを再生（静止画テスト `overridePhase != null` では即座に `1f` を維持し互換性確保、モーション完了後は従来の省電力フレーム間隔へ自動復帰）。
+    - 太陽（上空からのスライドイン＋光輪・光芒・22° 暈の段階的展開）、月（星・天の川先行点灯→上空からのフォーカスイン＋月光散乱・実写月面 `SCREEN` 合成）、雲（横方向ドリフトイン＋フェードイン）を連動。
+- **検証結果**:
+  - `:app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*"` → **BUILD SUCCESSFUL in 31s**。
+  - APK SHA-256:
+    - `app-x86_64-debug.apk`: `e63c2a8215717a9c08da966d3f227702db93c4e37eb0acf46c38bb5c175fbe59`
+    - `app-arm64-v8a-debug.apk`: `d38236d5c3f8a433af60383521403617ba36cb69eed5af86cde127399f410eff`
+  - `Pixel_10a` エミュレーターへ反映し、実画面スクリーンショットで以下を確認:
+    - `wm_scroll.png`: スクロール時の上部暗い帯が完全に解消し、空と雲が最上部まで自然につながりつつカード上端がヘッダー下へ滑らかにフェード。
+    - `wm_t2.png` → `wm_t3.png`: 起動直後の太陽・光輪・雲のドリフトイン＆展開を確認。
+  - GitHub への commit / push は未実施。
+## 追補103 (2026-12-30): 開発環境・ビルド最適化の実測改善 + 太陽・月円弧出現＆雲1/3速度 + ホームカード質感統一
+- **パフォーマンス調査・最適化（Before/After 実測）**:
+  - **特定したボトルネック**:
+    1. `gradle.properties` の `org.gradle.daemon=false`＋`Gradle 4GB + Kotlin 4GB = 8GB` により、ホスト空き RAM 7.9GB（`qemu-system-x86_64` 9.2GB＋`Antigravity` 2.0GB 使用中）を圧迫して毎回メモリ圧縮・スワップと Daemon 再生成が発生。
+    2. `org.gradle.workers.max` 未設定で 7800X3D の 16 スレッドを全占有し、AVD（6コア）の CPU 枠と競合。
+    3. Debug ビルドでも `splits.abi` が 5 本（4 ABI + universal）を毎回生成。
+    4. ホーム画面の `PressableGlassCard` がカードごとに全画面ブラー再描画（`liquidGlass`）＋`shadowElevation` を行っており、`gfxinfo` で `50th gpu = 15ms` / `Slow issue draw commands = 2280`。
+    5. エミュレーター `/data` は `config.ini` が `32G` でも既存 `userdata-qemu.img` スナップショット由来で実サイズ `10G`（使用 88% / 空き 1.1GB）。アプリデータ保護のため Wipe は行わず、不要テスト APK 回収と単一 ABI 更新で運用。
+  - **実施した最適化**:
+    - `gradle.properties`: `org.gradle.daemon=true`, `org.gradle.parallel=true`, `org.gradle.caching=true`, `org.gradle.vfs.watch=true`, `org.gradle.workers.max=6`, `org.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m`, `kotlin.daemon.jvmargs=-Xmx2048m` へ適正化。
+    - `app/build.gradle.kts`: 開発用 `-PDEV_ABI=x86_64` オプションを追加（指定時は 1 本のみビルド、未指定・CI では従来通り全 ABI 維持）。
+  - **実測比較**:
+    - UP-TO-DATE ビルド: Before `13.4s`（`--no-daemon`・RAM -0.82GB）→ After Run 3 ウォーム Daemon `5.4s`（Gradle 内部 `1s`・RAM -0.16GB・Daemon 1 本 `512MB` で重複ゼロ）。
+    - 変更あり単一 ABI ビルド: `47.2s`（空き RAM 最小 `5.11GB` 維持、スワップなし）。
+    - インストール: `9.8s` → `7.7s` / COLD 起動 `TotalTime`: `22,621ms` → `17,430ms`（-5.2s）。
+    - GPU 50% フレーム時間: `15ms` → `6ms`（-60%）。
+- **Essential 開発 3 点**:
+  - `WeatherAtmosphereBackground.kt` / `WeatherSkyShader.kt`:
+    - 太陽・月が左下（温度の左上あたり `x=0.13, y=0.25`）から上方へ膨らむ円弧（`-sin(p * PI) * 0.095`）を描いて定位置へ収束（約 `0.08s〜1.17s`）。`moonOffsetX` を追加して月光散乱も完全同期。
+    - 雲は太陽・月が出現し終わるころ（約 `0.94s`）から開始し、従来の約 1/3 の速度（約 `3.0s`、全体 `3.9s`）でゆったり出現＆ドリフトイン。
+  - `EssentialApp.kt`（`PressableGlassCard`）:
+    - 天気カード（`WeatherGlassCard`）と同じ質感（半透明ガラス面＋上端の薄い白光沢 `sheenBrush`＋0.85dp 縦グラデーションリム `rimBrush`）へ統一。
+- **検証**:
+  - APK SHA-256 (`app-x86_64-debug.apk`): `692110ed9554664de23783ff0b863c499cb57460dd6e83867f42e29d2bc9771d`。
+  - 実画面確認: `after_w_arc1.png`（新ホームカード質感）、`after_w_arc2.png` → `after_w_arc3.png`（太陽収束直後の雲出現開始→ゆったり完了）。
+  - GitHub への commit / push は未実施。
+## 追補104 (2026-12-30): Desk系3機能のバックアップ＆削除・更待月馴染み改善・位置情報低電力化＆2時間ウィジェット同期・天気ウィジェット修正
+- **1. Photodesk / Videodesk / Lightdesk バックアップ＆削除**:
+  - `app/src/{main,test,androidTest}/java/jp/essential/app/feature/{fastedit,profilm}`、`app/src/filmSherpaValidation`、および変更前参照ファイル（`MainActivity.kt`, `EssentialApp.kt`, `proguard-rules.pro`, `app/build.gradle.kts`）計 **452 ファイル（4.55 MB）** を `D:\#AI開発\大型アプリ\Essential\Backup\Photodesk_Videodesk_Lightdesk_20261230` へ完全バックアップ。
+  - 上記 6 ディレクトリをアプリから削除し、`MainActivity.kt`（共有画像インテント）・`EssentialApp.kt`（`FeatureRoute.FastEdit/PhotoEdit/LightEdit`、ホームカード 3 件、カテゴリパネル 3 件、ルーティング・ラベル・アクセント定義）・`proguard-rules.pro`（`FilmSherpa*` ルール）を整理。
+- **2. 更待月（月相カード）の合成感解消**:
+  - `WeatherScreen.kt`（`MoonPhaseCard`）: 通常の不透明 `Image`（`SRC_OVER`）描画から `Canvas` 上の光学的 `BlendMode.Screen` 合成＋背後の淡い月光ハローへ刷新し、カードのガラス背景色へ自然に溶け込ませた。
+  - `WeatherAtmosphereBackground.kt`（`renderPhotoMoonPhaseBitmap`）: `showEarthshine = true` 時の地球照強度（`0.15f + 0.06f*(1-nz)`）・外周ソフトフェザー（`0.945..1.000`）・アルファ係数を調整し、暗い円盤の切り抜き感・黒縁を排除。
+- **3. 天気の位置情報低電力化＋ウィジェット 2 時間同期**:
+  - `WeatherScreen.kt`（`applyCurrentLocation`）: `GPS_PROVIDER` を完全撤廃。`PASSIVE_PROVIDER` → `NETWORK_PROVIDER` の最終キャッシュ（6 時間以内ならセンサー起動ゼロ）を最優先し、完全欠損時のみ API 30+ の単発 `getCurrentLocation(NETWORK_PROVIDER)`（4 秒タイムアウト）を使用。
+  - `WeatherWidgets.kt` & `weather_widget_info_*.xml`: 定期同期を 30 分 → **2 時間周期**（`SYNC_INTERVAL_MILLIS = 120分`, `SYNC_FLEX_MILLIS = 30分`, `setRequiresBatteryNotLow(true)`, `updatePeriodMillis="7200000"`, `onUpdate` stale 判定 `110分`）へ変更。バックグラウンド更新時は保存済み都市座標のみを使用し、位置情報センサーを一切起こさない。
+- **4. 天気ミニ 4×1 / 天気・週間 4×2 歩数計誤表示対策**:
+  - 全 5 種の天気ウィジェットに固有の `initialLayout`（`widget_weather_canvas_{large,hourly,weekly,compact,slim}.xml`、各固有 `android:src` 付き）を分離し、`WeatherWidgetKind.layoutRes` で個別参照するよう修正。
+  - `proguard-rules.pro` に全 `Weather*WidgetProvider` / `Health*WidgetProvider` / `SyncJobService` の `-keep` ルールを追加し、ランチャーのリソース ID 混同・R8 最適化トラブルを防止。
+- **5. 天気 2×2 ウィジェットを晴れ状態へ変更**:
+  - `WeatherWidgets.kt`（`drawSkyBackground`）: `Compact2x2` の昼晴天・薄曇り時に右上に柔らかな太陽芯を重ね描画。
+  - `WeatherWidgetRenderTest.kt` で昼晴れ `compact_sunny.png` を実描画生成し、`app/src/main/res/drawable-nodpi/weather_widget_preview_compact.png`（360×360）へ差し替え。
+- **検証結果**:
+  - `:app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 56s**（最終プレビュー反映再ビルドは **11s**）。
+  - `WeatherWidgetRenderTest` → **OK (1 test, 2.761s)**。
+  - 最終 APK SHA-256 (`app-x86_64-debug.apk`): `c65d433ef40d7f190c367728ef6e25938794f51ccde52bda62607631ebb34e13`。
+  - `Pixel_10a` 実画面で `compact_sunny.png`（晴れ 2×2）と `v_moon_card.png`（更待月・月相カード）を目視確認。
+  - GitHub への commit / push は未実施。
+## 追補105 (2026-12-30): 更待月（月相カード）の昼夜光学散乱モデル導入による合成感完全解消
+- **原因**: 昼間の青空ガラスカード上でも夜用の地球照（影側の半円輪郭）と高コントラストな白黒月面が描かれていたため、合成感・切り抜き感が残っていた。
+- **対応内容**:
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt`: `buildMoonPhaseBitmap` / `renderPhotoMoonPhaseBitmap` に `isDaytime` パラメータを追加。
+    - 昼間（`isDaytime = true`）: 青空の散乱光に負ける影側の地球照を `0` にして円盤エッジを完全消失させ、明部もコントラストを抑えて青白く大気へ溶け込むよう調整（`alphaFactor = smoothLit * (0.20 + 0.80 * baseLuma)`、外周フェザー `0.92..0.998`）。
+    - 夜間（`isDaytime = false`）: 地球照を極めて控えめに抑えつつ縁へ向けて自然に減衰させ、夜空・カードガラスに溶け込むよう調整。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`: `MoonPhaseCard` へ `timeOfDay` を渡し、昼夜に応じた月面テクスチャを `BlendMode.Screen`＋大気ハローで合成。
+- **検証**:
+  - `:app:assembleDebug -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 34s**。
+  - APK SHA-256 (`app-x86_64-debug.apk`): `46f14d86e8d3c292a1856f7c2df6e96996b948ce9a573fd817403c648a590ed3`。
+  - `Pixel_10a` 実画面（`v_moon_card_v3.png`）で、右側の影境界が完全に消えて青空ガラスに本物の昼の月のように溶け込んでいることを目視確認済み。
+## 追補106 (2026-12-30): 24時間予報・7日間予報の順序入替および「天気 / 降水量 / 風」3モード同期切替実装
+- **要望**:
+  1. 24時間予報カードに「天気 / 降水量 / 風」の切替欄を追加し、切り替えて表示できるようにする。
+  2. 24時間予報と7日間予報の位置を逆にする（ヒーロー直下に24時間予報、その下に7日間予報）。
+  3. 7日間予報（および7日間展開シート）も24時間予報のモード切替と完全同期して表示が変わるようにする。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherModels.kt: HourlyForecastItem に precipitationMm、DailyForecastItem に precipitationSumMm・windSpeedMaxKmh を追加。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt: Open-Meteo 取得 URL に hourly=precipitation・daily=wind_speed_10m_max を追加し、パース・JMA マージ・ローカルキャッシュ（encode/decode）で引き継ぎ保存するよう拡張。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt:
+    - ForecastDisplayMode（Weather / Precipitation / Wind）と 3 セグメントピル ForecastModeSegmentedControl（雲 / 水滴 / 風アイコン）を新設。
+    - LazyColumn のカード順序を「ヒーロー → 24時間予報 → 7日間予報 → 空気質 → …」へ入れ替え。
+    - HourlyCurveForecastCard: 天気（気温ベジェ曲線）・降水（2本水平点線入り角丸縦カプセルバー＋下部点線＋降水確率 %）・風（縦点線区切り＋m/s＋シアン連続エリア曲線＋現在黒白ドット）を切替表示。
+    - SevenDayForecastCard / DailyForecastDetailSheet: orecastMode と同期し、天気（アイコン＋30%以上降水確率＋現在ドット付き気温レンジバー）・降水（12本ミニ縦スロットバー＋現在枠ハイライト＋mm＋水滴%）・風（シアン風速レンジバー＋m/s＋風レベル）を切替表示。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 36s**（天気単体テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): D0F7916EE83C89501B73D7BBA51C2E2DECD336155B38F6A71AA0FB303459AEA8。
+  - Pixel_10a 実画面で、順序入替（24時間→7日間）および 3 モード（w_mode_weather.png, w_mode_precip.png, w_mode_wind.png）と 7 日間展開シート（w_sheet_precip.png, w_sheet_wind.png）の同期表示を目視確認済み。
+  - GitHub への commit / push は未実施。
+## 追補107 (2026-12-30): 平均カード削除＆1×2横長月相カード化・月齢連動月名・現在地矢印アイコン実装
+- **要望**:
+  1. 「平均」カードを削除し、代わりに月の満ち欠けを 1×2（横幅いっぱい）のカードにして配置する。
+  2. 月の満ち欠け（月齢）に合わせて月相名も正確に変わるようにする。
+  3. 現在地設定のとき、地名の横に現在地の矢印アイコンを表示する。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherModels.kt:
+    - WeatherCity に isCurrentLocation: Boolean = false を追加。
+    - MoonPhaseInfo に 
+extEventTitle・
+extEventTime・daysUntilFullMoon・
+extFullMoonLabel を追加し、computeMoonPhaseInfo で月齢に応じた伝統月相名（新月〜三日月〜上弦の月〜十二夜〜十三夜〜小望月〜満月〜十六夜〜立待月〜居待月〜寝待月〜更待月〜下弦の月〜有明月〜二十六夜〜晦日月）および次の満月までの日数を算出。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt:
+    - esolveCityFromCoordinates で解決した都市に isCurrentLocation = true を設定し、encodeCity / decodeCity で永続化・復元。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt:
+    - AverageTempCard を削除し、最下段をフルワイド（1×2）の MoonPhaseCard（左上: 月相連動アイコン＋月相名、左列: 輝面率・月の出/入・次の満月の3行テーブル、右列: 昼夜光学散乱モデル＋SCREEN合成の球面月面）へ刷新。
+    - WeatherStickyHeader に city.isCurrentLocation 判定を追加し、現在地選択時のみ地名の横へ斜めナビゲーション矢印 CurrentLocationArrowGlyph を表示。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 42s**（単体テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): AD8AAB56B6C8D0F941BDD428F85A1AAB7E8CAE4E8460378A6E0DABC182B0DB74。
+  - Pixel_10a 実画面で 1×2 月相カード（w_moon_1x2.png）および現在地矢印アイコン表示（w_current_loc.png）を目視確認済み。
+  - GitHub への commit / push は未実施。
+## 追補108 (2026-12-30): 現在地設定時に地名を消さず実地名＋現在地アイコンを表示
+- **原因**: WeatherRepository.resolveCityFromCoordinates で日本プリセット外の座標が渡された場合に、都市名として "現在地" を返していたため、ヘッダーに実地名が出なくなっていた。
+- **対応内容**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt:
+    - esolveCityFromCoordinates を Android 標準 Geocoder（日本語ロケール）→ ネットワーク逆ジオコーディング（BigDataCloud localityLanguage=ja）→ 日本プリセット／気象庁府県名の多段解決へ刷新し、現在地設定でも常に実際の地名（市区町村・都市名）＋isCurrentLocation = true を返すよう修正。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt:
+    - 旧版で "現在地" として保存されていた都市キャッシュも、座標から実地名へ自動復元して保存するように対応。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 27s**（警告ゼロ・単体テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk):  5817F4169A39F9C6B95BBDEE3F9F2DEC5C6C6CA725E4F18FB91B9073DB158C9。
+  - Pixel_10a 実画面（w_current_loc_named.png）で、現在地設定時に実地名（サンノゼ）の横へ現在地矢印アイコンが並んで表示されることを目視確認済み。
+## 追補109 (2026-12-30): 月の満ち欠け・月の出／月の入・半球見え方の現在地完全対応
+- **要望**: 月の満ち欠けをしっかり現在地（緯度・経度・現地タイムゾーン）から対応させる。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherModels.kt:
+    - WeatherSnapshot に utcOffsetSeconds: Int?、MoonPhaseInfo に isSouthernHemisphere: Boolean を追加。
+    - computeMoonPhaseInfo を Jean Meeus 簡約天文計算（太陽・月黄経＋主要摂動項・赤経赤緯・地方恒星時）へ刷新し、指定観測地（latitude, longitude, utcOffsetSeconds）での実際の地平高度交差（10分刻みスキャン＋二分探索±9秒精度）から現地時刻の「月の出／月の入」を算出するよう実装。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt:
+    - Open-Meteo レスポンスの utc_offset_seconds をパースし、ローカルキャッシュにも保存・復元するよう対応。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt / WeatherScreen.kt / WeatherWidgets.kt:
+    - 現在地／選択都市の latitude, longitude, utcOffsetSeconds を computeMoonPhaseInfo へ渡し、背景夜空・1×2 月相カード・ミニ月相アイコン・ホームウィジェットのすべてで北半球／南半球の左右反転を含む正確な満ち欠けと現地時刻の月の出／月の入を反映。
+  - pp/src/test/java/jp/essential/app/feature/weather/WeatherRepositoryTest.kt:
+    - 東京・サンノゼ・シドニーの3地点で半球判定および各地点ごとの月の出／月の入時刻計算が動作する単体テストを追加。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 42s**（警告ゼロ・単体テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): 1E4F77B87596403AFFDC7D4E0262FBD28F4CEF205B2A8677CF1408C9E38DC142。
+  - 起動中の Pixel_10a エミュレーターへ適用・再起動済み。
+## 追補110 (2026-12-30): 市区町村検索・地域履歴保存・現在地基準化および雲シームレス無限ループ修正
+- **要望**:
+  1. 地域を市区町村レベルまで検索・指定できるようにする。
+  2. + ボタンで追加した地域の履歴が残るようにする（削除も可能）。
+  3. 基本的に現在地を基準にする。
+  4. 天気画面を放置した際に定期的に雲が一気に戻る（ジャンプする）不具合を修正し、違和感なくループさせる。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt:
+    - loadSelectedCity の未設定デフォルトを現在地基準（isCurrentLocation = true）へ変更。
+    - loadSavedCities / ddSavedCity / emoveSavedCity（最大20件・重複排除・JSON永続化）を追加。
+    - searchCities を国土地理院住所検索 API（msearch.gsi.go.jp/address-search/AddressSearch）と Open-Meteo Geocoding API の並列統合検索へ刷新し、日本の市区町村・町域まで限定検索可能に（純粋 Kotlin WeatherJsonParser を用いた parseGsiAddressSearchJson を実装）。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt:
+    - 画面表示時に現在地基準なら低電力キャッシュ測位（GPS 不使用）で最新市区町村へ自動同期。
+    - WeatherCityPickerSheet 最上部に「現在地を基準にする」カード（現在地使用中は実地名とアクティブ表示）を配置し、検索欄の下に「追加した地域（履歴）」（1タップ切替＋個別 × 削除）と「主な地域」を表示。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt / WeatherSkyShader.kt:
+    - 60秒ごとに 1.0 → 0.0 へ巻き戻っていた ememberDecorativePhase(durationMillis = 60_000) および WeatherSkyShader の 	imeSeconds % 628.3185f ラップを完全撤廃。
+    - withFrameNanos による単調増加クロック continuousSecondsState へ刷新し、長時間放置しても雲・巻雲・霧・光条が一切ジャンプせず完全にシームレスに流れ続けるよう修正。
+  - pp/src/test/java/jp/essential/app/feature/weather/WeatherRepositoryTest.kt:
+    - parseGsiAddressSearchJsonExtractsMunicipalities 単体テストを追加。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 24s**（警告ゼロ・14テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): 7B37DD77FDBC3CF4ED4283076AEB40E74640E21A71A79DF069BB3ABAF6BB01D2。
+  - 起動中の Pixel_10a エミュレーターへインストール＆再起動済み。
+## 追補111 (2026-12-30): 2×2 天気ウィジェットの HyperOS 4 縦伸び解消＆天候・時間帯リッチ背景刷新
+- **原因（Xiaomi 17 Ultra / HyperOS 4 実機報告）**:
+  1. WeatherWidgetUpdater.renderAll が固定正方形（450×450）Bitmap を生成して itXY で貼っていたため、HyperOS 4 の縦長 2×2 セルで文字・角丸・太陽が縦に引き伸ばされ細長く見えていた。
+  2. drawAtmosphericBackdrop の雲表現が極めて薄い円4つのみで、晴れ時々曇り・曇り・雨・雪・朝夕などの天候と時間帯が背景に十分映えていなかった。
+- **対応内容**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherWidgets.kt:
+    - esolveWidgetRenderSize を新設し、AppWidgetManager.getAppWidgetOptions(widgetId) の OPTION_APPWIDGET_SIZES（API 31+）および OPTION_APPWIDGET_MIN_WIDTH × OPTION_APPWIDGET_MAX_HEIGHT から実セルのアスペクト比に完全一致する Bitmap 解像度を算出して描画（文字・角丸・天体は minOf(w, h) 基準の正比率で描画するため HyperOS 4 でも縦伸びゼロ）。
+    - drawCompact2x2 に下部視認性保護グラデーションと現在地矢印アイコン表示を追加。
+    - drawAtmosphericBackdrop に drawVolumetricCloudCluster（上面ハイライト＋下面シェーディングの立体モクモク雲）、22°暈＋太陽芯＋巻雲ストリーク、天候×時間帯別の雲色温度・密度を追加し、晴れ・晴れ時々曇り・曇り・雨・雪・雷雨・朝夕・夜空（天の川・星・現在地対応実写月面）が一目で分かる背景へ刷新。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 21s**（警告ゼロ・14テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): 22CD78E17394FA7AEF1690906E986255EA72D95FC0FDA8634770171214A63501。
+  - 起動中の Pixel_10a エミュレーターへ適用・再起動済み。
+## 追補112 (2026-12-30): 全ホーム画面ウィジェット（天気残り4種＋Health 2×2歩数計）の実アスペクト比・正比率描画統一
+- **対象**: アプリ内の全ホーム画面ウィジェット（WeatherWidgets.kt 全 5 種、HealthStepWidget.kt 2×2 歩数計 自動/ライト/ダーク全 3 種）。
+  ※ Health 4×2 歩数計はネイティブ XML テキスト＋itCenter リングのため縦伸び対象外であることを確認済み。
+- **変更内容**:
+  - pp/src/main/java/jp/essential/app/feature/run/HealthStepWidget.kt:
+    - BaseHealthStepWidgetProvider に onAppWidgetOptionsChanged を追加し、HyperOS 4 等の配置確定・リサイズ時に即座に再描画。
+    - esolve2x2RenderSize を追加し、各ウィジェットの実セル寸法（OPTION_APPWIDGET_SIZES / MIN_WIDTH × MAX_HEIGHT）に合わせた Bitmap 解像度で描画。カード外形は実セルいっぱいに描きつつ、内部の 3 重リング・歩行者アイコン・凡例・数値は等比スケール中央配置にして楕円化・縦伸びを完全防止。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherWidgets.kt:
+    - ForecastLarge (4×4)・HourlyMedium (4×2)・WeeklyMedium (4×2)・Slim4x1 (4×1) すべてに drawScaledContent（等比スケーリング＋中央配置）と drawWidgetLocationArrow（現在地矢印アイコン）を適用し、全サイズで歪みゼロ・天候×時間帯リッチ背景を統一。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" --tests "jp.essential.app.feature.run.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 22s**（警告ゼロ・全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): 6AF0497DB7581A26B857F37DA775F3ACBB7A6131E66AE31FAA2DF4C1246DB751。
+  - 起動中の Pixel_10a エミュレーターへ適用・再起動済み。
+## 追補113 (2026-12-30): v0.9.4.beta2（versionCode=55, versionName="0.9.4-beta.2", tag=v0.9.4-beta.2）リリース
+- **バージョン**: ersionCode = 55, ersionName = "0.9.4-beta.2"（アプリ内表示:  .9.4.beta2、GitHub タグ: 0.9.4-beta.2）
+- **主な含まれる変更（追補100〜112）**:
+  - 下部タブバーの影削除、ホームカードのガラス質感統一、天気画面上部スクロール影の撤廃
+  - 天気の晴天表現・太陽/月円弧起動モーション・雲の遅延出現および放置時雲ジャンプを完全解消するシームレス無限ループ化
+  - 24時間予報・7日間予報の順序入替および「天気 / 降水量 / 風」3モード完全同期切替
+  - 平均カード撤去＆1×2横長月相カード化・現在地対応の天文計算（月の出/月の入・南北半球・伝統月相名）
+  - 市区町村レベル検索（国土地理院＋Open-Meteo）・+追加履歴保存・現在地基準化・実地名＋現在地矢印アイコン表示
+  - Photodesk / Videodesk / Lightdesk のバックアップ後削除によるアプリ軽量化、位置情報低電力化・ウィジェット2時間周期同期
+  - 天気全5種＋Health 2×2歩数計ウィジェットの実アスペクト比対応（HyperOS 4 等での縦伸び完全解消）および天候×時間帯リッチ背景刷新
+- **検証**: :app:testDebugUnitTest -PDEV_ABI=x86_64 全 PASS（46s）。

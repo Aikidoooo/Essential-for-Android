@@ -85,6 +85,17 @@ abstract class BaseHealthStepWidgetProvider : AppWidgetProvider() {
         HealthStepWidgetUpdater.scheduleLowPowerSync(context)
     }
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: android.os.Bundle,
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        val mode = fixedThemeMode ?: HealthStepWidgetUpdater.readThemeMode(context)
+        HealthStepWidgetUpdater.renderAll(context, appWidgetManager, intArrayOf(appWidgetId), mode, widgetSize)
+    }
+
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
         if (!HealthStepWidgetUpdater.hasActiveWidgets(context)) {
@@ -356,27 +367,33 @@ internal object HealthStepWidgetUpdater {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val views = if (size == HealthWidgetSize.Size2x2) {
+        if (size == HealthWidgetSize.Size2x2) {
             val distGoalM = ((goal * 0.75).roundToInt()).coerceAtLeast(1000)
             val kcalGoal = ((goal * 0.04).roundToInt()).coerceAtLeast(100)
             val nowText = LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM/dd HH:mm"))
-            val bitmap2x2 = renderActivityRings2x2Bitmap(
-                steps = record.steps,
-                stepGoal = goal,
-                distanceMeters = distMeters,
-                distanceGoalMeters = distGoalM.toDouble(),
-                calories = record.calories,
-                calorieGoal = kcalGoal.toDouble(),
-                updatedAtText = nowText,
-                isDark = isDark,
-            )
-            RemoteViews(appContext.packageName, layoutRes).apply {
-                setImageViewBitmap(R.id.widget_health_2x2_image, bitmap2x2)
-                setOnClickPendingIntent(R.id.widget_health_root, pendingIntent)
+            for (id in widgetIds) {
+                val (renderW, renderH) = resolve2x2RenderSize(manager, id)
+                val bitmap2x2 = renderActivityRings2x2Bitmap(
+                    steps = record.steps,
+                    stepGoal = goal,
+                    distanceMeters = distMeters,
+                    distanceGoalMeters = distGoalM.toDouble(),
+                    calories = record.calories,
+                    calorieGoal = kcalGoal.toDouble(),
+                    updatedAtText = nowText,
+                    isDark = isDark,
+                    overrideWidthPx = renderW,
+                    overrideHeightPx = renderH,
+                )
+                val views = RemoteViews(appContext.packageName, layoutRes).apply {
+                    setImageViewBitmap(R.id.widget_health_2x2_image, bitmap2x2)
+                    setOnClickPendingIntent(R.id.widget_health_root, pendingIntent)
+                }
+                manager.updateAppWidget(id, views)
             }
         } else {
             val ringBitmap = renderProgressRingBitmap(ratio, isDark)
-            RemoteViews(appContext.packageName, layoutRes).apply {
+            val views = RemoteViews(appContext.packageName, layoutRes).apply {
                 setTextViewText(R.id.widget_health_steps, stepsText)
                 setTextViewText(R.id.widget_health_percent, "$percent%")
                 setImageViewBitmap(R.id.widget_health_ring, ringBitmap)
@@ -387,16 +404,52 @@ internal object HealthStepWidgetUpdater {
                 setTextViewText(R.id.widget_health_distance_unit, distUnit)
                 setOnClickPendingIntent(R.id.widget_health_root, pendingIntent)
             }
-        }
-        for (id in widgetIds) {
-            manager.updateAppWidget(id, views)
+            for (id in widgetIds) {
+                manager.updateAppWidget(id, views)
+            }
         }
     }
 
     /**
-     * 3 重アクティビティリング型 2×2 ウィジェットを高精細 540×540px Bitmap で描画する。
+     * HyperOS 4 等の縦長 2×2 セルでも 3 重リングが楕円に歪まないよう、
+     * ランチャーが割り当てた実アスペクト比に一致する Bitmap 解像度を算出する。
+     */
+    private fun resolve2x2RenderSize(
+        manager: AppWidgetManager,
+        widgetId: Int,
+    ): Pair<Int, Int> {
+        val options = runCatching { manager.getAppWidgetOptions(widgetId) }.getOrNull()
+            ?: return 540 to 540
+        var widthDp = 0f
+        var heightDp = 0f
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            @Suppress("DEPRECATION")
+            val sizes = options.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+            val primary = sizes?.firstOrNull()
+            if (primary != null && primary.width > 10f && primary.height > 10f) {
+                widthDp = primary.width
+                heightDp = primary.height
+            }
+        }
+        if (widthDp <= 10f || heightDp <= 10f) {
+            val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0).toFloat()
+            val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0).toFloat()
+            if (minW > 10f && maxH > 10f) {
+                widthDp = minW
+                heightDp = maxH
+            }
+        }
+        if (widthDp <= 10f || heightDp <= 10f) return 540 to 540
+        val ratio = (widthDp / heightDp).coerceIn(0.65f, 1.50f)
+        val w = 540
+        val h = (w / ratio).roundToInt().coerceIn(360, 820)
+        return w to h
+    }
+
+    /**
+     * 3 重アクティビティリング型 2×2 ウィジェットを高精細 Bitmap で描画する。
      * 外側リング: 歩数（青）/ 中間リング: 距離（紫）/ 内側リング: カロリー（赤）。
-     * リログアイコンを排し、余白とタイポグラフィの主従で視認性と開放感を確保する。
+     * 実セルのアスペクト比に合わせてカード外形を描き、内部リング・文字は等比（真円・正比率）で配置する。
      */
     internal fun renderActivityRings2x2Bitmap(
         steps: Long,
@@ -407,13 +460,18 @@ internal object HealthStepWidgetUpdater {
         calorieGoal: Double,
         updatedAtText: String,
         isDark: Boolean,
+        overrideWidthPx: Int = 540,
+        overrideHeightPx: Int = 540,
     ): Bitmap {
+        val w = overrideWidthPx.coerceAtLeast(360)
+        val h = overrideHeightPx.coerceAtLeast(360)
         val sz = 540
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val cardRadius = 92f
+        val unitScale = minOf(w, h).toFloat() / sz.toFloat()
+        val cardRadius = 92f * unitScale
         val pad = 48f
-        val rect = RectF(0f, 0f, sz.toFloat(), sz.toFloat())
+        val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
         val bgColor = if (isDark) Color.parseColor("#FF141517") else Color.parseColor("#FFFFFFFF")
         val borderColor = if (isDark) Color.argb(34, 255, 255, 255) else Color.argb(22, 15, 23, 42)
         val trackColor = if (isDark) Color.parseColor("#FF2E3136") else Color.parseColor("#FFECEEF2")
@@ -426,15 +484,21 @@ internal object HealthStepWidgetUpdater {
         val distColor = if (isDark) Color.parseColor("#FFD18CFF") else Color.parseColor("#FF9333EA")
         val kcalColor = if (isDark) Color.parseColor("#FFEB6859") else Color.parseColor("#FFDC2626")
 
-        // カード背景と極細リム
+        // カード背景と極細リム（実セルの縦横比いっぱいに描画）
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
         canvas.drawRoundRect(rect, cardRadius, cardRadius, bgPaint)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 2.4f
+            strokeWidth = 2.4f * unitScale
             color = borderColor
         }
-        canvas.drawRoundRect(RectF(1.2f, 1.2f, sz - 1.2f, sz - 1.2f), cardRadius, cardRadius, borderPaint)
+        canvas.drawRoundRect(RectF(1.2f, 1.2f, w - 1.2f, h - 1.2f), cardRadius, cardRadius, borderPaint)
+
+        // 内部コンテンツ（540×540 設計）を等比スケール＆中央配置してリングの真円と文字比率を維持
+        val contentSide = sz * unitScale
+        canvas.save()
+        canvas.translate((w - contentSide) / 2f, (h - contentSide) / 2f)
+        canvas.scale(unitScale, unitScale)
 
         // 左上: 3 重アクティビティリング（リング間に明確な隙間を持たせ軽やかに描画）
         val rcx = 156f
@@ -546,6 +610,7 @@ internal object HealthStepWidgetUpdater {
             fontFeatureSettings = "tnum"
         }
         canvas.drawText("更新 $updatedAtText", pad, 492f, timePaint)
+        canvas.restore()
 
         return bmp
     }

@@ -252,9 +252,6 @@ private enum class FeatureRoute(val requestId: String) {
     Subscriptions("subscriptions"),
     Tuning("tuning"),
     QrCreate("qr_create"),
-    FastEdit("fast_edit"),
-    PhotoEdit("photo_edit"),
-    LightEdit("light_edit"),
     Run("run"),
     LovePdf("love_pdf"),
 }
@@ -515,9 +512,6 @@ private fun EssentialApp(
         if (!sharedUrl.isNullOrBlank()) {
             activeFeature = FeatureRoute.Downloader
         }
-        if (!sharedPhotoUri.isNullOrBlank() && sharedPhotoRevision > 0) {
-            activeFeature = FeatureRoute.PhotoEdit
-        }
     }
 
     BackHandler(enabled = activeFeature != null || destination != Destination.Home) {
@@ -577,9 +571,6 @@ private fun EssentialApp(
         }) {
         val opaqueFeatureActive = activeFeature in setOf(
             FeatureRoute.Scanner,
-            FeatureRoute.FastEdit,
-            FeatureRoute.PhotoEdit,
-            FeatureRoute.LightEdit,
             FeatureRoute.Run,
         )
         // Health タブ静止中は全面が不透明背景のため、背面の装飾アニメーションと全画面 GPU ブラーを完全停止する。
@@ -841,30 +832,6 @@ private fun EssentialApp(
                     FeatureRoute.Subscriptions -> jp.essential.app.feature.subscriptions.SubscriptionScreen { activeFeature = null }
                     FeatureRoute.Tuning -> jp.essential.app.feature.tuning.TuningScreen { activeFeature = null }
                     FeatureRoute.QrCreate -> jp.essential.app.feature.qr.QrCreateScreen { activeFeature = null }
-                    FeatureRoute.FastEdit -> jp.essential.app.feature.fastedit.FastEditScreen(
-                        onBack = { activeFeature = null },
-                        sharedPhotoUri = sharedPhotoUri,
-                        sharedPhotoRevision = sharedPhotoRevision,
-                        onSharedPhotoConsumed = onSharedPhotoConsumed,
-                        openPhotoLibraryOnLaunch = sharedPhotoUri.isNullOrBlank(),
-                        launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Premiere,
-                    )
-                    FeatureRoute.PhotoEdit -> jp.essential.app.feature.fastedit.FastEditScreen(
-                        onBack = { activeFeature = null },
-                        sharedPhotoUri = sharedPhotoUri,
-                        sharedPhotoRevision = sharedPhotoRevision,
-                        onSharedPhotoConsumed = onSharedPhotoConsumed,
-                        openPhotoLibraryOnLaunch = sharedPhotoUri.isNullOrBlank(),
-                        launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Photoshop,
-                    )
-                    FeatureRoute.LightEdit -> jp.essential.app.feature.fastedit.FastEditScreen(
-                        onBack = { activeFeature = null },
-                        sharedPhotoUri = sharedPhotoUri,
-                        sharedPhotoRevision = sharedPhotoRevision,
-                        onSharedPhotoConsumed = onSharedPhotoConsumed,
-                        openPhotoLibraryOnLaunch = sharedPhotoUri.isNullOrBlank(),
-                        launchMode = jp.essential.app.feature.fastedit.FastEditLaunchMode.Lightroom,
-                    )
                     FeatureRoute.Run -> jp.essential.app.feature.run.HealthScreen(
                         onBack = { activeFeature = null },
                         embeddedInMainTab = true,
@@ -1201,9 +1168,6 @@ private fun HomeScreen(
             FeatureItem("サブスク管理", subscriptionSummary, EssentialSymbol.Calendar, Color(0xFF69C9B0), FeatureRoute.Subscriptions),
             // その他
             FeatureItem("行程表", "経由地を含めて3形式へ", EssentialSymbol.Calendar, EssentialYellow, FeatureRoute.Schedule),
-            FeatureItem("Videodesk", "動画編集", EssentialSymbol.VideoEdit, FeatureRoute.FastEdit.accentColor(), FeatureRoute.FastEdit),
-            FeatureItem("Photodesk", "画像編集", EssentialSymbol.PhotoEdit, FeatureRoute.PhotoEdit.accentColor(), FeatureRoute.PhotoEdit),
-            FeatureItem("Lightdesk", "フィルターなど", EssentialSymbol.Filter, FeatureRoute.LightEdit.accentColor(), FeatureRoute.LightEdit),
             FeatureItem("Health", "歩数・距離・エネルギー・ハイライト", EssentialSymbol.Run, FeatureRoute.Run.accentColor(), FeatureRoute.Run),
             FeatureItem("通知ログ", "通知を秒単位で記録・keep", EssentialSymbol.Notification, Color(0xFF78D9EF), FeatureRoute.NotificationLog),
         ).sortedBy { widgetOrder.indexOf(it.route?.requestId).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
@@ -1624,21 +1588,6 @@ private fun FeaturesScreen(
                     CategoryPanel(title = "Health", description = "歩数・距離・エネルギー",
                         symbol = EssentialSymbol.Run, accent = FeatureRoute.Run.accentColor(),
                         onClick = { onOpenFeature(FeatureRoute.Run) })
-                }
-                ProgressiveWidget(14) {
-                    CategoryPanel(title = "Videodesk", description = "動画編集",
-                        symbol = EssentialSymbol.VideoEdit, accent = FeatureRoute.FastEdit.accentColor(),
-                        onClick = { onOpenFeature(FeatureRoute.FastEdit) })
-                }
-                ProgressiveWidget(15) {
-                    CategoryPanel(title = "Photodesk", description = "画像編集",
-                        symbol = EssentialSymbol.PhotoEdit, accent = FeatureRoute.PhotoEdit.accentColor(),
-                        onClick = { onOpenFeature(FeatureRoute.PhotoEdit) })
-                }
-                ProgressiveWidget(16) {
-                    CategoryPanel(title = "Lightdesk", description = "フィルターなど",
-                        symbol = EssentialSymbol.Filter, accent = FeatureRoute.LightEdit.accentColor(),
-                        onClick = { onOpenFeature(FeatureRoute.LightEdit) })
                 }
                 ProgressiveWidget(12) {
                     CategoryPanel(title = "QR Create", description = "URLをQRコードへ変換して画像保存・共有",
@@ -3457,12 +3406,6 @@ private fun EssentialNavigationBar(
             ),
         ),
     )
-    val barShadowColor = androidx.compose.ui.graphics.lerp(
-        Color(0xFF0F172A).copy(alpha = 0.24f),
-        Color.Black.copy(alpha = 0.62f),
-        darkProgress,
-    )
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -3519,13 +3462,6 @@ private fun EssentialNavigationBar(
                     onDragCancel = { motionState.cancelDrag(scope) },
                 )
             }
-            .graphicsLayer {
-                shadowElevation = if (dark) 12.dp.toPx() else 10.dp.toPx()
-                ambientShadowColor = barShadowColor
-                spotShadowColor = barShadowColor
-                shape = glassShape
-                clip = false
-            }
             .background(color = barScrimColor, shape = glassShape)
             .background(brush = barTintBrush, shape = glassShape)
             .background(brush = barSheenBrush, shape = glassShape)
@@ -3559,51 +3495,16 @@ private fun EssentialNavigationBar(
             val top = (size.height - height) / 2f
             val radius = androidx.compose.ui.geometry.CornerRadius(height / 2f)
 
-            // 選択中ピルがガラスバー表面から立体的に浮くよう、3層の方向性ソフトシャドウを描画する。
-            // Blur や setShadowLayer に依存しないため、全API・120Hz・ネスト描画層で安定して描画される。
-            val lift = expansionValue
-            val shadowBaseColor = androidx.compose.ui.graphics.lerp(Color(0xFF0F172A), Color.Black, darkProgress)
-            // 1) 広域アンビエント影
-            val ambientSpreadX = (3.5f + 2.5f * lift).dp.toPx()
-            val ambientSpreadY = (2.5f + 2.0f * lift).dp.toPx()
-            val ambientOffsetY = (4.0f + 2.0f * lift).dp.toPx()
-            val ambientAlpha = 0.065f + (0.30f - 0.065f) * darkProgress
-            drawRoundRect(
-                color = shadowBaseColor.copy(alpha = ambientAlpha * (1f + 0.25f * lift)),
-                topLeft = Offset(left - ambientSpreadX, top - ambientSpreadY * 0.4f + ambientOffsetY),
-                size = Size(width + ambientSpreadX * 2f, height + ambientSpreadY * 1.4f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius((height + ambientSpreadY * 1.4f) / 2f),
-            )
-            // 2) 方向性ドロップシャドウ
-            val midSpreadX = (1.6f + 1.4f * lift).dp.toPx()
-            val midSpreadY = (1.2f + 1.0f * lift).dp.toPx()
-            val midOffsetY = (2.4f + 1.4f * lift).dp.toPx()
-            val midAlpha = 0.125f + (0.42f - 0.125f) * darkProgress
-            drawRoundRect(
-                color = shadowBaseColor.copy(alpha = midAlpha * (1f + 0.20f * lift)),
-                topLeft = Offset(left - midSpreadX, top - midSpreadY * 0.25f + midOffsetY),
-                size = Size(width + midSpreadX * 2f, height + midSpreadY * 1.25f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius((height + midSpreadY * 1.25f) / 2f),
-            )
-            // 3) 接地コンタクトシャドウ
-            val contactOffsetY = (1.0f + 0.6f * lift).dp.toPx()
-            val contactSpread = (0.4f + 0.4f * lift).dp.toPx()
-            val contactAlpha = 0.095f + (0.36f - 0.095f) * darkProgress
-            drawRoundRect(
-                color = shadowBaseColor.copy(alpha = contactAlpha),
-                topLeft = Offset(left - contactSpread, top + contactOffsetY),
-                size = Size(width + contactSpread * 2f, height),
-                cornerRadius = radius,
-            )
+            val rimBottomColor = androidx.compose.ui.graphics.lerp(Color(0xFF0F172A), Color.Black, darkProgress)
 
-            // 選択クッション内部のパール光沢面。
+            // 選択クッション内部のパール光沢面（影を排したフラットなガラス面）。
             drawRoundRect(
                 brush = lensInnerFillBrush,
                 topLeft = Offset(left, top),
                 size = Size(width, height),
                 cornerRadius = radius,
             )
-            // 上端キャッチライト・下端の厚み影を表現する異方性リム。
+            // 上端キャッチライトと繊細な下端リムのみで輪郭を定義する。
             drawRoundRect(
                 Brush.verticalGradient(
                     0f to Color.White.copy(
@@ -3611,8 +3512,8 @@ private fun EssentialNavigationBar(
                             ((0.56f - 0.12f * expansionValue) - (0.95f - 0.15f * expansionValue)) * darkProgress,
                     ),
                     0.42f to Color.White.copy(alpha = 0.30f + (0.10f - 0.30f) * darkProgress),
-                    0.78f to shadowBaseColor.copy(alpha = 0.07f + (0.22f - 0.07f) * darkProgress),
-                    1f to shadowBaseColor.copy(alpha = 0.11f + (0.32f - 0.11f) * darkProgress),
+                    0.78f to rimBottomColor.copy(alpha = 0.05f + (0.14f - 0.05f) * darkProgress),
+                    1f to rimBottomColor.copy(alpha = 0.08f + (0.20f - 0.08f) * darkProgress),
                     startY = top,
                     endY = top + height,
                 ),
@@ -3713,10 +3614,7 @@ private fun EssentialNavigationBar(
                                         scaleX = scale
                                         scaleY = scale
                                         alpha = if (isSelected) 1f else 0.86f
-                                        shadowElevation = if (isSelected) (if (dark) 6.dp else 4.dp).toPx() else 0f
                                         shape = CircleShape
-                                        ambientShadowColor = if (dark) Color.Black.copy(alpha = 0.72f) else Color(0xFF0F172A).copy(alpha = 0.28f)
-                                        spotShadowColor = if (dark) Color.Black.copy(alpha = 0.72f) else Color(0xFF0F172A).copy(alpha = 0.28f)
                                         clip = false
                                     },
                                 contentAlignment = Alignment.Center,
@@ -3733,28 +3631,12 @@ private fun EssentialNavigationBar(
                                 Color.White,
                                 darkProgress,
                             ).copy(alpha = iconAlpha)
-                            val iconShadowTint = androidx.compose.ui.graphics.lerp(
-                                Color(0xFF0F172A).copy(alpha = 0.16f),
-                                Color.Black.copy(alpha = 0.55f),
-                                darkProgress,
-                            )
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .graphicsLayer(scaleX = scale, scaleY = scale),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                // 選択中のみアイコン直下に控えめな接地影を落とし、ピルからの浮遊感を強調する。
-                                if (isSelected) {
-                                    EssentialSymbol(
-                                        symbol = destination.symbol,
-                                        tint = iconShadowTint,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .offset(y = 1.5.dp),
-                                        description = null,
-                                    )
-                                }
                                 EssentialSymbol(
                                     symbol = destination.symbol,
                                     tint = iconTint,
@@ -3795,20 +3677,36 @@ private fun PressableGlassCard(
 
     val dark = LocalEssentialDark.current
     val cardShape = remember(radius) { RoundedCornerShape(radius) }
-    val shadowTint = Color(0xFF0E1726).copy(alpha = if (dark) 0.24f else 0.18f)
+    // 天気カード（WeatherGlassCard）と同じ質感（背景が透ける半透明ガラス＋上端の薄い白光沢＋繊細な縦グラデーションリム）をホームカードへ適用。
+    // カードごとの重たい全画面ブラー再描画と shadowElevation を省き、質感統一と描画軽量化を両立する。
+    val surfaceColor = remember(dark) {
+        if (dark) Color(0xFF1A243B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.54f)
+    }
+    val sheenBrush = remember(dark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (dark) 0.12f else 0.30f),
+            0.55f to Color.White.copy(alpha = if (dark) 0.03f else 0.08f),
+            1f to Color.Transparent,
+        )
+    }
+    val rimBrush = remember(dark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (dark) 0.24f else 0.88f),
+            0.35f to Color.White.copy(alpha = if (dark) 0.14f else 0.32f),
+            1f to (if (dark) Color.White.copy(alpha = 0.06f) else Color(0xFF0F172A).copy(alpha = 0.12f)),
+        )
+    }
 
     Box(
         modifier = modifier.then(originModifier)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (dark) 3.dp.toPx() else 8.dp.toPx()
-                shape = cardShape
-                ambientShadowColor = shadowTint
-                spotShadowColor = shadowTint
-                clip = false
             }
-            .glassSurface(radius)
+            .clip(cardShape)
+            .background(surfaceColor, cardShape)
+            .background(sheenBrush, cardShape)
+            .border(0.85.dp, rimBrush, cardShape)
             .glassPressHighlight(interactionSource)
             .clickable(
                 interactionSource = interactionSource,
@@ -4161,9 +4059,6 @@ private fun EssentialSymbol(
 }
 
 private fun FeatureRoute.displayName(): String = when (this) {
-    FeatureRoute.FastEdit -> "Videodesk"
-    FeatureRoute.PhotoEdit -> "Photodesk"
-    FeatureRoute.LightEdit -> "Lightdesk"
     FeatureRoute.Run -> "Health"
     FeatureRoute.QrCreate -> "QR Create"
     FeatureRoute.Subscriptions -> "サブスク管理"
@@ -4201,9 +4096,6 @@ private fun FeatureRoute.accentColor(): Color = when (this) {
     FeatureRoute.Downloader -> EssentialOrange
     FeatureRoute.Scanner -> EssentialLime
     FeatureRoute.Schedule -> EssentialYellow
-    FeatureRoute.FastEdit -> Color(0xFFB09AF5)
-    FeatureRoute.PhotoEdit -> Color(0xFF4C9BFF)
-    FeatureRoute.LightEdit -> Color(0xFF38D4FF)
     FeatureRoute.Run -> Color(0xFFFF7342)
     FeatureRoute.Files -> EssentialRed
     FeatureRoute.MiniGame -> Color(0xFF9C6BFF)
@@ -4220,9 +4112,6 @@ private fun FeatureRoute.accentColor(): Color = when (this) {
 private fun FeatureRoute.windowIconTint(): Color = cardSymbolTint(accentColor())
 
 private fun FeatureRoute.symbol(): EssentialSymbol = when (this) {
-    FeatureRoute.FastEdit -> EssentialSymbol.VideoEdit
-    FeatureRoute.PhotoEdit -> EssentialSymbol.PhotoEdit
-    FeatureRoute.LightEdit -> EssentialSymbol.Filter
     FeatureRoute.Run -> EssentialSymbol.Run
     FeatureRoute.QrCreate -> EssentialSymbol.Qr
     FeatureRoute.Subscriptions -> EssentialSymbol.Calendar
