@@ -339,47 +339,48 @@ internal object WeatherSkyShader {
     ) {
         val cloudCoverage = when (condition) {
             WeatherCondition.Clear -> when (timeOfDay) {
-                SkyTimeOfDay.Night -> 0.06f
-                else -> 0.20f
+                SkyTimeOfDay.Night -> 0.0f
+                else -> 0.05f // 快晴: 澄み渡った青空を主役に、ごく薄い高層雲のみ
             }
-            WeatherCondition.PartlyCloudy -> 0.48f
-            WeatherCondition.Cloudy -> 0.76f
-            WeatherCondition.Fog -> 0.66f
+            WeatherCondition.PartlyCloudy -> 0.56f // 晴れ時々曇り: 白く立体的なモクモク積雲がしっかり半分覆う
+            WeatherCondition.Cloudy -> 0.84f       // 曇り: 空全体を覆う分厚い多層曇り雲
+            WeatherCondition.Fog -> 0.58f          // 霧: 雲より濃厚な水平ミストが主役
             WeatherCondition.Drizzle -> 0.78f
-            WeatherCondition.Rain -> 0.86f
-            WeatherCondition.Showers -> 0.74f // にわか雨は雲間から淡い光が漏れる
-            WeatherCondition.Thunderstorm -> 0.94f
-            WeatherCondition.Snow -> 0.72f
+            WeatherCondition.Rain -> 0.88f
+            WeatherCondition.Showers -> 0.68f      // にわか雨: ちぎれ雲の間から陽光と雨が共存
+            WeatherCondition.Thunderstorm -> 0.96f
+            WeatherCondition.Snow -> 0.74f
         }
         val cloudDensity = when (condition) {
             WeatherCondition.Clear -> when (timeOfDay) {
-                SkyTimeOfDay.Night -> 0.06f
-                else -> 0.38f
+                SkyTimeOfDay.Night -> 0.0f
+                else -> 0.08f
             }
-            WeatherCondition.PartlyCloudy -> 0.78f
-            WeatherCondition.Cloudy -> 0.96f
-            WeatherCondition.Fog -> 0.80f
+            WeatherCondition.PartlyCloudy -> 0.90f
+            WeatherCondition.Cloudy -> 0.98f
+            WeatherCondition.Fog -> 0.65f
             WeatherCondition.Drizzle -> 0.88f
             WeatherCondition.Rain -> 0.98f
             WeatherCondition.Showers -> 0.90f
             WeatherCondition.Thunderstorm -> 1.00f
-            WeatherCondition.Snow -> 0.88f
+            WeatherCondition.Snow -> 0.86f
         }
         val sunIntensity = when (condition) {
             WeatherCondition.Clear -> when (timeOfDay) {
                 SkyTimeOfDay.Day -> 1.00f
-                SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> 0.94f
+                SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> 0.96f
                 SkyTimeOfDay.Night -> 0.0f
             }
             WeatherCondition.PartlyCloudy -> when (timeOfDay) {
-                SkyTimeOfDay.Day -> 0.82f
-                SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> 0.74f
+                SkyTimeOfDay.Day -> 0.72f
+                SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> 0.66f
                 SkyTimeOfDay.Night -> 0.0f
             }
-            WeatherCondition.Showers -> if (timeOfDay != SkyTimeOfDay.Night) 0.42f else 0.0f
-            WeatherCondition.Cloudy, WeatherCondition.Fog -> when (timeOfDay) {
-                SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> 0.32f
-                SkyTimeOfDay.Day -> 0.24f
+            WeatherCondition.Showers -> if (timeOfDay != SkyTimeOfDay.Night) 0.58f else 0.0f
+            WeatherCondition.Fog -> if (timeOfDay != SkyTimeOfDay.Night) 0.34f else 0.0f
+            WeatherCondition.Cloudy -> when (timeOfDay) {
+                SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> 0.22f
+                SkyTimeOfDay.Day -> 0.14f
                 SkyTimeOfDay.Night -> 0.0f
             }
             else -> 0.0f
@@ -399,33 +400,35 @@ internal object WeatherSkyShader {
             else -> Color(0xFFFFF5D6)
         }
         val rayStrength = when {
-            timeOfDay == SkyTimeOfDay.Day && condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy) ->
-                if (condition == WeatherCondition.Clear) 1.0f else 0.72f
-            timeOfDay == SkyTimeOfDay.Day && condition == WeatherCondition.Showers -> 0.55f
-            (timeOfDay == SkyTimeOfDay.Dawn || timeOfDay == SkyTimeOfDay.Dusk) && condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy) -> 0.58f
+            timeOfDay == SkyTimeOfDay.Day && condition == WeatherCondition.Clear -> 1.0f
+            timeOfDay == SkyTimeOfDay.Day && condition == WeatherCondition.PartlyCloudy -> 0.58f
+            timeOfDay == SkyTimeOfDay.Day && condition == WeatherCondition.Showers -> 0.68f
+            (timeOfDay == SkyTimeOfDay.Dawn || timeOfDay == SkyTimeOfDay.Dusk) && condition == WeatherCondition.Clear -> 0.72f
+            (timeOfDay == SkyTimeOfDay.Dawn || timeOfDay == SkyTimeOfDay.Dusk) && condition == WeatherCondition.PartlyCloudy -> 0.42f
             else -> 0.0f
         }
         val flareStrength = if (condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy) && timeOfDay != SkyTimeOfDay.Night) {
-            if (condition == WeatherCondition.Clear) 1.0f else 0.65f
+            if (condition == WeatherCondition.Clear) 1.0f else 0.50f
         } else 0.0f
 
         val twilightStrength = if (timeOfDay == SkyTimeOfDay.Dawn || timeOfDay == SkyTimeOfDay.Dusk) {
             when (condition) {
-                WeatherCondition.Clear, WeatherCondition.PartlyCloudy -> 1.0f
-                WeatherCondition.Cloudy, WeatherCondition.Showers -> 0.65f
-                else -> 0.30f
+                WeatherCondition.Clear -> 1.0f
+                WeatherCondition.PartlyCloudy -> 0.85f
+                WeatherCondition.Cloudy, WeatherCondition.Showers -> 0.58f
+                else -> 0.28f
             }
         } else 0.0f
 
         val cirrusStrength = when (timeOfDay) {
             SkyTimeOfDay.Day -> when (condition) {
-                WeatherCondition.Clear -> 1.0f
-                WeatherCondition.PartlyCloudy -> 0.75f
+                WeatherCondition.Clear -> 0.45f        // 快晴: 繊細な巻雲を控えめに添えるだけ
+                WeatherCondition.PartlyCloudy -> 0.92f // 晴れ時々曇り: 巻雲＋立体積雲が豊かに広がる
                 else -> 0.0f
             }
             SkyTimeOfDay.Dawn, SkyTimeOfDay.Dusk -> when (condition) {
-                WeatherCondition.Clear -> 0.55f
-                WeatherCondition.PartlyCloudy -> 0.40f
+                WeatherCondition.Clear -> 0.35f
+                WeatherCondition.PartlyCloudy -> 0.65f
                 else -> 0.0f
             }
             SkyTimeOfDay.Night -> 0.0f
@@ -433,14 +436,15 @@ internal object WeatherSkyShader {
 
         val fogStrength = when (condition) {
             WeatherCondition.Fog -> 1.0f
-            WeatherCondition.Drizzle -> 0.34f
-            WeatherCondition.Rain, WeatherCondition.Showers -> 0.26f
-            WeatherCondition.Thunderstorm -> 0.30f
-            WeatherCondition.Snow -> 0.38f
+            WeatherCondition.Drizzle -> 0.48f
+            WeatherCondition.Snow -> 0.42f
+            WeatherCondition.Rain -> 0.28f
+            WeatherCondition.Showers -> 0.18f
+            WeatherCondition.Thunderstorm -> 0.32f
             else -> 0.0f
         }
         val milkyWayStrength = if (timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.Clear) 1.0f
-        else if (timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.PartlyCloudy) 0.42f
+        else if (timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.PartlyCloudy) 0.36f
         else 0.0f
 
         // 単調増加する連続時間をそのまま渡し、長時間放置でも雲や巻雲が一気に巻き戻る（ジャンプする）現象を完全に防止する。

@@ -349,7 +349,11 @@ internal fun mergeWithJma(
     forecast: JmaForecastData?,
     observation: JmaAmedasObservation?,
 ): WeatherSnapshot {
-    val jmaWeatherCode = forecast?.todayWeatherCode?.let { mapJmaWeatherCodeToWmo(it) } ?: base.weatherCode
+    // 現在の背景・表示は 1 日の代表天気ではなく 1 時間ごとの天気（hourly）を最優先し、
+    // hourly が欠損している場合のみ気象庁の代表天気で補完する。
+    val hourlyWeatherCode = base.hourly.firstOrNull()?.weatherCode
+        ?: forecast?.todayWeatherCode?.let { mapJmaWeatherCodeToWmo(it) }
+        ?: base.weatherCode
     val mergedDaily = if (forecast != null && forecast.dailyItems.isNotEmpty()) {
         forecast.dailyItems.mapIndexed { idx, jmaDay ->
             val fallback = base.daily.getOrNull(idx)
@@ -371,7 +375,7 @@ internal fun mergeWithJma(
         pressureHpa = observation?.pressureHpa ?: base.pressureHpa,
         windSpeedKmh = observation?.windSpeedKmh ?: base.windSpeedKmh,
         windDirectionDegrees = observation?.windDirectionDegrees ?: base.windDirectionDegrees,
-        weatherCode = jmaWeatherCode,
+        weatherCode = hourlyWeatherCode,
         precipitationProbabilityNow = forecast?.currentPopPercent ?: base.precipitationProbabilityNow,
         daily = mergedDaily,
         dataSource = "気象庁",

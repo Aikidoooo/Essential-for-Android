@@ -634,8 +634,7 @@ internal object WeatherWidgetRenderer {
         // 天候と時間帯に応じた立体モクモク雲クラスター（上面ハイライト＋下面シェーディング）
         val unit = minOf(w, h)
         val cloudClusters: List<Triple<Float, Float, Float>> = when (condition) {
-            WeatherCondition.Clear -> if (timeOfDay == SkyTimeOfDay.Night) emptyList()
-            else listOf(Triple(0.84f, 0.64f, 0.24f))
+            WeatherCondition.Clear -> emptyList()
             WeatherCondition.PartlyCloudy -> listOf(
                 Triple(0.76f, 0.50f, 0.34f),
                 Triple(0.24f, 0.62f, 0.28f),

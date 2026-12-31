@@ -1,7 +1,17 @@
 package jp.essential.app.feature.weather
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -666,7 +676,7 @@ fun WeatherScreen(
 /** 現在の天候種別を子カード（雨水スプラッシュ演出など）へ共有する。 */
 private val LocalWeatherCondition = androidx.compose.runtime.staticCompositionLocalOf { WeatherCondition.Clear }
 
-/** 天気画面共通の半透明ダークガラスカード（マットなガラス面＋上辺ハイライトリム＋雨天時スプラッシュ）。 */
+/** 天気画面共通の薄い水色半透明ガラスカード（天候・時間帯でカード色を変えず晴れ時のデザインへ統一）。 */
 @Composable
 private fun WeatherGlassCard(
     palette: WeatherSkyPalette,
@@ -674,22 +684,22 @@ private fun WeatherGlassCard(
     radius: Dp = 26.dp,
     content: @Composable () -> Unit,
 ) {
+    @Suppress("UNUSED_EXPRESSION") palette
     val shape = RoundedCornerShape(radius)
     val condition = LocalWeatherCondition.current
-    val surfaceColor = remember(palette.cardSurface) {
-        palette.cardSurface.copy(alpha = (palette.cardSurface.alpha + 0.08f).coerceAtMost(0.88f))
-    }
-    val rimBrush = remember(palette.cardBorder) {
+    // 晴れの薄い水色半透明ガラスデザインで全天候・全時間帯を統一する。
+    val surfaceColor = remember { Color(0xFF2B4290).copy(alpha = 0.36f) }
+    val rimBrush = remember {
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.22f),
-            0.35f to palette.cardBorder.copy(alpha = 0.14f),
+            0f to Color.White.copy(alpha = 0.24f),
+            0.35f to Color.White.copy(alpha = 0.14f),
             1f to Color.White.copy(alpha = 0.06f),
         )
     }
-    // 上端から薄く透ける白いガラス光沢（空の色が透けて見える Xiaomi 天気のカード質感）。
+    // 上端から薄く透ける白いガラス光沢（空の色が透けて見えるカード質感）。
     val sheenBrush = remember {
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.11f),
+            0f to Color.White.copy(alpha = 0.12f),
             0.55f to Color.White.copy(alpha = 0.03f),
             1f to Color.Transparent,
         )
@@ -878,46 +888,81 @@ private fun ForecastModeSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val pillShape = CircleShape
-    Row(
+    val itemWidth = 42.dp
+    val itemGap = 2.dp
+    val selectedIndex by animateFloatAsState(
+        targetValue = selected.ordinal.toFloat(),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "予報モードスライディングピル",
+    )
+    Box(
         modifier = modifier
             .height(36.dp)
             .clip(pillShape)
             .background(Color.Black.copy(alpha = 0.16f))
-            .border(0.7.dp, Color.White.copy(alpha = 0.14f), pillShape)
+            .border(0.7.dp, Color.White.copy(alpha = 0.16f), pillShape)
             .padding(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        ForecastDisplayMode.entries.forEach { mode ->
-            val isSelected = mode == selected
-            val bgAlpha by animateFloatAsState(
-                targetValue = if (isSelected) 0.24f else 0f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
-                label = "予報モード切替背景",
-            )
-            val tag = when (mode) {
-                ForecastDisplayMode.Weather -> "weather-mode-weather"
-                ForecastDisplayMode.Precipitation -> "weather-mode-precip"
-                ForecastDisplayMode.Wind -> "weather-mode-wind"
-            }
-            Box(
-                modifier = Modifier
-                    .width(42.dp)
-                    .fillMaxHeight()
-                    .clip(pillShape)
-                    .background(Color.White.copy(alpha = bgAlpha))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onSelect(mode) }
-                    .testTag(tag),
-                contentAlignment = Alignment.Center,
-            ) {
-                val tint = Color.White.copy(alpha = if (isSelected) 0.98f else 0.68f)
-                when (mode) {
-                    ForecastDisplayMode.Weather -> ForecastCloudTabGlyph(tint, Modifier.size(18.dp))
-                    ForecastDisplayMode.Precipitation -> ForecastDropTabGlyph(tint, Modifier.size(16.dp))
-                    ForecastDisplayMode.Wind -> ForecastWindTabGlyph(tint, Modifier.size(18.dp))
+        // 物理スプリングで 3 タブ間を滑らかに追従する選択ピル（連打や途中反転でも自然に逆方向へ移行）
+        Box(
+            modifier = Modifier
+                .offset(x = (itemWidth + itemGap) * selectedIndex)
+                .width(itemWidth)
+                .fillMaxHeight()
+                .clip(pillShape)
+                .background(Color.White.copy(alpha = 0.26f))
+                .border(0.6.dp, Color.White.copy(alpha = 0.22f), pillShape),
+        )
+        Row(
+            modifier = Modifier.fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(itemGap),
+        ) {
+            ForecastDisplayMode.entries.forEach { mode ->
+                val isSelected = mode == selected
+                val interaction = remember { MutableInteractionSource() }
+                val isPressed by interaction.collectIsPressedAsState()
+                val iconScale by animateFloatAsState(
+                    targetValue = when {
+                        isPressed -> 0.88f
+                        isSelected -> 1.06f
+                        else -> 0.94f
+                    },
+                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 540f),
+                    label = "予報モードアイコンスケール",
+                )
+                val iconAlpha by animateFloatAsState(
+                    targetValue = if (isSelected) 0.98f else 0.66f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 480f),
+                    label = "予報モードアイコン透明度",
+                )
+                val tag = when (mode) {
+                    ForecastDisplayMode.Weather -> "weather-mode-weather"
+                    ForecastDisplayMode.Precipitation -> "weather-mode-precip"
+                    ForecastDisplayMode.Wind -> "weather-mode-wind"
+                }
+                Box(
+                    modifier = Modifier
+                        .width(itemWidth)
+                        .fillMaxHeight()
+                        .clip(pillShape)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                        ) { onSelect(mode) }
+                        .testTag(tag),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val tint = Color.White.copy(alpha = iconAlpha)
+                    val glyphMod = Modifier.graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
+                    when (mode) {
+                        ForecastDisplayMode.Weather -> ForecastCloudTabGlyph(tint, glyphMod.size(18.dp))
+                        ForecastDisplayMode.Precipitation -> ForecastDropTabGlyph(tint, glyphMod.size(16.dp))
+                        ForecastDisplayMode.Wind -> ForecastWindTabGlyph(tint, glyphMod.size(18.dp))
+                    }
                 }
             }
         }
@@ -1019,6 +1064,7 @@ private fun SevenDayForecastCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f))
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -1028,28 +1074,58 @@ private fun SevenDayForecastCard(
             ) {
                 SmallCalendarGlyph(color = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = mode.weeklyHeader,
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                    color = Color.White.copy(alpha = 0.74f),
+                AnimatedContent(
+                    targetState = mode,
+                    transitionSpec = {
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 5 })
+                            .togetherWith(
+                                fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 5 },
+                            )
+                    },
                     modifier = Modifier.weight(1f),
-                )
+                    label = "7日間予報見出し切替",
+                ) { activeMode ->
+                    Text(
+                        text = activeMode.weeklyHeader,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                        color = Color.White.copy(alpha = 0.74f),
+                    )
+                }
             }
 
-            preview.forEachIndexed { index, item ->
-                ForecastDayRow(
-                    item = item,
-                    mode = mode,
-                    isToday = index == 0,
-                    isDayIcon = index != 0,
-                    startFraction = ((item.minTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
-                    endFraction = ((item.maxTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
-                    currentTempFraction = ((currentTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
-                    weekWindMaxKmh = weekWindMax,
-                    currentMinutesOfDay = currentMinutesOfDay,
-                )
-                if (index < preview.lastIndex) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.7.dp)
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = {
+                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                    (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { dir * (it * 0.22f).roundToInt() })
+                        .togetherWith(
+                            fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -dir * (it * 0.22f).roundToInt() },
+                        )
+                },
+                label = "7日間予報モード切替",
+            ) { activeMode ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    preview.forEachIndexed { index, item ->
+                        ForecastDayRow(
+                            item = item,
+                            mode = activeMode,
+                            isToday = index == 0,
+                            isDayIcon = index != 0,
+                            startFraction = ((item.minTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
+                            endFraction = ((item.maxTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
+                            currentTempFraction = ((currentTempC - rangeMin) / span).toFloat().coerceIn(0f, 1f),
+                            weekWindMaxKmh = weekWindMax,
+                            currentMinutesOfDay = currentMinutesOfDay,
+                        )
+                        if (index < preview.lastIndex) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.7.dp)
+                        }
+                    }
                 }
             }
 
@@ -1068,11 +1144,20 @@ private fun SevenDayForecastCard(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = mode.weeklyButtonLabel,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
-                )
+                AnimatedContent(
+                    targetState = mode,
+                    transitionSpec = {
+                        fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(160, easing = FastOutSlowInEasing))
+                    },
+                    label = "7日間ボタン文言切替",
+                ) { activeMode ->
+                    Text(
+                        text = activeMode.weeklyButtonLabel,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                    )
+                }
             }
         }
     }
@@ -1358,7 +1443,10 @@ private fun HourlyCurveForecastCard(
 
     WeatherGlassCard(palette = palette) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f))
+                .padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // ヘッダー: 左にモード名＆サブ見出し、右に 3 モード切替ピル（天気 / 降水 / 風）
@@ -1367,17 +1455,31 @@ private fun HourlyCurveForecastCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = mode.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                    )
-                    Text(
-                        text = mode.hourlySubtitle,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.70f),
-                    )
+                AnimatedContent(
+                    targetState = mode,
+                    transitionSpec = {
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 })
+                            .togetherWith(
+                                fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 4 },
+                            )
+                    },
+                    label = "24時間予報ヘッダー切替",
+                ) { activeMode ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = activeMode.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                        Text(
+                            text = activeMode.hourlySubtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.70f),
+                        )
+                    }
                 }
                 ForecastModeSegmentedControl(
                     selected = mode,
@@ -1385,12 +1487,25 @@ private fun HourlyCurveForecastCard(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-            ) {
-                when (mode) {
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = {
+                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                    (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { dir * (it * 0.24f).roundToInt() })
+                        .togetherWith(
+                            fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -dir * (it * 0.24f).roundToInt() },
+                        )
+                },
+                label = "24時間予報グラフ切替",
+            ) { activeMode ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    when (activeMode) {
                     ForecastDisplayMode.Weather -> {
                         Column(modifier = Modifier.width(totalWidth)) {
                             // 上段: 時刻
@@ -1710,6 +1825,7 @@ private fun HourlyCurveForecastCard(
                     }
                 }
             }
+        }
         }
     }
 }

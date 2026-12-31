@@ -13965,3 +13965,81 @@ extFullMoonLabel を追加し、computeMoonPhaseInfo で月齢に応じた伝統
   - 歩数計 2×2 ウィジェットを正方形（720×720 + itCenter）で参考画像どおりに再設計（三重リング＋歩行者アイコン＋同色凡例＋3行数値＋秒付き更新日時、リログボタンなし）
   - ウィジェット選択画面のプレビュー画像 4 枚を新デザインへ差し替え
 - **検証**: :app:testDebugUnitTest -PDEV_ABI=x86_64 全 PASS（36s）。
+## 追補116 (2026-12-31): 1時間ごとの天気背景連動・カード色の晴れ水色固定・3モード切替Springモーション実装
+- **要望**:
+  1. 1日の代表天気ではなく、しっかり 1 時間ごとの天気に合わせて背景や天気表示が変わるようにする。
+  2. カードの色が天気によって変わらないよう、以前の晴れの薄い水色デザインへ統一固定する。
+  3. 天候 / 降水量 / 風速を切り替えるときの滑らかなモーションを実装する。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherModels.kt:
+    - WeatherSnapshot に esolveHourlyItemForNow(nowEpochMillis) / esolvedCondition(nowEpochMillis) を追加し、condition が現地タイムゾーンの現在時刻（1時間単位）に一致する hourly 予報の weatherCode をリアルタイム参照するよう変更。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt:
+    - mergeWithJma で気象庁の 1 日代表天気（	odayWeatherCode）による上書きをやめ、hourly（1時間ごとの天気）を最優先し、hourly 欠損時のみフォールバックするよう修正。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt:
+    - WeatherGlassCard の背景・リム色を天候・時間帯に関わらず晴れの薄い水色半透明ガラス（ xFF2B4290 alpha  .36f＋白ハイライトリム＋上端光沢 sheenBrush）へ完全統一。
+    - ForecastModeSegmentedControl に Spring Physics（dampingRatio = 0.78f, stiffness = 460f）で 3 タブ間を滑らかに移動するスライディング選択ピル＋押下時マイクロ縮小・アイコンスケール連動を実装。
+    - HourlyCurveForecastCard・SevenDayForecastCard に切替方向に応じた水平スライド＋クロスフェード（AnimatedContent）と nimateContentSize(spring(...)) を実装し、24時間予報と7日間予報がシンクロして滑らかに切り替わるよう刷新。
+  - pp/src/test/java/jp/essential/app/feature/weather/WeatherRepositoryTest.kt:
+    - 1時間ごとの天気追従を検証する esolvedConditionFollowsHourlyForecastByCurrentHour 単体テストを追加。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 19s**（警告ゼロ・15テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): 27B06604E681EABF0D82BDF3D308A18756F1C397806DE079CC98312783CD7774。
+  - GitHub への commit / push は未実施。
+## 追補117 (2026-12-31): 全9天候（晴れ・晴れ時々曇り・曇り・霧・霧雨・雨・にわか雨・雪・雷雨）の背景ビジュアル差別化強化
+- **原因**: esolveWeatherSkyPalette で「晴れ / 晴れ時々曇り」「曇り / 霧」「雨 / にわか雨 / 霧雨」がそれぞれ同一の空色ブロックになっており、WeatherSkyShader でも快晴時に雲が多く出ていたため天候間の差が弱かった。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt: 全 9 天候すべてを独立した空色パレット（時間帯別）へ分離し、カード色は晴れの薄い水色半透明ガラスへ統一。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt:
+    - Clear（快晴）: 抜けるような鮮やか青空＋雲ごく僅か（cloudCoverage = 0.05f, cloudDensity = 0.08f, cirrusStrength = 0.45f）＋最大太陽・光芒。
+    - PartlyCloudy（晴れ時々曇り）: 穏やかな青空＋白く立体的なモクモク積雲（cloudCoverage = 0.56f, cloudDensity = 0.90f, cirrusStrength = 0.92f）＋雲間からの太陽（sunIntensity = 0.72f）。
+    - Cloudy（曇り）: スレートグレー曇天＋分厚い多層雲（cloudCoverage = 0.84f）。
+    - Fog（霧）: 乳白色の霞空＋濃厚水平ミスト（ogStrength = 1.0f）。
+    - Drizzle（霧雨）: 淡い青灰＋繊細な霧雨＋霞（ogStrength = 0.48f）。
+    - Rain（雨）: 深い雨雲ネイビー＋厚雲（ .88f）＋雨筋。
+    - Showers（にわか雨）: 青みの残るちぎれ雲（ .68f）から陽光・光芒（ayStrength = 0.68f）と雨が共存。
+    - Snow（雪）: アイスブルー〜白銀＋雪雲＋雪粒。
+    - Thunderstorm（雷雨）: 暗黒積乱雲（ .96f）＋激しい雨＋稲妻フラッシュ。
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherWidgets.kt: ウィジェット背景でも快晴（Clear）時は雲なし・晴れ時々曇り（PartlyCloudy）時は立体モクモク雲3クラスターで明確に差別化。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 27s**（警告ゼロ・15テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): 5928855FDB09D85DAEEDB83173898C6652179D4077075BAB1DEF107EE90C4A47。
+  - 起動中の Pixel_10a エミュレーターへインストール＆再起動済み。
+## 追補118 (2026-12-31): アップデート完了画面（中央「閉じる」ボタン化）＆アプリ起動画面の Liquid Glass 一新
+- **要望**:
+  1. アップデート→OSウイルスチェック後の画面を一新し、「閉じる」ボタンを真ん中（中央）へ配置する。
+  2. Essential アプリ起動画面を一新し、録画して確認する。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/update/UpdateInstallActivity.kt:
+    - enableEdgeToEdge() ＋オーロラ背面グロー＋中央 Liquid Glass カード（角丸 32dp・上端白光沢・極細リム）へ全面刷新。
+    - 状態オーブ（準備中/待機中はスイープ回転光環＋アイコン、完了時はエメラルドグリーンのチェックマークへ Spring 変形）を上部中央に配置。
+    - 真ん中に主役の「閉じる」グラデーションピルボタン（押下時 Spring 縮小  .97f）を配置し、完了時は「閉じる」のみ、エラー・再試行が必要な時だけ下に控えめな「再試行」を配置。
+  - pp/src/main/java/jp/essential/app/ui/StartupMotion.kt:
+    - StartupGate を Liquid Glass × オーロラ光環のシネマティック起動画面へ一新（2重プリズム波紋リング→Essential アイコンの Spring 出現＆斜めガラスシマー→Essential ワードマーク浮上→奥行きある拡大クロスフェードでホーム画面へシームレス合流、ホームは裏で並列構成し起動遅延を最小化）。
+  - pp/src/androidTest/java/jp/essential/app/update/UpdateInstallScreenCaptureTest.kt:
+    - UpdateInstallActivity 完了画面の実画面スクリーンショット撮影テストを追加。
+- **検証結果**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.update.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL**（最終 APK SHA-256: 9B04856C76890661B30DE36A7F9C7114BC787D4B09DAE93E3D18E0646A6AB8C3）。
+  - Pixel_10a エミュレーターで update_install_completed.png（アップデート完了画面スクショ）と essential_startup.mp4（起動画面〜ホーム合流録画）を実機撮影・目視確認済み。
+## 追補119 (2026-12-31): 初回ダウンロード後・アップデート後限定の 3.0 秒特別起動ロード画面を実装
+- **要望**: アプデ後と初回ダウンロード後に最初に見せる起動ロード画面を 3 秒間の演出にする。
+- **変更ファイル**:
+  - pp/src/main/java/jp/essential/app/ui/StartupMotion.kt:
+    - consumeExtendedStartupIntroFlag(context) を追加し、SharedPreferences("startup_state") の last_launched_version_code が未記録（初回ダウンロード後）または BuildConfig.VERSION_CODE と異なる（アップデート後）場合のみ 3.0 秒の特別起動ロード画面（extendedIntro = true）を 1 回だけ発動。
+    - 3.0 秒特別起動ロード画面（2660ms ロード演出＋340ms 拡大クロスフェード合流 ＝ 計 3.00s）では、2回のプリズム波紋リング＆ガラスシマー、極細 Liquid Glass グラデーションロードバー（コーラル→バイオレット→アイスブルー）、および UpdatePolicy.displayVersion による現在バージョン表記（例: 0.9.4.beta3）を表示。
+    - 2回目以降の通常起動は従来どおり約 1.35s の軽快起動を維持。
+- **検証結果**:
+  - :app:assembleDebug -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 19s**（APK SHA-256: 4C4B859EC2BA2EB19A066A66E869648A253E37E02ACB6F91AAF17517EA330469）。
+  - Pixel_10a エミュレーターで初回・アプデ後起動（essential_startup_3s.mp4）にロードバー＋0.9.4.beta3＋2重波紋リングが表示され、2回目起動時は通常 1.35 秒起動へ切り替わることを録画フレームで目視確認済み。
+## 追補120 (2026-12-31): 通常起動時の起動画面オーバーレイを廃止（初回・アプデ後の3秒ロード画面のみ表示）
+- **変更**: pp/src/main/java/jp/essential/app/ui/StartupMotion.kt の StartupGate で、通常時の2回目以降の起動（extendedIntro == false）では splashDismissed = true を初期値とし、起動画面オーバーレイや待機時間を一切挟まず即座にホーム画面を表示するよう変更。初回ダウンロード後およびアップデート後の初回起動時のみ 3.0 秒間の起動ロード画面を表示。
+- **検証**: :app:assembleDebug -PDEV_ABI=x86_64 成功、起動中の Pixel_10a エミュレーターへ適用・再起動済み。
+## 追補121 (2026-12-31): Essential v0.9.5（versionCode=57, versionName="0.9.5", tag=v0.9.5）正式リリース
+- **バージョン**: ersionCode = 57, ersionName = "0.9.5"（正式版・タグ 0.9.5）
+- **主な含まれる変更（v0.9.4 → v0.9.5 総括・追補100〜120）**:
+  - **天気タブ大幅刷新**: 1時間ごとの天気へのリアルタイム背景追従、全9天候（晴れ・晴れ時々曇り・曇り・霧・霧雨・雨・にわか雨・雪・雷雨）の空色・雲量・光芒・霧の差別化、カード色の薄い水色半透明ガラス統一、放置時雲ジャンプを完全解消するシームレス無限ループ、太陽/月円弧起動モーション
+  - **予報UI＆モーション**: 24時間予報→7日間予報の順序最適化、「天気 / 降水 / 風」3モード切替の Spring スライディングピル＆方向性シンクロ遷移、平均カード廃止＆1×2横長月相カード化・現在地対応の高精度天文計算（月の出/入・南北半球・伝統月相名）
+  - **地域・低電力化**: 国土地理院＋Open-Meteo による市区町村レベル検索・+地域履歴保存・現在地基準化・実地名＋現在地矢印アイコン表示、位置情報のGPS不使用低電力化、ウィジェット2時間周期同期
+  - **ホーム画面ウィジェット刷新**: 天気 2×2（正方形固定・状態表示拡大・大気質表示撤去・リッチ背景）および歩数計 2×2（正方形固定・三重リング・同色凡例・3行数値・秒付き更新日時）を含む全ウィジェットの HyperOS 4 縦伸び解消
+  - **アップデート画面＆起動画面一新**: OSウイルスチェック・インストール完了後の Liquid Glass カード＋中央「閉じる」ボタン化、初回ダウンロード後・アップデート後初回限定の 3.0 秒起動ロード画面（通常起動は起動画面なしで即ホーム表示）
+  - **軽量化**: Photodesk / Videodesk / Lightdesk のバックアップ後削除
+- **検証**: :app:testDebugUnitTest -PDEV_ABI=x86_64 全 PASS（39s）。

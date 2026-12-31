@@ -211,4 +211,35 @@ class WeatherRepositoryTest {
         assertEquals("荒川区 町屋", cities[1].name)
         assertEquals("東京都", cities[1].region)
     }
+
+    @Test
+    fun resolvedConditionFollowsHourlyForecastByCurrentHour() {
+        val city = WeatherCity("東京", "東京都", 35.6762, 139.6503, "JP")
+        val snap = WeatherSnapshot(
+            city = city,
+            currentTempC = 10.0,
+            apparentTempC = 9.0,
+            humidityPercent = 50,
+            windSpeedKmh = 5.0,
+            uvIndexMax = 3.0,
+            precipitationProbabilityNow = 10,
+            weatherCode = 3, // 1日代表は曇りでも、1時間ごとの天気を優先する
+            isDay = true,
+            fetchedAtMillis = 0L,
+            hourly = listOf(
+                HourlyForecastItem("2026-12-31T14:00", "14:00", 11.0, 0, 0, true),   // 14時: 晴れ
+                HourlyForecastItem("2026-12-31T15:00", "15:00", 10.0, 80, 61, true), // 15時: 雨
+                HourlyForecastItem("2026-12-31T16:00", "16:00", 9.0, 20, 3, true),   // 16時: 曇り
+            ),
+            daily = emptyList(),
+            utcOffsetSeconds = 9 * 3600,
+        )
+        val at14Jst = java.time.ZonedDateTime.of(2026, 12, 31, 14, 20, 0, 0, java.time.ZoneOffset.ofHours(9)).toInstant().toEpochMilli()
+        val at15Jst = java.time.ZonedDateTime.of(2026, 12, 31, 15, 10, 0, 0, java.time.ZoneOffset.ofHours(9)).toInstant().toEpochMilli()
+        val at16Jst = java.time.ZonedDateTime.of(2026, 12, 31, 16, 45, 0, 0, java.time.ZoneOffset.ofHours(9)).toInstant().toEpochMilli()
+
+        assertEquals(WeatherCondition.Clear, snap.resolvedCondition(at14Jst))
+        assertEquals(WeatherCondition.Rain, snap.resolvedCondition(at15Jst))
+        assertEquals(WeatherCondition.Cloudy, snap.resolvedCondition(at16Jst))
+    }
 }

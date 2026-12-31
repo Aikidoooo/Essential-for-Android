@@ -122,11 +122,35 @@ data class WeatherSnapshot(
     val tomorrowPrecipitationMm: Double = 0.0,
     val utcOffsetSeconds: Int? = null,
 ) {
-    val condition: WeatherCondition get() = weatherConditionFromCode(weatherCode)
+    val condition: WeatherCondition get() = resolvedCondition()
     val todayMaxTempC: Double get() = daily.firstOrNull()?.maxTempC ?: currentTempC
     val todayMinTempC: Double get() = daily.firstOrNull()?.minTempC ?: currentTempC
     val windDirectionLabel: String get() = compassDirectionLabel(windDirectionDegrees)
     val dewPointC: Double get() = computeDewPointC(currentTempC, humidityPercent)
+
+    /**
+     * 現在時刻（現地タイムゾーン）に一致する 1 時間ごとの予報アイテムを返す。
+     * 1 日の代表天気ではなく、現在の時間帯（1 時間単位）の天気へ追従させるために使用する。
+     */
+    fun resolveHourlyItemForNow(nowEpochMillis: Long = System.currentTimeMillis()): HourlyForecastItem? {
+        if (hourly.isEmpty()) return null
+        val zoneOffset = utcOffsetSeconds?.let { java.time.ZoneOffset.ofTotalSeconds(it) }
+            ?: java.time.ZoneId.systemDefault().rules.getOffset(java.time.Instant.ofEpochMilli(nowEpochMillis))
+        val localNow = java.time.Instant.ofEpochMilli(nowEpochMillis).atOffset(zoneOffset).toLocalDateTime()
+        val hourKey = "%04d-%02d-%02dT%02d".format(
+            localNow.year,
+            localNow.monthValue,
+            localNow.dayOfMonth,
+            localNow.hour,
+        )
+        return hourly.firstOrNull { it.timeIso.startsWith(hourKey) } ?: hourly.firstOrNull()
+    }
+
+    /** 現在時刻の 1 時間予報に基づいた天候種別を返す（1 時間ごとの天気変化に追従）。 */
+    fun resolvedCondition(nowEpochMillis: Long = System.currentTimeMillis()): WeatherCondition {
+        val hourlyCode = resolveHourlyItemForNow(nowEpochMillis)?.weatherCode
+        return weatherConditionFromCode(hourlyCode ?: weatherCode)
+    }
 }
 
 /** マグヌス式で気温（℃）と相対湿度（%）から露点温度（℃）を算出する。 */
