@@ -991,18 +991,17 @@ private fun WeatherAlertsCard(
     }
 }
 
-/** 発表時刻 ISO 文字列から「2時間前アップデート済み」等の相対表記を生成する。 */
+/** 発表時刻 ISO 文字列から「10:16 発表」等の時刻表記を生成する（端末時計のズレに影響されない）。 */
 private fun formatAlertUpdatedLabel(reportDatetimeIso: String, nowEpochMillis: Long): String {
-    val reportMs = runCatching {
-        java.time.OffsetDateTime.parse(reportDatetimeIso).toInstant().toEpochMilli()
-    }.getOrNull() ?: return "最新アップデート済み"
-    val diffMin = ((nowEpochMillis - reportMs) / 60_000L).coerceAtLeast(0L)
-    return when {
-        diffMin < 5L -> "先ほどアップデート済み"
-        diffMin < 60L -> "${diffMin}分前アップデート済み"
-        diffMin < 24L * 60L -> "${diffMin / 60L}時間前アップデート済み"
-        else -> "${diffMin / (24L * 60L)}日前アップデート済み"
+    @Suppress("UNUSED_EXPRESSION") nowEpochMillis
+    val parsedTime = runCatching {
+        java.time.OffsetDateTime.parse(reportDatetimeIso).toLocalTime()
+    }.getOrNull()
+    if (parsedTime != null) {
+        return "%02d:%02d 発表".format(parsedTime.hour, parsedTime.minute)
     }
+    val clock = formatClockTime(reportDatetimeIso, fallback = "")
+    return if (clock.isNotEmpty()) "$clock 発表" else "最新発表"
 }
 
 /** 注意報カード右上の丸角三角形＋感嘆符アイコン。 */

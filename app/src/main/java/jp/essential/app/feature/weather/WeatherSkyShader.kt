@@ -220,13 +220,14 @@ internal object WeatherSkyShader {
             }
 
             // 3.5) 月光の大気散乱（夜空・天の川そのものを月光で照らし、月が空気の奥に溶け込むようにする）
+            // 中心の強い点光源（mTight）を抑えることで、三日月・半月の暗部や移動時の二重残像感を防ぐ。
             float2 moonP = float2((uMoonPos.x - 0.5) * aspect, uMoonPos.y);
             float moonDist = length(p - moonP);
             if (uMoonIntensity > 0.001) {
-                float mWide = exp(-moonDist * 3.1) * 0.15;
-                float mMid = exp(-moonDist * 8.2) * 0.22;
-                float mTight = exp(-moonDist * 20.5) * 0.26;
-                float mRim = exp(-(moonDist - 0.088) * (moonDist - 0.088) / 0.0028) * 0.065;
+                float mWide = exp(-moonDist * 3.0) * 0.14;
+                float mMid = exp(-moonDist * 7.5) * 0.15;
+                float mTight = exp(-moonDist * 18.0) * 0.07;
+                float mRim = exp(-(moonDist - 0.092) * (moonDist - 0.092) / 0.0032) * 0.045;
                 float wispNoise = fbm3(p * 3.8 + float2(uTime * 0.08, 1.9));
                 float haloOrganic = 0.78 + 0.34 * wispNoise;
                 float3 moonLightColor = float3(0.72, 0.83, 1.0);

@@ -100,8 +100,14 @@ class WeatherRepository(context: Context) {
                     async<List<WeatherAlertItem>> {
                         runCatching {
                             val officeCode = findNearestJmaOfficeCode(city.latitude, city.longitude)
+                            val areaJson = cachedJmaAreaJson ?: runCatching {
+                                httpGet("https://www.jma.go.jp/bosai/common/const/area.json").also {
+                                    cachedJmaAreaJson = it
+                                }
+                            }.getOrNull()
+                            val class20Code = areaJson?.let { resolveJmaClass20Code(it, city.name, officeCode) }
                             val url = "https://www.jma.go.jp/bosai/warning/data/warning/$officeCode.json"
-                            parseJmaWarningJson(httpGet(url))
+                            parseJmaWarningJson(httpGet(url), targetClass20Code = class20Code)
                         }.getOrDefault(emptyList())
                     }
                 } else null
@@ -330,6 +336,7 @@ class WeatherRepository(context: Context) {
     private fun httpGet(urlString: String): String {
         val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            useCaches = false
             connectTimeout = 10_000
             readTimeout = 10_000
             setRequestProperty("Accept", "application/json")
@@ -350,6 +357,8 @@ class WeatherRepository(context: Context) {
         private const val KEY_SAVED_CITIES = "saved_cities_history"
         private const val KEY_AMEDAS_TABLE = "jma_amedas_table"
         private const val KEY_AMEDAS_TABLE_AT = "jma_amedas_table_at"
+        @Volatile
+        private var cachedJmaAreaJson: String? = null
     }
 }
 

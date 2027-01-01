@@ -161,4 +161,47 @@ class JmaWeatherClientTest {
         assertEquals("気象庁", alerts[0].publisher)
         assertEquals("東京地方では、１日夜遅くまで強風に注意してください。", alerts[1].description)
     }
+
+    @Test
+    fun parseJmaWarningJsonFiltersByMunicipalityAndIgnoresRemoteIslands() {
+        val areaJson = """
+            {
+              "class20s": {
+                "1312100": {"name": "足立区", "parent": "130012"},
+                "1336100": {"name": "大島町", "parent": "130020"}
+              }
+            }
+        """.trimIndent()
+        val warningJson = """
+            {
+              "reportDatetime": "2026-05-28T10:16:00+09:00",
+              "publishingOffice": "気象庁",
+              "headlineText": "伊豆諸島南部では、強風や高波に注意してください。",
+              "areaTypes": [
+                {
+                  "areas": [
+                    {"code": "130010", "warnings": [{"status": "発表警報・注意報はなし"}]},
+                    {"code": "130030", "warnings": [{"code": "15", "status": "継続"}]}
+                  ]
+                },
+                {
+                  "areas": [
+                    {"code": "1312100", "warnings": [{"status": "発表警報・注意報はなし"}]},
+                    {"code": "1336100", "warnings": [{"code": "15", "status": "継続"}]}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val adachiCode = resolveJmaClass20Code(areaJson, "足立区", "130000")
+        assertEquals("1312100", adachiCode)
+        // 足立区には注意報が出ていないため、伊豆諸島南部の強風注意報は混入しないこと
+        assertTrue(parseJmaWarningJson(warningJson, targetClass20Code = adachiCode).isEmpty())
+        // 市区町村コード未指定（東京代表）でも先頭本土区域（130010）のみ対象となり離島は混入しないこと
+        assertTrue(parseJmaWarningJson(warningJson, targetClass20Code = null).isEmpty())
+        // 該当離島（大島町）を指定した場合は正しく取得できること
+        val oshimaCode = resolveJmaClass20Code(areaJson, "大島町", "130000")
+        assertEquals(1, parseJmaWarningJson(warningJson, targetClass20Code = oshimaCode).size)
+    }
 }

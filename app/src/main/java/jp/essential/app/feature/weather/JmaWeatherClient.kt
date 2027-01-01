@@ -203,43 +203,101 @@ internal fun resolveJmaWarningMeta(code: String): JmaWarningMeta? = when (code.t
 }
 
 /**
+ * 気象庁 `area.json` の `class20s` から、対象都市名（例: `足立区`, `荒川区 町屋`, `松本市`）に一致する
+ * 市区町村コード（7桁）を解決する。同一都道府県のコードに限定して誤一致を防ぐ。
+ */
+internal fun resolveJmaClass20Code(
+    areaJson: String,
+    cityName: String,
+    officeCode: String,
+): String? {
+    val root = runCatching { WeatherJsonParser.parseObject(areaJson) }.getOrNull() ?: return null
+    val class20s = root["class20s"] as? Map<*, *> ?: return null
+    val prefPrefix = officeCode.take(2)
+    val rawTokens = cityName.trim()
+        .split(Regex("[\\s　,、]+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    if (rawTokens.isEmpty()) return null
+
+    // 1. 同一都道府県内で完全一致（例: "足立区" や "荒川区 町屋" の先頭 "荒川区"）
+    for (token in rawTokens) {
+        for ((codeAny, entryAny) in class20s) {
+            val code = codeAny as? String ?: continue
+            if (!code.startsWith(prefPrefix)) continue
+            val name = ((entryAny as? Map<*, *>)?.get("name") as? String).orEmpty()
+            if (name == token) return code
+        }
+    }
+    // 2. 同一都道府県内で部分一致（例: "町屋" → 該当なし、または "渋谷" → "渋谷区"）
+    for (token in rawTokens) {
+        if (token.length < 2) continue
+        for ((codeAny, entryAny) in class20s) {
+            val code = codeAny as? String ?: continue
+            if (!code.startsWith(prefPrefix)) continue
+            val name = ((entryAny as? Map<*, *>)?.get("name") as? String).orEmpty()
+            if (name.startsWith(token) || token.startsWith(name)) return code
+        }
+    }
+    return null
+}
+
+/**
  * 気象庁防災情報 JSON（`https://www.jma.go.jp/bosai/warning/data/warning/{officeCode}.json`）を解析し、
  * 現在発表中（発表・継続）の警報・注意報を優先度降順で返す。
+ * - `targetClass20Code` が指定された場合は `areaTypes[1]`（市区町村単位）の該当コードのみを抽出する。
+ * - 未指定（例: 都道府県代表名のみ）の場合は `areaTypes[0]` の先頭一次細分区域（本土中心部）を対象とし、
+ *   伊豆諸島・小笠原諸島など遠方離島のみの注意報が本土都市へ混入するのを防ぐ。
  */
-internal fun parseJmaWarningJson(rawJson: String): List<WeatherAlertItem> {
+internal fun parseJmaWarningJson(
+    rawJson: String,
+    targetClass20Code: String? = null,
+): List<WeatherAlertItem> {
     val root = runCatching { WeatherJsonParser.parseObject(rawJson) }.getOrNull() ?: return emptyList()
     val reportDatetime = (root["reportDatetime"] as? String).orEmpty()
     val publisher = (root["publishingOffice"] as? String)?.ifBlank { "気象庁" } ?: "気象庁"
     val headline = (root["headlineText"] as? String).orEmpty().trim()
     val areaTypes = root["areaTypes"] as? List<*> ?: return emptyList()
 
+    val selectedAreas: List<Map<*, *>> = run {
+        if (!targetClass20Code.isNullOrBlank()) {
+            // 市区町村コード一致を全 areaTypes から探索（通常 areaTypes[1] に格納）
+            val matched = areaTypes.asSequence()
+                .mapNotNull { (it as? Map<*, *>)?.get("areas") as? List<*> }
+                .flatten()
+                .mapNotNull { it as? Map<*, *> }
+                .filter { (it["code"] as? String) == targetClass20Code }
+                .toList()
+            if (matched.isNotEmpty()) return@run matched
+        }
+        // 市区町村コードが特定できない場合は、一次細分区域（areaTypes[0]）の先頭エリア（本土中心部）のみ対象
+        val primaryAreas = (areaTypes.firstOrNull() as? Map<*, *>)?.get("areas") as? List<*>
+        val firstArea = primaryAreas?.firstOrNull() as? Map<*, *>
+        if (firstArea != null) listOf(firstArea) else emptyList()
+    }
+
     val foundByCode = linkedMapOf<String, WeatherAlertItem>()
-    for (areaTypeAny in areaTypes) {
-        val areaType = areaTypeAny as? Map<*, *> ?: continue
-        val areas = areaType["areas"] as? List<*> ?: continue
-        for (areaAny in areas) {
-            val area = areaAny as? Map<*, *> ?: continue
-            val warnings = area["warnings"] as? List<*> ?: continue
-            for (warnAny in warnings) {
-                val warn = warnAny as? Map<*, *> ?: continue
-                val status = (warn["status"] as? String).orEmpty()
-                if (status != "発表" && status != "継続") continue
-                val code = (warn["code"] as? String).orEmpty().trim()
-                if (code.isEmpty() || foundByCode.containsKey(code)) continue
-                val meta = resolveJmaWarningMeta(code) ?: continue
-                val description = headline.ifBlank {
-                    "${meta.title}が発表されています。最新の気象情報にご注意ください。"
-                }
-                foundByCode[code] = WeatherAlertItem(
-                    code = code,
-                    title = meta.title,
-                    severity = meta.severity,
-                    priority = meta.priority,
-                    reportDatetimeIso = reportDatetime,
-                    description = description,
-                    publisher = publisher,
-                )
+    for (area in selectedAreas) {
+        val warnings = area["warnings"] as? List<*> ?: continue
+        for (warnAny in warnings) {
+            val warn = warnAny as? Map<*, *> ?: continue
+            val status = (warn["status"] as? String).orEmpty()
+            if (status != "発表" && status != "継続") continue
+            val code = (warn["code"] as? String).orEmpty().trim()
+            if (code.isEmpty() || foundByCode.containsKey(code)) continue
+            val meta = resolveJmaWarningMeta(code) ?: continue
+            val description = headline.ifBlank {
+                "${meta.title}が発表されています。最新の気象情報にご注意ください。"
             }
+            foundByCode[code] = WeatherAlertItem(
+                code = code,
+                title = meta.title,
+                severity = meta.severity,
+                priority = meta.priority,
+                reportDatetimeIso = reportDatetime,
+                description = description,
+                publisher = publisher,
+            )
         }
     }
     return foundByCode.values.sortedWith(compareByDescending<WeatherAlertItem> { it.priority }.thenBy { it.code })

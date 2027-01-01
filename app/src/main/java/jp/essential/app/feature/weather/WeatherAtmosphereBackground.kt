@@ -612,13 +612,23 @@ internal fun WeatherAtmosphereBackground(
         else -> if (lightweightGlass) 140L else 90L
     }
 
+    // 起動モーション（月・太陽の円弧出現）と雲切替モーションを先に定義し、
+    // 動的アダプティブ FPS 制御が「高フレームレートが必要な瞬間」だけを検知できるようにする。
+    val entranceAnim = remember { androidx.compose.animation.core.Animatable(if (overridePhase != null) 1f else 0f) }
+    val cloudTransitionAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+
     // 単調増加する連続クロック（60秒での巻き戻りを完全に廃止し、長時間放置でも雲が一切ジャンプしないシームレスループを実現）。
+    // 静穏時は低電力（85〜140ms間隔）を維持しつつ、流れ星・起動モーション・雲切替・雷閃光の瞬間だけ
+    // 端末のネイティブリフレッシュレート（60/90/120Hz）へ自動ブーストしてカクつきと残像を根絶する。
     val continuousSecondsState = remember { mutableStateOf(0f) }
-    androidx.compose.runtime.LaunchedEffect(motionEnabled, overridePhase, particleIntervalMs) {
+    val hasMeteors = timeOfDay == SkyTimeOfDay.Night && condition == WeatherCondition.Clear
+    val hasThunder = condition == WeatherCondition.Thunderstorm
+    androidx.compose.runtime.LaunchedEffect(motionEnabled, overridePhase, particleIntervalMs, hasMeteors, hasThunder) {
         if (!motionEnabled || overridePhase != null) return@LaunchedEffect
         var lastFrameNanos = 0L
         var lastEmitNanos = 0L
-        val intervalNanos = particleIntervalMs * 1_000_000L
+        var accSeconds = continuousSecondsState.value
+        val baseIntervalNanos = particleIntervalMs * 1_000_000L
         while (true) {
             androidx.compose.runtime.withFrameNanos { frameNanos ->
                 if (lastFrameNanos == 0L) {
@@ -626,10 +636,22 @@ internal fun WeatherAtmosphereBackground(
                     lastEmitNanos = frameNanos
                     return@withFrameNanos
                 }
-                if (frameNanos - lastEmitNanos >= intervalNanos) {
-                    val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.0, 0.25).toFloat()
-                    continuousSecondsState.value += dtSec
-                    lastFrameNanos = frameNanos
+                val frameDtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.0, 0.25).toFloat()
+                lastFrameNanos = frameNanos
+                accSeconds += frameDtSec
+
+                // 高フレームレートが必要なアクティブ区間を判定（通常静穏時は低電力のまま）
+                val phase = (accSeconds / 60f) % 1f
+                val meteorActive = hasMeteors && (((phase * 5.2f) % 1f) < 0.095f)
+                val thunderActive = hasThunder && computeLightningState(phase, true).first > 0.01f
+                val motionBoostActive = meteorActive ||
+                    thunderActive ||
+                    entranceAnim.value < 0.999f ||
+                    cloudTransitionAnim.value < 0.999f
+
+                val effectiveIntervalNanos = if (motionBoostActive) 0L else baseIntervalNanos
+                if (frameNanos - lastEmitNanos >= effectiveIntervalNanos) {
+                    continuousSecondsState.value = accSeconds
                     lastEmitNanos = frameNanos
                 }
             }
@@ -641,7 +663,6 @@ internal fun WeatherAtmosphereBackground(
     // タブを開いた瞬間（motionEnabled の遷移）にのみ 1 回再生し、API 応答による condition / timeOfDay の
     // 微調整で最初からやり直される（二度ロードに見える）現象を防止する。
     // テスト静止画（overridePhase != null）では即座に 1f として既存描画検証との互換を維持する。
-    val entranceAnim = remember { androidx.compose.animation.core.Animatable(if (overridePhase != null) 1f else 0f) }
     androidx.compose.runtime.LaunchedEffect(motionEnabled, overridePhase) {
         if (overridePhase != null) {
             entranceAnim.snapTo(1f)
@@ -661,7 +682,6 @@ internal fun WeatherAtmosphereBackground(
 
     // 天候や時間帯が切り替わった際、太陽・月の起動モーションはリセットせずに
     // 雲だけが風に運ばれるように横から滑らかに流れ込み展開する切替モーション。
-    val cloudTransitionAnim = remember { androidx.compose.animation.core.Animatable(1f) }
     var prevCloudKey by remember { mutableStateOf<Pair<WeatherCondition, SkyTimeOfDay>?>(null) }
     androidx.compose.runtime.LaunchedEffect(condition, timeOfDay, motionEnabled, overridePhase) {
         val currentKey = condition to timeOfDay
@@ -956,24 +976,31 @@ internal fun WeatherAtmosphereBackground(
                 val meteorCycle = (t * 5.2f) % 1f
                 if (meteorCycle < 0.085f) {
                     val p = meteorCycle / 0.085f
-                    val headX = w * (0.14f + 0.62f * p)
-                    val headY = h * (0.05f + 0.22f * p)
-                    val tailX = headX - w * 0.20f
-                    val tailY = headY - h * 0.072f
-                    val fade = sin(p * PI.toFloat())
+                    val easedP = p * (1.28f - 0.28f * p)
+                    val headX = w * (0.14f + 0.62f * easedP)
+                    val headY = h * (0.05f + 0.22f * easedP)
+                    // 出現時は短く伸び、中央で最も美しく尾を引き、消滅時にすぼんで消える物理的な流星プロファイル
+                    val fade = sin(p * PI.toFloat()).coerceIn(0f, 1f)
+                    val tailFactor = (0.35f + 0.65f * fade)
+                    val tailX = headX - w * 0.17f * tailFactor
+                    val tailY = headY - h * 0.061f * tailFactor
                     drawLine(
                         brush = Brush.linearGradient(
-                            colors = listOf(Color.Transparent, Color(0xFF9EE8D8).copy(alpha = fade * 0.42f), Color.White.copy(alpha = fade * 0.98f)),
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0xFF9EE8D8).copy(alpha = fade * 0.36f),
+                                Color.White.copy(alpha = fade * 0.96f),
+                            ),
                             start = Offset(tailX, tailY),
                             end = Offset(headX, headY),
                         ),
                         start = Offset(tailX, tailY),
                         end = Offset(headX, headY),
-                        strokeWidth = 2.6f,
+                        strokeWidth = 2.2f,
                         cap = StrokeCap.Round,
                     )
-                    drawCircle(Color(0xFFCDE8FF).copy(alpha = fade * 0.34f), radius = 9f, center = Offset(headX, headY))
-                    drawCircle(Color.White.copy(alpha = fade), radius = 2.9f, center = Offset(headX, headY))
+                    drawCircle(Color(0xFFCDE8FF).copy(alpha = fade * 0.26f), radius = 7.5f, center = Offset(headX, headY))
+                    drawCircle(Color.White.copy(alpha = fade), radius = 2.4f, center = Offset(headX, headY))
                 }
             }
         }

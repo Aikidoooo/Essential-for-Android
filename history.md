@@ -14128,3 +14128,40 @@ extFullMoonLabel を追加し、computeMoonPhaseInfo で月齢に応じた伝統
   - 天気起動時の「昼→夕方」二度ロード現象を根本修正（常に現在の現地時刻基準・起動モーション再発火防止）
   - 新ベータ運用（`0.9.5 → 0.9.6.beta1 → ... → 0.9.7`）の回帰テスト追加
 - **検証**: `:app:testDebugUnitTest -PDEV_ABI=x86_64` 全 PASS（35s）。
+## 追補128 (2027-01-01): 警報・注意報の時刻表記を「HH:mm 発表」へ変更し、市区町村コード別フィルタリングとHTTPキャッシュ無効化を追加
+- **原因**:
+  1. 発表時刻を端末時計との相対差分（`◯日前アップデート済み`）で算出していたため、端末時計とサーバー時刻に差がある環境で「218日前アップデート済み」と不自然に表示されていた。
+  2. 気象庁 `warning/{officeCode}.json` の全 `areaTypes` を無条件に拾っていたため、足立区など東京本土に伊豆諸島南部・小笠原諸島など離島の注意報が混入していた。
+- **対応**:
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`:
+    - `formatAlertUpdatedLabel` を相対日数計算から `HH:mm 発表`（例: `10:16 発表`, `16:08 発表`）へ変更し、端末時計のズレに影響されない表示へ統一。
+  - `app/src/main/java/jp/essential/app/feature/weather/JmaWeatherClient.kt`:
+    - 気象庁 `area.json`（`class20s`）から同一都道府県内の市区町村コードを解決する `resolveJmaClass20Code` を追加。
+    - `parseJmaWarningJson` に `targetClass20Code` 引数を追加し、該当市区町村コード一致エリアのみ抽出（未特定時も `areaTypes[0]` 先頭の本土中心区域のみ対象とし、遠方離島の注意報混入を防止）。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherRepository.kt`:
+    - `area.json` のセッション内メモリキャッシュ取得と `resolveJmaClass20Code` 連携、`httpGet` の `useCaches = false` を追加。
+  - `app/src/test/java/jp/essential/app/feature/weather/JmaWeatherClientTest.kt`:
+    - 足立区に伊豆諸島南部の注意報が混入せず、大島町を指定した場合のみ取得される回帰テスト `parseJmaWarningJsonFiltersByMunicipalityAndIgnoresRemoteIslands` を追加。
+- **検証**:
+  - `:app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 34s**（全テスト PASS）。
+  - APK SHA-256 (`app-x86_64-debug.apk`): `70FD7BFACEE0ABEA7564ECDCF831887E62ECA488B0A68CC67438328857AE6CC7`。
+## 追補129 (2027-01-01): 流れ星・月のカクつきと二重残像を解消しつつ低電力を維持する動的アダプティブFPS制御を導入
+- **原因**:
+  1. 夜空・晴天時の `particleIntervalMs` が `90〜140ms`（約 7〜11 FPS）固定だったため、約 1 秒間で夜空を横切る流れ星が 6〜10 コマしか描かれずカクカク＆残像のように見えていた。
+  2. `WeatherSkyShader.kt` の月光中心点光源（`mTight = 0.26`）が強すぎたため、三日月や半月の暗い側の上にも白い光球が重なり、移動時に月本体と二重残像に見えていた。
+- **対応**:
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt`:
+    - 動的アダプティブ FPS 制御を導入：静穏時（全体の 90% 以上）は従来の低電力スロットル（`90〜140ms`）を維持しつつ、**流れ星通過中の約 1 秒間・起動モーション中・雲切替モーション中・雷閃光中のみ**端末ネイティブ 60/90/120Hz へ自動ブーストするよう変更。
+    - 流れ星の尾プロファイルを出現〜消滅に合わせて伸縮する自然な形状（`tailFactor = 0.35f + 0.65f * fade`）へ改善。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt`:
+    - 月光中心点光源 `mTight` を `0.26 → 0.07` へ抑え、広域大気散乱のみ上品に残すことで三日月・移動時の二重残像感を解消。
+- **検証**:
+  - `:app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 22s**（全テスト PASS）。
+  - APK SHA-256 (`app-x86_64-debug.apk`): `1D32EA4DBC9DAF433F5D9E9B3A1DB2A9FFB63F576B03961098DEAAC07B94A7E8`。
+## 追補130 (2027-01-01): Essential 0.9.6.beta2（versionCode=59, versionName="0.9.6-beta.2", tag=v0.9.6-beta.2）公開
+- **バージョン**: `versionCode = 59`, `versionName = "0.9.6-beta.2"`（タグ `v0.9.6-beta.2` / GitHub タイトル `Essential v0.9.6.β2 (Beta)` / アプリ内表示 `0.9.6.beta2`）
+- **主な含まれる変更（追補128〜129）**:
+  - 警報・注意報の時刻表記を `HH:mm 発表` へ変更し、端末時計ズレによる異常な相対日数表示を解消
+  - 気象庁 `area.json`（`class20s`）による市区町村別注意報フィルタリングと HTTP キャッシュ無効化（足立区など本土都市への離島注意報混入を解消）
+  - 流れ星・月・太陽・雲切替のカクつきと月の二重残像感を解消しつつ、静穏時の低電力を維持する動的アダプティブ FPS 制御を導入
+- **検証**: `:app:testDebugUnitTest -PDEV_ABI=x86_64` 全 PASS（35s）。
