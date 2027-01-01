@@ -242,4 +242,43 @@ class WeatherRepositoryTest {
         assertEquals(WeatherCondition.Rain, snap.resolvedCondition(at15Jst))
         assertEquals(WeatherCondition.Cloudy, snap.resolvedCondition(at16Jst))
     }
+
+    @Test
+    fun staleDaytimeCacheResolvesToDuskWhenOpenedInEvening() {
+        val city = WeatherCity("東京", "東京都", 35.6762, 139.6503, "JP")
+        // 昼（13:00）に取得・保存されたキャッシュを想定（currentTimeIso は昼、isDay = true）
+        val daytimeCachedSnap = WeatherSnapshot(
+            city = city,
+            currentTempC = 14.0,
+            apparentTempC = 13.0,
+            humidityPercent = 45,
+            windSpeedKmh = 6.0,
+            uvIndexMax = 4.0,
+            precipitationProbabilityNow = 0,
+            weatherCode = 0,
+            isDay = true,
+            currentTimeIso = "2027-01-01T13:00",
+            sunriseIso = "2027-01-01T06:51",
+            sunsetIso = "2027-01-01T16:38",
+            fetchedAtMillis = 0L,
+            hourly = listOf(
+                HourlyForecastItem("2027-01-01T13:00", "13:00", 14.0, 0, 0, true),
+                HourlyForecastItem("2027-01-01T16:00", "16:00", 10.0, 10, 2, true),
+                HourlyForecastItem("2027-01-01T20:00", "20:00", 6.0, 20, 3, false),
+            ),
+            daily = emptyList(),
+            utcOffsetSeconds = 9 * 3600,
+        )
+        // 夕方（16:40 JST）にアプリを開いた直後、昼のキャッシュのままでも夕方（Dusk）と夕方予報になること
+        val atEveningJst = java.time.ZonedDateTime.of(2027, 1, 1, 16, 40, 0, 0, java.time.ZoneOffset.ofHours(9))
+            .toInstant().toEpochMilli()
+        assertEquals(SkyTimeOfDay.Dusk, daytimeCachedSnap.resolveSkyTimeOfDayNow(atEveningJst))
+        assertEquals(WeatherCondition.PartlyCloudy, daytimeCachedSnap.resolvedCondition(atEveningJst))
+
+        // 夜（20:15 JST）に開いた直後は Night・夜の予報になること
+        val atNightJst = java.time.ZonedDateTime.of(2027, 1, 1, 20, 15, 0, 0, java.time.ZoneOffset.ofHours(9))
+            .toInstant().toEpochMilli()
+        assertEquals(SkyTimeOfDay.Night, daytimeCachedSnap.resolveSkyTimeOfDayNow(atNightJst))
+        assertEquals(WeatherCondition.Cloudy, daytimeCachedSnap.resolvedCondition(atNightJst))
+    }
 }

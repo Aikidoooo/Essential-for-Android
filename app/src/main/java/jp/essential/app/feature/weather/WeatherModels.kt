@@ -95,6 +95,24 @@ data class MoonPhaseInfo(
         }
 }
 
+/** 気象警報・注意報の重要度区分。 */
+enum class WeatherAlertSeverity {
+    Emergency, // 特別警報
+    Warning,   // 警報
+    Advisory,  // 注意報
+}
+
+/** 地域に発表されている気象警報・注意報（優先度順にソートして表示する）。 */
+data class WeatherAlertItem(
+    val code: String,
+    val title: String,
+    val severity: WeatherAlertSeverity,
+    val priority: Int,
+    val reportDatetimeIso: String,
+    val description: String,
+    val publisher: String = "気象庁",
+)
+
 /** 画面に表示する天気スナップショット全体。 */
 data class WeatherSnapshot(
     val city: WeatherCity,
@@ -121,6 +139,7 @@ data class WeatherSnapshot(
     val todayPrecipitationMm: Double = 0.0,
     val tomorrowPrecipitationMm: Double = 0.0,
     val utcOffsetSeconds: Int? = null,
+    val alerts: List<WeatherAlertItem> = emptyList(),
 ) {
     val condition: WeatherCondition get() = resolvedCondition()
     val todayMaxTempC: Double get() = daily.firstOrNull()?.maxTempC ?: currentTempC
@@ -150,6 +169,28 @@ data class WeatherSnapshot(
     fun resolvedCondition(nowEpochMillis: Long = System.currentTimeMillis()): WeatherCondition {
         val hourlyCode = resolveHourlyItemForNow(nowEpochMillis)?.weatherCode
         return weatherConditionFromCode(hourlyCode ?: weatherCode)
+    }
+
+    /**
+     * キャッシュ取得時刻ではなく「現在の現地時刻」と日の出・日の入りから空の時間帯を算出する。
+     * 昼に取得したキャッシュを夕方や夜に開いた直後でも、最初の 1 フレーム目から正しい時間帯を描画できる。
+     */
+    fun resolveSkyTimeOfDayNow(nowEpochMillis: Long = System.currentTimeMillis()): SkyTimeOfDay {
+        val currentMin = resolveCurrentLocalMinutes(utcOffsetSeconds, nowEpochMillis)
+        val sunriseMin = parseMinutesOfDay(sunriseIso)
+        val sunsetMin = parseMinutesOfDay(sunsetIso)
+        val hourlyIsDay = resolveHourlyItemForNow(nowEpochMillis)?.isDay
+        val fallbackDay = hourlyIsDay ?: (currentMin in 360..1079)
+        return resolveSkyTimeOfDay(currentMin, sunriseMin, sunsetMin, fallbackDay)
+    }
+
+    /** 現在の現地時刻に応じた太陽・月軌道の進行度（`dayProgress` / `nightProgress`）を返す。 */
+    fun resolveCelestialProgress(nowEpochMillis: Long = System.currentTimeMillis()): Pair<Float, Float> {
+        val currentMin = resolveCurrentLocalMinutes(utcOffsetSeconds, nowEpochMillis)
+        val sunriseMin = parseMinutesOfDay(sunriseIso)
+        val sunsetMin = parseMinutesOfDay(sunsetIso)
+        val timeOfDay = resolveSkyTimeOfDayNow(nowEpochMillis)
+        return computeCelestialProgress(currentMin, sunriseMin, sunsetMin, timeOfDay)
     }
 }
 
@@ -409,6 +450,39 @@ fun compassDirectionLabel(degrees: Int): String {
     val labels = arrayOf("北", "北東", "東", "南東", "南", "南西", "西", "北西")
     val index = ((normalized + 22.5) / 45.0).toInt() % 8
     return labels[index]
+}
+
+/** 指定エポック時刻における対象都市（`utcOffsetSeconds`）の現地経過分数（0..1439）を返す。 */
+fun resolveCurrentLocalMinutes(
+    utcOffsetSeconds: Int?,
+    nowEpochMillis: Long = System.currentTimeMillis(),
+): Int {
+    val zoneOffset = utcOffsetSeconds?.let { java.time.ZoneOffset.ofTotalSeconds(it) }
+        ?: java.time.ZoneId.systemDefault().rules.getOffset(java.time.Instant.ofEpochMilli(nowEpochMillis))
+    val localTime = java.time.Instant.ofEpochMilli(nowEpochMillis).atOffset(zoneOffset).toLocalTime()
+    return localTime.hour * 60 + localTime.minute
+}
+
+/** 時刻（分）と日の出・日の入り（分）から太陽・月の軌道進行度（`dayProgress` / `nightProgress`）を算出する。 */
+fun computeCelestialProgress(
+    currentMinutes: Int,
+    sunriseMinutes: Int?,
+    sunsetMinutes: Int?,
+    timeOfDay: SkyTimeOfDay,
+): Pair<Float, Float> {
+    val sRise = sunriseMinutes ?: 390
+    val sSet = sunsetMinutes ?: 1020
+    val daySpan = (sSet - sRise).coerceAtLeast(1)
+    val dayProg = ((currentMinutes - sRise).toFloat() / daySpan).coerceIn(0f, 1f)
+    val nightLen = ((1440 - sSet) + sRise).coerceAtLeast(1)
+    val nightElapsed = if (currentMinutes >= sSet) currentMinutes - sSet else (1440 - sSet) + currentMinutes
+    val nightProg = (nightElapsed.toFloat() / nightLen).coerceIn(0f, 1f)
+    val resolvedDayProg = when (timeOfDay) {
+        SkyTimeOfDay.Dawn -> if (currentMinutes < sRise) 0.02f else dayProg
+        SkyTimeOfDay.Dusk -> if (currentMinutes > sSet) 0.98f else dayProg
+        else -> dayProg
+    }
+    return resolvedDayProg to nightProg
 }
 
 /** 時刻（分）と日の出・日の入り（分）から空の時間帯を判定する。 */

@@ -3,6 +3,7 @@ package jp.essential.app.feature.weather
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -11,6 +12,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -209,18 +212,39 @@ fun WeatherScreen(
         }
     }
 
-    // 実時刻と日の出・日の入り時刻から背景の時間帯を判定する。
-    val currentMinutes = remember(snapshot?.currentTimeIso) {
-        parseMinutesOfDay(snapshot?.currentTimeIso.orEmpty())
-            ?: LocalTime.now().let { it.hour * 60 + it.minute }
+    // 現在時刻（エポック）を常に最新に保ち、昼に取得したキャッシュを夕方に開いた直後でも
+    // 1 フレーム目から現在の時間帯（夕方・夜など）と 1 時間予報の天候で描画する。
+    var nowEpochMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                nowEpochMillis = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowEpochMillis = System.currentTimeMillis()
+        }
+    }
+
+    // キャッシュ取得時の時刻ではなく「現在の現地時刻」と日の出・日の入りから背景の時間帯を判定する。
+    val currentMinutes = remember(snapshot?.utcOffsetSeconds, nowEpochMillis) {
+        resolveCurrentLocalMinutes(snapshot?.utcOffsetSeconds, nowEpochMillis)
     }
     val sunriseMinutes = remember(snapshot?.sunriseIso) { parseMinutesOfDay(snapshot?.sunriseIso.orEmpty()) }
     val sunsetMinutes = remember(snapshot?.sunsetIso) { parseMinutesOfDay(snapshot?.sunsetIso.orEmpty()) }
-    val timeOfDay = remember(currentMinutes, sunriseMinutes, sunsetMinutes, snapshot?.isDay) {
-        val fallbackDay = snapshot?.isDay ?: (currentMinutes in 360..1079)
-        resolveSkyTimeOfDay(currentMinutes, sunriseMinutes, sunsetMinutes, fallbackDay)
+    val timeOfDay = remember(snapshot, currentMinutes, sunriseMinutes, sunsetMinutes, nowEpochMillis) {
+        snapshot?.resolveSkyTimeOfDayNow(nowEpochMillis)
+            ?: resolveSkyTimeOfDay(currentMinutes, sunriseMinutes, sunsetMinutes, currentMinutes in 360..1079)
     }
-    val condition = snapshot?.condition ?: WeatherCondition.Clear
+    val condition = remember(snapshot, nowEpochMillis) {
+        snapshot?.resolvedCondition(nowEpochMillis) ?: WeatherCondition.Clear
+    }
     val palette = remember(condition, timeOfDay) { resolveWeatherSkyPalette(condition, timeOfDay) }
     var forecastMode by remember { mutableStateOf(ForecastDisplayMode.Weather) }
     val listState = rememberLazyListState()
@@ -230,35 +254,13 @@ fun WeatherScreen(
             else (listState.firstVisibleItemScrollOffset / 180f).coerceIn(0f, 1f)
         }
     }
-    // ルート固定フルスクリーン背景へ現在の天候・時間帯・パレット・太陽／月軌道・スクロール連動の天体透明度・月齢を同期する。
-    LaunchedEffect(condition, timeOfDay, palette) {
-        WeatherBackdropState.update(condition, timeOfDay, palette)
-    }
-    LaunchedEffect(currentMinutes, sunriseMinutes, sunsetMinutes, timeOfDay) {
-        val sRise = sunriseMinutes ?: 390
-        val sSet = sunsetMinutes ?: 1020
-        val daySpan = (sSet - sRise).coerceAtLeast(1)
-        val dayProg = ((currentMinutes - sRise).toFloat() / daySpan).coerceIn(0f, 1f)
-        val nightLen = ((1440 - sSet) + sRise).coerceAtLeast(1)
-        val nightElapsed = if (currentMinutes >= sSet) currentMinutes - sSet else (1440 - sSet) + currentMinutes
-        val nightProg = (nightElapsed.toFloat() / nightLen).coerceIn(0f, 1f)
-        WeatherBackdropState.dayProgress = when (timeOfDay) {
-            SkyTimeOfDay.Dawn -> if (currentMinutes < sRise) 0.02f else dayProg
-            SkyTimeOfDay.Dusk -> if (currentMinutes > sSet) 0.98f else dayProg
-            else -> dayProg
-        }
-        WeatherBackdropState.nightProgress = nightProg
-    }
-    LaunchedEffect(selectedCity, snapshot?.fetchedAtMillis, currentMinutes) {
-        val info = computeMoonPhaseInfo(
-            epochMillis = System.currentTimeMillis(),
-            nowMinutesOfDay = currentMinutes,
-            latitude = selectedCity.latitude,
-            longitude = selectedCity.longitude,
-            utcOffsetSeconds = snapshot?.utcOffsetSeconds,
+    // ルート固定フルスクリーン背景へ現在の天候・時間帯・パレット・太陽／月軌道・月齢を一括同期する。
+    LaunchedEffect(snapshot, selectedCity, nowEpochMillis) {
+        WeatherBackdropState.syncFromSnapshot(
+            snapshot = snapshot,
+            city = selectedCity,
+            nowEpochMillis = nowEpochMillis,
         )
-        WeatherBackdropState.moonAgeDays = info.ageDays
-        WeatherBackdropState.isSouthernHemisphere = info.isSouthernHemisphere
     }
     LaunchedEffect(headerBackdropAlpha) {
         WeatherBackdropState.celestialAlpha = 1f - headerBackdropAlpha
@@ -417,6 +419,19 @@ fun WeatherScreen(
                             palette = palette,
                             onOpenAqi = { showAqiSheet = true },
                         )
+                    }
+                }
+
+                // 地域の警報・注意報カード（優先度順・複数発表時は横スワイプ＋下部ピルインジケーター）
+                if (activeSnapshot.alerts.isNotEmpty()) {
+                    item(key = "weather-alerts-card") {
+                        ProgressiveWidget(1) {
+                            WeatherAlertsCard(
+                                alerts = activeSnapshot.alerts,
+                                nowEpochMillis = nowEpochMillis,
+                                palette = palette,
+                            )
+                        }
                     }
                 }
 
@@ -596,10 +611,12 @@ fun WeatherScreen(
         }
         }
 
-        // 固定トップヘッダー（背景帯を置かず空をそのまま通し、裏のカードは LazyColumn 上端フェードで自然に溶かす）
+        // 固定トップヘッダー（下にスクロールすると地名周りが空に溶け込む半透明ガラスへ滑らかに変化）
         WeatherStickyHeader(
             city = selectedCity,
             topInset = safeTop,
+            backdropAlpha = headerBackdropAlpha,
+            palette = palette,
             onOpenCityPicker = { showCitySheet = true },
         )
     }
@@ -714,12 +731,27 @@ private fun WeatherGlassCard(
                 .border(0.85.dp, rimBrush, shape),
         ) {
             content()
+            CardRainDropletsOverlay(
+                condition = condition,
+                modifier = Modifier.matchParentSize(),
+            )
+            CardSnowFrostOverlay(
+                condition = condition,
+                modifier = Modifier.matchParentSize(),
+            )
         }
         CardRainSplashEdge(
             condition = condition,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(4.dp)
+                .align(Alignment.TopCenter),
+        )
+        CardSnowFrostEdge(
+            condition = condition,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
                 .align(Alignment.TopCenter),
         )
     }
@@ -729,65 +761,282 @@ private fun WeatherGlassCard(
 private fun WeatherStickyHeader(
     city: WeatherCity,
     topInset: Dp,
+    backdropAlpha: Float,
+    palette: WeatherSkyPalette,
     onOpenCityPicker: () -> Unit,
 ) {
-    // 背景の影帯・不透明グラデーションは一切置かず、空・太陽・雲を最上部まで連続させる。
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = topInset)
-            .height(64.dp)
-            .padding(horizontal = 20.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+    val smoothAlpha by animateFloatAsState(
+        targetValue = backdropAlpha.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        label = "weatherHeaderFrostedAlpha",
+    )
+    // スクロール時はステータスバー〜地名周りに空色ベースの柔らかな半透明ガラス帯を重ね、下端を滑らかに溶かす。
+    Box(modifier = Modifier.fillMaxWidth()) {
+        if (smoothAlpha > 0.01f) {
+            val baseTone = remember(palette.top, palette.middle) {
+                Color(
+                    red = (palette.top.red * 0.55f + palette.middle.red * 0.45f).coerceIn(0f, 1f),
+                    green = (palette.top.green * 0.55f + palette.middle.green * 0.45f).coerceIn(0f, 1f),
+                    blue = (palette.top.blue * 0.55f + palette.middle.blue * 0.45f).coerceIn(0f, 1f),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(topInset + 84.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to baseTone.copy(alpha = 0.78f * smoothAlpha),
+                            0.62f to baseTone.copy(alpha = 0.62f * smoothAlpha),
+                            0.84f to baseTone.copy(alpha = 0.28f * smoothAlpha),
+                            1.0f to Color.Transparent,
+                        ),
+                    )
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.White.copy(alpha = 0.10f * smoothAlpha),
+                            0.58f to Color.White.copy(alpha = 0.05f * smoothAlpha),
+                            1.0f to Color.Transparent,
+                        ),
+                    ),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = topInset)
+                .height(64.dp)
+                .padding(horizontal = 20.dp),
         ) {
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenCityPicker)
-                    .padding(vertical = 6.dp, horizontal = 4.dp)
-                    .testTag("weather-city-selector"),
+                modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = city.name,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        shadow = Shadow(color = Color.Black.copy(alpha = 0.25f), offset = Offset(0f, 1.5f), blurRadius = 6f),
-                    ),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (city.isCurrentLocation) {
-                    CurrentLocationArrowGlyph(
-                        color = Color.White.copy(alpha = 0.94f),
-                        modifier = Modifier
-                            .size(16.dp)
-                            .semantics { contentDescription = "現在地" }
-                            .testTag("weather-current-location-arrow"),
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenCityPicker)
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                        .testTag("weather-city-selector"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = city.name,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            shadow = Shadow(color = Color.Black.copy(alpha = 0.25f), offset = Offset(0f, 1.5f), blurRadius = 6f),
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (city.isCurrentLocation) {
+                        CurrentLocationArrowGlyph(
+                            color = Color.White.copy(alpha = 0.94f),
+                            modifier = Modifier
+                                .size(16.dp)
+                                .semantics { contentDescription = "現在地" }
+                                .testTag("weather-current-location-arrow"),
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .clickable(onClick = onOpenCityPicker)
+                        .semantics { contentDescription = "都市を追加・選択" }
+                        .testTag("weather-add-city-button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PlusGlyph(color = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(17.dp))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 地域の警報・注意報カード。
+ * 優先度が高いもの（特別警報 ＞ 警報 ＞ 身近な注意報）を先頭に表示し、
+ * 複数件ある場合は横スワイプで閲覧可能＆下部にページインジケーターを表示する。
+ */
+@Composable
+private fun WeatherAlertsCard(
+    alerts: List<WeatherAlertItem>,
+    nowEpochMillis: Long,
+    palette: WeatherSkyPalette,
+) {
+    if (alerts.isEmpty()) return
+    val pagerState = rememberPagerState(pageCount = { alerts.size })
+    WeatherGlassCard(
+        palette = palette,
+        modifier = Modifier.testTag("weather-alerts-card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 18.dp, bottom = if (alerts.size > 1) 12.dp else 18.dp),
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxWidth(),
+                pageSpacing = 12.dp,
+            ) { page ->
+                val alert = alerts[page]
+                val updatedLabel = remember(alert.reportDatetimeIso, nowEpochMillis) {
+                    formatAlertUpdatedLabel(alert.reportDatetimeIso, nowEpochMillis)
+                }
+                val iconTint = when (alert.severity) {
+                    WeatherAlertSeverity.Emergency -> Color(0xFFFF9AA2)
+                    WeatherAlertSeverity.Warning -> Color(0xFFFFD180)
+                    WeatherAlertSeverity.Advisory -> Color.White.copy(alpha = 0.86f)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = alert.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = updatedLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = Color.White.copy(alpha = 0.62f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        AlertTriangleGlyph(
+                            color = iconTint,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .size(30.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = alert.description,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        color = Color.White.copy(alpha = 0.84f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "発表者: ${alert.publisher}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                    .clickable(onClick = onOpenCityPicker)
-                    .semantics { contentDescription = "都市を追加・選択" }
-                    .testTag("weather-add-city-button"),
-                contentAlignment = Alignment.Center,
-            ) {
-                PlusGlyph(color = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(17.dp))
+            if (alerts.size > 1) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("weather-alerts-indicator"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    repeat(alerts.size) { index ->
+                        val selected = pagerState.currentPage == index
+                        val barWidth by animateDpAsState(
+                            targetValue = if (selected) 16.dp else 10.dp,
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                            label = "alertIndicatorWidth",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(barWidth)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Color.White.copy(alpha = if (selected) 0.90f else 0.30f),
+                                ),
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+/** 発表時刻 ISO 文字列から「2時間前アップデート済み」等の相対表記を生成する。 */
+private fun formatAlertUpdatedLabel(reportDatetimeIso: String, nowEpochMillis: Long): String {
+    val reportMs = runCatching {
+        java.time.OffsetDateTime.parse(reportDatetimeIso).toInstant().toEpochMilli()
+    }.getOrNull() ?: return "最新アップデート済み"
+    val diffMin = ((nowEpochMillis - reportMs) / 60_000L).coerceAtLeast(0L)
+    return when {
+        diffMin < 5L -> "先ほどアップデート済み"
+        diffMin < 60L -> "${diffMin}分前アップデート済み"
+        diffMin < 24L * 60L -> "${diffMin / 60L}時間前アップデート済み"
+        else -> "${diffMin / (24L * 60L)}日前アップデート済み"
+    }
+}
+
+/** 注意報カード右上の丸角三角形＋感嘆符アイコン。 */
+@Composable
+private fun AlertTriangleGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.08f)
+            lineTo(w * 0.94f, h * 0.86f)
+            quadraticTo(w * 0.96f, h * 0.92f, w * 0.88f, h * 0.92f)
+            lineTo(w * 0.12f, h * 0.92f)
+            quadraticTo(w * 0.04f, h * 0.92f, w * 0.06f, h * 0.86f)
+            close()
+        }
+        drawPath(path = path, color = color)
+        // 中央の感嘆符（背景カード色が透けて見える切り抜き風ダークトーン）
+        val cutColor = Color(0xFF283758)
+        drawLine(
+            color = cutColor,
+            start = Offset(w * 0.50f, h * 0.36f),
+            end = Offset(w * 0.50f, h * 0.62f),
+            strokeWidth = (w * 0.105f).coerceAtLeast(2.2f),
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = cutColor,
+            radius = (w * 0.058f).coerceAtLeast(1.6f),
+            center = Offset(w * 0.50f, h * 0.77f),
+        )
     }
 }
 

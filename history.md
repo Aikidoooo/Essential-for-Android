@@ -14043,3 +14043,88 @@ extFullMoonLabel を追加し、computeMoonPhaseInfo で月齢に応じた伝統
   - **アップデート画面＆起動画面一新**: OSウイルスチェック・インストール完了後の Liquid Glass カード＋中央「閉じる」ボタン化、初回ダウンロード後・アップデート後初回限定の 3.0 秒起動ロード画面（通常起動は起動画面なしで即ホーム表示）
   - **軽量化**: Photodesk / Videodesk / Lightdesk のバックアップ後削除
 - **検証**: :app:testDebugUnitTest -PDEV_ABI=x86_64 全 PASS（39s）。
+## 追補122 (2027-01-01): 天気ウィジェット太陽背景の不自然な輪郭線（STROKE円環・巻雲曲線）を撤去し多層RadialGradientへ刷新
+- **原因**: WeatherWidgets.kt の drawAtmosphericBackdrop で、太陽の 22° 暈（haloPaint）と巻雲（cirrusPaint）を Paint.Style.STROKE の輪郭線付きストロークで描いていたため、空に不自然な線が引かれているように見えていた。
+- **対応**:
+  - pp/src/main/java/jp/essential/app/feature/weather/WeatherWidgets.kt:
+    - STROKE 描画の円環および3本の巻雲曲線を完全撤去。
+    - エッジが完全にゼロまで溶ける多層 RadialGradient（ソフト22°光学ハロー＋太陽コロナ＋白熱太陽芯）のみで自然な太陽と空を表現するよう刷新。
+- **検証**:
+  - :app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64 → **BUILD SUCCESSFUL in 37s**（警告ゼロ・15テスト全 PASS）。
+  - APK SHA-256 (pp-x86_64-debug.apk): AAAA7CFDFCAC346D31D65884A113769B9060F18DCD626203559D976678E07647。
+## 追補123 (2027-01-01): Xiaomi天気アプリ実写雨動画を参考に「晴れ以外」の天候リアリティを大幅強化
+- **目的**: 添付された Xiaomi 天気アプリの雨描画動画を参考に、雨・霧雨・にわか雨・雷雨・曇り・霧・雪など「晴れ以外」の天候表現を実写感のある立体描画へ刷新。
+- **変更ファイルと実装内容**:
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt`:
+    - 近景雲の自己遮蔽コントラスト（`litDiff * 1.85`）と雲底暗部（`cloudBellyShadow`）を強化し、雨雲・厚い曇り雲・積乱雲の重厚なうねりと層次感を向上。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt`:
+    - 3層雨筋を極細の雨糸（幅 `0.95f / 1.45f / 2.05f`、控えめな傾き `-0.045..-0.115f`、下部フェードアウト、近景先端の水滴ハイライト）＋遠景の雨カーテン（湿気ベール）へ刷新。
+    - ガラスカード表面に付着し重力でゆっくり滑り落ちる屈折水滴オーバーレイ `CardRainDropletsOverlay`（`drawGlassDroplet`: 上面暗影＋下面の白い集光ハイライト＋極小スペキュラ＋滑り落ち軌跡）を新設。
+    - 雪天時にカード上端へうっすら積もる `CardSnowFrostEdge` を新設。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`:
+    - `WeatherGlassCard` に `CardRainDropletsOverlay` と `CardSnowFrostEdge` を統合（天候に応じて雨天は水滴付着・流下、雪天は上端の積雪リムを表示）。
+- **検証**:
+  - `:app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 27s**（全テスト PASS）。
+  - APK SHA-256 (`app-x86_64-debug.apk`): `B1564CD29547B103532CC50E3677BCA3DFA742740E6518606373D6655F186021`。
+## 追補124 (2027-01-01): 天気起動時の「昼→夕方」二度ロード現象を根本修正（常に現在時刻基準＆出現モーション再発火防止）
+- **原因**:
+  1. `WeatherScreen.kt` / `EssentialApp.kt` / `WeatherWidgets.kt` が、現在時刻ではなくキャッシュ保存時の `snapshot.currentTimeIso`（例: 昼13:00）と `snapshot.isDay` を優先して時間帯を判定していたため、昼に開いた後で夕方に開くと最初に「昼」で描画され、API 応答後に「夕方」へ切り替わっていた。
+  2. `WeatherAtmosphereBackground.kt` の起動モーション（`entranceAnim`）が `LaunchedEffect(motionEnabled, condition, timeOfDay, overridePhase)` となっており、API 更新で `timeOfDay` や `condition` が変化すると 3.9 秒の出現モーションが 0 からやり直され、二度ロードのように見えていた。
+  3. `WeatherBackdropState` の初期値が固定の `SkyTimeOfDay.Night` かつバックグラウンド復帰・タブ切替時に再同期されていなかった。
+- **対応**:
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherModels.kt`:
+    - 対象都市のタイムゾーン（`utcOffsetSeconds`）に基づき現在の現地経過分数を算出する `resolveCurrentLocalMinutes`、現在時刻基準の時間帯を返す `WeatherSnapshot.resolveSkyTimeOfDayNow`、太陽・月軌道進行度を共通算出する `computeCelestialProgress` / `WeatherSnapshot.resolveCelestialProgress` を追加。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt`:
+    - `WeatherBackdropState` の初期 `timeOfDay` / `palette` を現在時刻ベースに変更し、一括同期メソッド `syncFromSnapshot` および IO 待ちゼロで即座に現在時刻へ同期する `refreshTimeNow` を追加。
+    - `entranceAnim` の `LaunchedEffect` キーから `condition`・`timeOfDay` を除外し、`LaunchedEffect(motionEnabled, overridePhase)` に修正（タブ起動時 1 回のみ再生）。
+  - `app/src/main/java/jp/essential/app/ui/EssentialApp.kt`:
+    - アプリ起動時・バックグラウンド復帰時（`ON_START`）・天気タブ切替時（`Destination.Weather`）に `WeatherBackdropState.refreshTimeNow()` とキャッシュの現在時刻同期を実行するよう統一。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`:
+    - `nowEpochMillis` を `ON_RESUME` および 60 秒周期で更新し、`currentMinutes` / `timeOfDay` / `condition` / `WeatherBackdropState` をすべて現在時刻基準へ統一。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherWidgets.kt`:
+    - 背景描画の時間帯判定も `resolveCurrentLocalMinutes` / `resolveSkyTimeOfDayNow` へ統一。
+  - `app/src/test/java/jp/essential/app/feature/weather/WeatherRepositoryTest.kt`:
+    - 昼のキャッシュを夕方・夜に開いた直後に `SkyTimeOfDay.Dusk` / `Night` と各時間帯の 1 時間予報へ即解決される回帰テスト `staleDaytimeCacheResolvesToDuskWhenOpenedInEvening` を追加。
+- **検証**:
+  - `:app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 42s**（全テスト PASS）。
+  - APK SHA-256 (`app-x86_64-debug.apk`): `74305CA7B8040F753294E040A9C1DB0BACE9C4D28FDEE3EE8788CB54D3FBAF00`。
+## 追補125 (2027-01-01): リアル雲・雪描画＆切替モーション、雪の霜・氷結カード、半透明スクロールヘッダー、気象庁の警報・注意報スワイプカードを実装
+- **目的**: 添付の参考動画2本（沖縄市・曇り夕方／松本市・弱い雪）および参考画像2枚（町屋・東京の注意報表示）に基づき、雲・雪・霜・半透明ヘッダー・地域の警報/注意報カードを総合強化。
+- **変更ファイルと実装内容**:
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherSkyShader.kt`:
+    - 近景雲に積雲・層積雲のふっくらした雲塊（`billow`）＋微細縁ディテールを追加。
+    - 2段階自己遮蔽（近傍＋遠方ライトサンプリング）と Beer-Lambert 風パウダー透過散乱（`powder`）、朝夕の桃〜ラベンダー〜茜色の斜面＆下面照光を導入し、立体感と写真的質感を向上。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherAtmosphereBackground.kt`:
+    - 3層雪描画を遠景極小粉雪＋中景ボケ雪片＋近景ソフト結晶の 144 粒・斜め風ドリフト＆上下フェードへ刷新。
+    - 天候・時間帯切替時に太陽・月の起動モーションをリセットせず、雲だけが横から風に運ばれるように加速流入＆展開する `cloudTransitionAnim`（1,550ms）を追加。
+    - 雪天時にカード四隅・上下縁へ霜と樹枝状氷結晶・氷シマーがじわじわ凍り付く `CardSnowFrostOverlay`（2.6s モーション）および上端に雪がこんもり積もっていく `CardSnowFrostEdge`（2.4s モーション）を実装。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherModels.kt` / `JmaWeatherClient.kt` / `WeatherRepository.kt`:
+    - 気象庁防災情報 JSON（`https://www.jma.go.jp/bosai/warning/data/warning/{officeCode}.json`）を並列取得・キャッシュ保存する連携を追加。
+    - 特別警報 ＞ 警報 ＞ 生活密着度の高い注意報（強風・大雨・洪水・大雪・雷・濃霧・乾燥等）の優先度降順でソートし、「解除」ステータスを除外する `parseJmaWarningJson` を実装。
+  - `app/src/main/java/jp/essential/app/feature/weather/WeatherScreen.kt`:
+    - `WeatherGlassCard` に `CardSnowFrostOverlay` と強化版 `CardSnowFrostEdge` を統合。
+    - `WeatherStickyHeader` にスクロール連動の半透明フロストグラデーション帯（空色に溶け込む上端ガラス＋下端透過フェード）を採用。
+    - ヒーロー直下にスワイプ対応の `WeatherAlertsCard`（`HorizontalPager`・相対更新時間・右上丸角警告アイコン・発表者表示・2件以上のとき下部横長ピルインジケーター表示）を実装。
+  - `app/src/test/java/jp/essential/app/feature/weather/JmaWeatherClientTest.kt`:
+    - 優先度ソートと解除フィルタを検証する `parseJmaWarningJsonSortsByPriorityAndFiltersCancelled` を追加。
+- **検証**:
+  - `:app:assembleDebug :app:testDebugUnitTest --tests "jp.essential.app.feature.weather.*" -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 41s**（全テスト PASS）。
+  - APK SHA-256 (`app-x86_64-debug.apk`): `43E9C44FA8F06FDCD394403142BE4B4D224DB7411EC07D55B557FFB24E9EDA14`。
+## 追補126 (2027-01-01): ベータ版のバージョニング運用ルールを更新（`0.9.4 → 0.9.5 → 0.9.6.beta1 → 0.9.6.beta2 → 0.9.6.beta3 → 0.9.7`）
+- **新ルール**:
+  - 正式版（例: `0.9.5`）の次のベータ版は、次のマイナー/パッチ番号を使った `0.9.6.beta1` → `0.9.6.beta2` → `0.9.6.beta3` として配信し、その次の正式版は `0.9.7` とする。
+  - GitHub Release 側のタグ・タイトルは既存規約通り `v0.9.6-beta.1` / `Essential v0.9.6.β1 (Beta)`、アプリ内表示・説明文は `0.9.6.beta1` 表記。
+- **検証**:
+  - `app/src/main/java/jp/essential/app/update/UpdatePolicy.kt` の `ParsedAppVersion.compareTo` が `0.9.4 < 0.9.5 < 0.9.6.beta1 < 0.9.6.beta2 < 0.9.6.beta3 < 0.9.7` を完全サポートしていることを確認し、コメントと `app/src/test/java/jp/essential/app/update/UpdatePolicyTest.kt` に新順序の回帰テストを追加。
+  - `:app:testDebugUnitTest --tests "jp.essential.app.update.UpdatePolicyTest" -PDEV_ABI=x86_64` → **BUILD SUCCESSFUL in 15s**（全 PASS）。
+## 追補127 (2027-01-01): Essential 0.9.6.beta1（versionCode=58, versionName="0.9.6-beta.1", tag=v0.9.6-beta.1）公開
+- **バージョン**: `versionCode = 58`, `versionName = "0.9.6-beta.1"`（新ベータ運用初弾・タグ `v0.9.6-beta.1` / GitHub タイトル `Essential v0.9.6.β1 (Beta)` / アプリ内表示 `0.9.6.beta1`）
+- **主な含まれる変更（追補122〜126）**:
+  - 天気ウィジェット太陽背景の不自然な輪郭線・巻雲曲線を撤去し、多層 `RadialGradient` へ刷新
+  - 晴れ以外（雨・霧雨・にわか雨・雷雨・曇り・霧・雪）のリアリティ強化（2段階自己遮蔽＋パウダー散乱立体雲・極細雨糸＆雨カーテン・ガラスカード屈折水滴＆流下・144粒3層雪・切替時の雲ドリフト展開モーション）
+  - 雪天時のカード四隅霜・樹枝状氷結晶＆上端積雪の凍り付きモーション
+  - 下スクロール時の地名周り半透明フロストヘッダー描画
+  - 気象庁防災情報 JSON 連携による警報・注意報カード（優先度順ソート・横スワイプ切替・複数時下部ピルインジケーター）
+  - 天気起動時の「昼→夕方」二度ロード現象を根本修正（常に現在の現地時刻基準・起動モーション再発火防止）
+  - 新ベータ運用（`0.9.5 → 0.9.6.beta1 → ... → 0.9.7`）の回帰テスト追加
+- **検証**: `:app:testDebugUnitTest -PDEV_ABI=x86_64` 全 PASS（35s）。

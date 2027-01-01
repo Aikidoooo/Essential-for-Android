@@ -22,7 +22,7 @@ internal data class ParsedAppVersion(
         if (major != other.major) return major.compareTo(other.major)
         if (minor != other.minor) return minor.compareTo(other.minor)
         if (patch != other.patch) return patch.compareTo(other.patch)
-        // 要件: 0.9.0 → 0.9.0.beta1 → 0.9.0.beta2 → 0.9.1 の順で新旧を判定する。
+        // 要件: 0.9.4 → 0.9.5 → 0.9.6.beta1 → 0.9.6.beta2 → 0.9.6.beta3 → 0.9.7 の順（旧 0.9.0 → 0.9.0.beta1 も互換維持）で新旧を判定する。
         return (beta ?: 0).compareTo(other.beta ?: 0)
     }
 }

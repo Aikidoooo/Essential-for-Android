@@ -159,6 +159,92 @@ internal fun findNearestJmaOfficeCode(latitude: Double, longitude: Double): Stri
     }.officeCode
 }
 
+/** 気象庁の警報・注意報コード（2桁）を名称・重要度・生活密着優先度へ変換する。 */
+internal data class JmaWarningMeta(
+    val title: String,
+    val severity: WeatherAlertSeverity,
+    val priority: Int,
+)
+
+internal fun resolveJmaWarningMeta(code: String): JmaWarningMeta? = when (code.trim()) {
+    // 特別警報（最優先）
+    "33" -> JmaWarningMeta("大雨特別警報", WeatherAlertSeverity.Emergency, 1090)
+    "35" -> JmaWarningMeta("暴風特別警報", WeatherAlertSeverity.Emergency, 1085)
+    "32" -> JmaWarningMeta("暴風雪特別警報", WeatherAlertSeverity.Emergency, 1080)
+    "38" -> JmaWarningMeta("大雪特別警報", WeatherAlertSeverity.Emergency, 1075)
+    "36" -> JmaWarningMeta("高潮特別警報", WeatherAlertSeverity.Emergency, 1070)
+    "37" -> JmaWarningMeta("波浪特別警報", WeatherAlertSeverity.Emergency, 1065)
+    // 警報
+    "03" -> JmaWarningMeta("大雨警報", WeatherAlertSeverity.Warning, 590)
+    "04" -> JmaWarningMeta("洪水警報", WeatherAlertSeverity.Warning, 585)
+    "05" -> JmaWarningMeta("暴風警報", WeatherAlertSeverity.Warning, 580)
+    "02" -> JmaWarningMeta("暴風雪警報", WeatherAlertSeverity.Warning, 575)
+    "06" -> JmaWarningMeta("大雪警報", WeatherAlertSeverity.Warning, 570)
+    "08" -> JmaWarningMeta("高潮警報", WeatherAlertSeverity.Warning, 560)
+    "07" -> JmaWarningMeta("波浪警報", WeatherAlertSeverity.Warning, 555)
+    // 注意報（生活・外出への身近な影響が大きい順）
+    "15" -> JmaWarningMeta("強風注意報", WeatherAlertSeverity.Advisory, 190)
+    "10" -> JmaWarningMeta("大雨注意報", WeatherAlertSeverity.Advisory, 188)
+    "18" -> JmaWarningMeta("洪水注意報", WeatherAlertSeverity.Advisory, 185)
+    "12" -> JmaWarningMeta("大雪注意報", WeatherAlertSeverity.Advisory, 182)
+    "13" -> JmaWarningMeta("風雪注意報", WeatherAlertSeverity.Advisory, 180)
+    "14" -> JmaWarningMeta("雷注意報", WeatherAlertSeverity.Advisory, 175)
+    "20" -> JmaWarningMeta("濃霧注意報", WeatherAlertSeverity.Advisory, 165)
+    "21" -> JmaWarningMeta("乾燥注意報", WeatherAlertSeverity.Advisory, 160)
+    "23" -> JmaWarningMeta("低温注意報", WeatherAlertSeverity.Advisory, 155)
+    "24" -> JmaWarningMeta("霜注意報", WeatherAlertSeverity.Advisory, 152)
+    "22" -> JmaWarningMeta("なだれ注意報", WeatherAlertSeverity.Advisory, 150)
+    "25" -> JmaWarningMeta("着氷注意報", WeatherAlertSeverity.Advisory, 148)
+    "26" -> JmaWarningMeta("着雪注意報", WeatherAlertSeverity.Advisory, 146)
+    "17" -> JmaWarningMeta("融雪注意報", WeatherAlertSeverity.Advisory, 144)
+    "16" -> JmaWarningMeta("波浪注意報", WeatherAlertSeverity.Advisory, 135)
+    "19" -> JmaWarningMeta("高潮注意報", WeatherAlertSeverity.Advisory, 132)
+    else -> null
+}
+
+/**
+ * 気象庁防災情報 JSON（`https://www.jma.go.jp/bosai/warning/data/warning/{officeCode}.json`）を解析し、
+ * 現在発表中（発表・継続）の警報・注意報を優先度降順で返す。
+ */
+internal fun parseJmaWarningJson(rawJson: String): List<WeatherAlertItem> {
+    val root = runCatching { WeatherJsonParser.parseObject(rawJson) }.getOrNull() ?: return emptyList()
+    val reportDatetime = (root["reportDatetime"] as? String).orEmpty()
+    val publisher = (root["publishingOffice"] as? String)?.ifBlank { "気象庁" } ?: "気象庁"
+    val headline = (root["headlineText"] as? String).orEmpty().trim()
+    val areaTypes = root["areaTypes"] as? List<*> ?: return emptyList()
+
+    val foundByCode = linkedMapOf<String, WeatherAlertItem>()
+    for (areaTypeAny in areaTypes) {
+        val areaType = areaTypeAny as? Map<*, *> ?: continue
+        val areas = areaType["areas"] as? List<*> ?: continue
+        for (areaAny in areas) {
+            val area = areaAny as? Map<*, *> ?: continue
+            val warnings = area["warnings"] as? List<*> ?: continue
+            for (warnAny in warnings) {
+                val warn = warnAny as? Map<*, *> ?: continue
+                val status = (warn["status"] as? String).orEmpty()
+                if (status != "発表" && status != "継続") continue
+                val code = (warn["code"] as? String).orEmpty().trim()
+                if (code.isEmpty() || foundByCode.containsKey(code)) continue
+                val meta = resolveJmaWarningMeta(code) ?: continue
+                val description = headline.ifBlank {
+                    "${meta.title}が発表されています。最新の気象情報にご注意ください。"
+                }
+                foundByCode[code] = WeatherAlertItem(
+                    code = code,
+                    title = meta.title,
+                    severity = meta.severity,
+                    priority = meta.priority,
+                    reportDatetimeIso = reportDatetime,
+                    description = description,
+                    publisher = publisher,
+                )
+            }
+        }
+    }
+    return foundByCode.values.sortedWith(compareByDescending<WeatherAlertItem> { it.priority }.thenBy { it.code })
+}
+
 /** 指定座標に最も近いアメダス観測所IDを返す（気温・風・気圧の観測局を優先）。 */
 internal fun findNearestAmedasStation(
     latitude: Double,

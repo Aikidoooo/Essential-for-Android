@@ -51,8 +51,8 @@ android {
         applicationId = "jp.essential.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 57
-        versionName = "0.9.5"
+        versionCode = 58
+        versionName = "0.9.6-beta.1"
         buildConfigField("boolean", "IS_XIAOMI_PACKAGE", hyperOsPackage.toString())
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "ACCOUNT_ORIGIN", "\"$accountOrigin\"")

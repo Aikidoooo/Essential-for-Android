@@ -381,32 +381,38 @@ private fun EssentialApp(
     var destination by remember {
         mutableStateOf(if (initialSetupRequired) Destination.Profile else Destination.Home)
     }
-    // 天気タブへ初回移動した瞬間から現在天候の 3D 背景がその場で溶け込むよう、キャッシュを事前反映する。
-    LaunchedEffect(context) {
-        val cachedState = withContext(Dispatchers.IO) {
-            runCatching {
-                val repo = jp.essential.app.feature.weather.WeatherRepository(context)
-                val city = repo.loadSelectedCity()
-                val snap = repo.loadCachedSnapshot(city) ?: return@runCatching null
-                val currentMin = jp.essential.app.feature.weather.parseMinutesOfDay(snap.currentTimeIso)
-                    ?: java.time.LocalTime.now().let { it.hour * 60 + it.minute }
-                val sunriseMin = jp.essential.app.feature.weather.parseMinutesOfDay(snap.sunriseIso)
-                val sunsetMin = jp.essential.app.feature.weather.parseMinutesOfDay(snap.sunsetIso)
-                val tod = jp.essential.app.feature.weather.resolveSkyTimeOfDay(
-                    currentMin, sunriseMin, sunsetMin, snap.isDay,
+    val scope = rememberCoroutineScope()
+    // 天気タブへ移動した瞬間から現在時刻・現在天候の 3D 背景がその場で溶け込むよう、
+    // 起動時・バックグラウンド復帰時・天気タブ切替時にキャッシュを現在時刻ベースで事前反映する。
+    val syncWeatherBackdropNow: () -> Unit = {
+        // まず IO 待ちゼロで現在時刻基準の時間帯・天候へ即座に同期し、最初の 1 フレーム目から古い昼表示を防ぐ。
+        jp.essential.app.feature.weather.WeatherBackdropState.refreshTimeNow()
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val repo = jp.essential.app.feature.weather.WeatherRepository(context)
+                    val city = repo.loadSelectedCity()
+                    city to repo.loadCachedSnapshot(city)
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                jp.essential.app.feature.weather.WeatherBackdropState.syncFromSnapshot(
+                    snapshot = loaded.second,
+                    city = loaded.first,
                 )
-                Triple(snap.condition, tod, jp.essential.app.feature.weather.resolveWeatherSkyPalette(snap.condition, tod))
-            }.getOrNull()
-        }
-        if (cachedState != null) {
-            jp.essential.app.feature.weather.WeatherBackdropState.update(
-                cachedState.first,
-                cachedState.second,
-                cachedState.third,
-            )
+            } else {
+                jp.essential.app.feature.weather.WeatherBackdropState.refreshTimeNow()
+            }
         }
     }
-    val scope = rememberCoroutineScope()
+    LaunchedEffect(context) {
+        syncWeatherBackdropNow()
+    }
+    LaunchedEffect(destination) {
+        if (destination == Destination.Weather) {
+            syncWeatherBackdropNow()
+        }
+    }
     val tabMotion = remember { TabMotionState(destination.ordinal, maxPage = Destination.entries.lastIndex) }
     val tabMotionCycles = remember { mutableStateMapOf(destination to 1L) }
     val tabEntryDirections = remember { mutableStateMapOf(destination to 0) }
@@ -421,6 +427,7 @@ private fun EssentialApp(
                     val activeDestination = currentDestination
                     tabEntryDirections[activeDestination] = 0
                     tabMotionCycles[activeDestination] = (tabMotionCycles[activeDestination] ?: 0L) + 1L
+                    syncWeatherBackdropNow()
                     stopped = false
                 }
                 else -> Unit

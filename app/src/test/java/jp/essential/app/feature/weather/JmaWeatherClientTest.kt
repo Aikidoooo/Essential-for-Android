@@ -125,4 +125,40 @@ class JmaWeatherClientTest {
         assertEquals(3.0, merged.uvIndexMax, 0.001)
         assertEquals(53, merged.airQuality?.usAqi)
     }
+
+    @Test
+    fun parseJmaWarningJsonSortsByPriorityAndFiltersCancelled() {
+        val sample = """
+            {
+              "reportDatetime": "2027-01-01T15:00:00+09:00",
+              "publishingOffice": "気象庁",
+              "headlineText": "東京地方では、１日夜遅くまで強風に注意してください。",
+              "areaTypes": [
+                {
+                  "areas": [
+                    {
+                      "code": "130010",
+                      "warnings": [
+                        {"code": "21", "status": "継続"},
+                        {"code": "15", "status": "発表"},
+                        {"code": "16", "status": "解除"},
+                        {"code": "05", "status": "発表"}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val alerts = parseJmaWarningJson(sample)
+        assertEquals(3, alerts.size)
+        // 優先度順: 暴風警報(580) > 強風注意報(190) > 乾燥注意報(160)、解除(16)は除外
+        assertEquals("暴風警報", alerts[0].title)
+        assertEquals(WeatherAlertSeverity.Warning, alerts[0].severity)
+        assertEquals("強風注意報", alerts[1].title)
+        assertEquals("乾燥注意報", alerts[2].title)
+        assertEquals("気象庁", alerts[0].publisher)
+        assertEquals("東京地方では、１日夜遅くまで強風に注意してください。", alerts[1].description)
+    }
 }

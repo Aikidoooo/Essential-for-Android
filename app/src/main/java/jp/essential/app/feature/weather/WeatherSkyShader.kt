@@ -95,10 +95,15 @@ internal object WeatherSkyShader {
         float cloudNear(float2 uv, float depthScale, float speed, float timeOffset, float coverage) {
             float2 p = float2((uv.x - 0.5) * depthScale * 1.9, (uv.y + uCloudHeightBias) * depthScale * 1.7);
             p.x += uTime * speed + timeOffset + uCloudEntranceOffset * 1.35;
-            float w1 = fbm3(p * 0.62 + float2(uTime * speed * 0.18, 1.4)) - 0.5;
-            float w2 = fbm3(p * 0.62 + float2(-2.3, uTime * speed * 0.14 + 0.8)) - 0.5;
-            float base = fbm4(p + float2(w1 * 1.55, w2 * 1.25));
-            return smoothstep(coverage, coverage + 0.42, base);
+            float w1 = fbm3(p * 0.58 + float2(uTime * speed * 0.16, 1.4)) - 0.5;
+            float w2 = fbm3(p * 0.58 + float2(-2.3, uTime * speed * 0.12 + 0.8)) - 0.5;
+            float2 warped = p + float2(w1 * 1.55, w2 * 1.25);
+            float base = fbm4(warped);
+            // 積雲・層積雲のふっくらした丸い雲塊（billow）と繊細な縁のほつれを合成
+            float billow = 1.0 - abs(organicWave(warped * 1.32 + float2(0.8, -0.5)));
+            float wispy = fbm3(warped * 2.35 + float2(uTime * speed * 0.24, -1.2));
+            float sculpted = base * 0.72 + billow * 0.17 + wispy * 0.11;
+            return smoothstep(coverage, coverage + 0.39, sculpted);
         }
 
         float cloudFar(float2 uv, float depthScale, float speed, float timeOffset, float coverage) {
@@ -246,23 +251,29 @@ internal object WeatherSkyShader {
                 float3 farColor = mix(uCloudShadow, uCloudLit, 0.36 + farVertical * 0.38);
                 sky = mix(sky, farColor, clamp(dFar * layerFade * uCloudDensity * 0.56, 0.0, 0.90));
 
-                // 近景・主役層（4オクターブ＋3段階自己遮蔽）
-                float covNear = mix(0.72, 0.18, uCloudCoverage);
+                // 近景・主役層（5オクターブ＋2段階自己遮蔽＋パウダー散乱＋雲底の重厚な陰影）
+                float covNear = mix(0.72, 0.16, uCloudCoverage);
                 float dNear = cloudNear(perspUv, 1.85, 0.28, 11.4, covNear);
-                float dNearLit = cloudFar(perspUv + lightDir * 1.6, 1.85, 0.28, 11.4, covNear);
+                float dNearClose = cloudFar(perspUv + lightDir * 0.88, 1.85, 0.28, 11.4, covNear);
+                float dNearFar = cloudFar(perspUv + lightDir * 2.10, 1.85, 0.28, 11.4, covNear);
 
-                float litDiff = (dNear - dNearLit) * 1.45;
-                float selfShadow = clamp(0.28 + litDiff + smoothstep(0.36, -0.02, uv.y) * 0.34, 0.10, 0.96);
-                float rimLight = exp(-sunDist * 4.4) * (1.0 - dNear * 0.72) * smoothstep(0.08, 0.65, dNear) * uSunIntensity;
-                float moonRimLight = exp(-moonDist * 4.6) * (1.0 - dNear * 0.68) * smoothstep(0.08, 0.66, dNear) * uMoonIntensity;
+                float litDiff = (dNear - (dNearClose * 0.58 + dNearFar * 0.42)) * 2.15;
+                // 雲の薄い縁に光が柔らかく透ける Beer-Lambert 風パウダー効果
+                float powder = (1.0 - exp(-dNear * 2.8)) * exp(-dNearFar * 1.35) * 0.34;
+                float cloudBellyShadow = smoothstep(0.14, 0.56, uv.y) * smoothstep(0.28, 0.86, dNear) * 0.28;
+                float selfShadow = clamp(0.22 + litDiff + powder + smoothstep(0.36, -0.02, uv.y) * 0.34 - cloudBellyShadow, 0.05, 0.98);
+                float rimLight = exp(-sunDist * 4.2) * (1.0 - dNear * 0.68) * smoothstep(0.06, 0.68, dNear) * uSunIntensity;
+                float moonRimLight = exp(-moonDist * 4.5) * (1.0 - dNear * 0.66) * smoothstep(0.06, 0.68, dNear) * uMoonIntensity;
                 float3 nearColor = mix(uCloudShadow, uCloudLit, selfShadow);
-                nearColor += uSunColor * rimLight * 0.42;
-                nearColor += float3(0.76, 0.86, 1.0) * moonRimLight * 0.34;
+                nearColor += uSunColor * rimLight * 0.48;
+                nearColor += float3(0.76, 0.86, 1.0) * moonRimLight * 0.36;
 
-                // 朝夕のマジックアワー下面照光（雲の腹が茜〜琥珀に燃える）
+                // 朝夕のマジックアワー下面＆斜面照光（雲の縁が桃〜ラベンダー〜茜に染まる）
                 if (uTwilightStrength > 0.001) {
-                    float underLit = smoothstep(0.10, 0.42, uv.y) * (1.0 - selfShadow * 0.72) * dNear;
-                    nearColor += float3(1.0, 0.56, 0.36) * underLit * uTwilightStrength * 0.28;
+                    float underLit = smoothstep(0.08, 0.44, uv.y) * (1.0 - selfShadow * 0.65) * dNear;
+                    float crestPink = smoothstep(0.42, 0.92, selfShadow) * dNear;
+                    nearColor += float3(1.0, 0.56, 0.38) * underLit * uTwilightStrength * 0.26;
+                    nearColor += float3(0.95, 0.68, 0.78) * crestPink * uTwilightStrength * 0.22;
                 }
 
                 // 落雷時の雲内部散乱（暗黒積乱雲の凹凸と縁が青白く透過発光）

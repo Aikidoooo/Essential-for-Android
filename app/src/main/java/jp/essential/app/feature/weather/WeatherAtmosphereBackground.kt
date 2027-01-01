@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -64,10 +65,15 @@ data class WeatherSkyPalette(
  * これにより、他タブから天気タブへ移動する際も 3D 背景が横スライドせず、その場で滑らかに溶け込む。
  */
 object WeatherBackdropState {
+    private fun initialTimeOfDay(): SkyTimeOfDay {
+        val nowMin = resolveCurrentLocalMinutes(null)
+        return resolveSkyTimeOfDay(nowMin, null, null, nowMin in 360..1079)
+    }
+
     var condition by mutableStateOf(WeatherCondition.Clear)
-    var timeOfDay by mutableStateOf(SkyTimeOfDay.Night)
+    var timeOfDay by mutableStateOf(initialTimeOfDay())
     var palette by mutableStateOf(
-        resolveWeatherSkyPalette(WeatherCondition.Clear, SkyTimeOfDay.Night),
+        resolveWeatherSkyPalette(WeatherCondition.Clear, initialTimeOfDay()),
     )
     var celestialAlpha by mutableStateOf(1f)
     var moonAgeDays by mutableStateOf(computeMoonPhaseInfo(System.currentTimeMillis()).ageDays)
@@ -79,6 +85,48 @@ object WeatherBackdropState {
         this.condition = condition
         this.timeOfDay = timeOfDay
         this.palette = palette
+    }
+
+    private var lastSnapshot: WeatherSnapshot? = null
+    private var lastCity: WeatherCity? = null
+
+    /** キャッシュや最新スナップショットを「現在の現地時刻」基準で背景ステートへ一括反映する。 */
+    fun syncFromSnapshot(
+        snapshot: WeatherSnapshot?,
+        city: WeatherCity? = snapshot?.city,
+        nowEpochMillis: Long = System.currentTimeMillis(),
+    ) {
+        if (snapshot != null) lastSnapshot = snapshot
+        if (city != null) lastCity = city
+        val activeSnap = snapshot ?: lastSnapshot
+        val activeCity = city ?: lastCity
+        val currentMin = resolveCurrentLocalMinutes(activeSnap?.utcOffsetSeconds, nowEpochMillis)
+        val sunriseMin = parseMinutesOfDay(activeSnap?.sunriseIso.orEmpty())
+        val sunsetMin = parseMinutesOfDay(activeSnap?.sunsetIso.orEmpty())
+        val resolvedTod = activeSnap?.resolveSkyTimeOfDayNow(nowEpochMillis)
+            ?: resolveSkyTimeOfDay(currentMin, sunriseMin, sunsetMin, currentMin in 360..1079)
+        val resolvedCond = activeSnap?.resolvedCondition(nowEpochMillis) ?: condition
+        val resolvedPalette = resolveWeatherSkyPalette(resolvedCond, resolvedTod)
+        val (dayProg, nightProg) = computeCelestialProgress(currentMin, sunriseMin, sunsetMin, resolvedTod)
+        val moonInfo = computeMoonPhaseInfo(
+            epochMillis = nowEpochMillis,
+            nowMinutesOfDay = currentMin,
+            latitude = activeCity?.latitude ?: 35.6762,
+            longitude = activeCity?.longitude ?: 139.6503,
+            utcOffsetSeconds = activeSnap?.utcOffsetSeconds,
+        )
+        condition = resolvedCond
+        timeOfDay = resolvedTod
+        palette = resolvedPalette
+        dayProgress = dayProg
+        nightProgress = nightProg
+        moonAgeDays = moonInfo.ageDays
+        isSouthernHemisphere = moonInfo.isSouthernHemisphere
+    }
+
+    /** 保持中のスナップショットを用いて、IO 待ちなしで即座に現在時刻基準の時間帯・天候へ更新する。 */
+    fun refreshTimeNow(nowEpochMillis: Long = System.currentTimeMillis()) {
+        syncFromSnapshot(snapshot = lastSnapshot, city = lastCity, nowEpochMillis = nowEpochMillis)
     }
 }
 
@@ -590,9 +638,11 @@ internal fun WeatherAtmosphereBackground(
 
     // Xiaomi 天気アプリ起動時のように、左下（温度の左上あたり）から太陽・月が円弧を描いて出現し、
     // 太陽・月が収束するころから雲が従来の約 1/3 の速度でゆったり浮かび上がる起動モーション。
+    // タブを開いた瞬間（motionEnabled の遷移）にのみ 1 回再生し、API 応答による condition / timeOfDay の
+    // 微調整で最初からやり直される（二度ロードに見える）現象を防止する。
     // テスト静止画（overridePhase != null）では即座に 1f として既存描画検証との互換を維持する。
     val entranceAnim = remember { androidx.compose.animation.core.Animatable(if (overridePhase != null) 1f else 0f) }
-    androidx.compose.runtime.LaunchedEffect(motionEnabled, condition, timeOfDay, overridePhase) {
+    androidx.compose.runtime.LaunchedEffect(motionEnabled, overridePhase) {
         if (overridePhase != null) {
             entranceAnim.snapTo(1f)
         } else if (motionEnabled) {
@@ -607,6 +657,30 @@ internal fun WeatherAtmosphereBackground(
         } else {
             entranceAnim.snapTo(0f)
         }
+    }
+
+    // 天候や時間帯が切り替わった際、太陽・月の起動モーションはリセットせずに
+    // 雲だけが風に運ばれるように横から滑らかに流れ込み展開する切替モーション。
+    val cloudTransitionAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+    var prevCloudKey by remember { mutableStateOf<Pair<WeatherCondition, SkyTimeOfDay>?>(null) }
+    androidx.compose.runtime.LaunchedEffect(condition, timeOfDay, motionEnabled, overridePhase) {
+        val currentKey = condition to timeOfDay
+        if (overridePhase != null || !motionEnabled) {
+            prevCloudKey = currentKey
+            cloudTransitionAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (prevCloudKey != null && prevCloudKey != currentKey) {
+            cloudTransitionAnim.snapTo(0f)
+            cloudTransitionAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = 1550,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                ),
+            )
+        }
+        prevCloudKey = currentKey
     }
 
     val skyShader = remember {
@@ -684,28 +758,28 @@ internal fun WeatherAtmosphereBackground(
         }
     }
 
-    // 3層奥行き雪嵐（112粒）
+    // 3層奥行き雪嵐（144粒: 遠景の極小粉雪・中景の柔らかなボケ雪片・近景のソフト雪片＋繊細結晶）
     val snowflakes = remember {
-        List(112) { i ->
+        List(144) { i ->
             val layer = when {
-                i < 52 -> 0
-                i < 94 -> 1
+                i < 72 -> 0
+                i < 124 -> 1
                 else -> 2
             }
             SnowSeed(
                 x = hashFloat(i * 53 + 3),
                 phaseOffset = hashFloat(i * 59 + 11),
                 speed = when (layer) {
-                    0 -> 3.0f + hashFloat(i * 61) * 1.2f
-                    1 -> 5.4f + hashFloat(i * 67) * 1.8f
-                    else -> 8.2f + hashFloat(i * 71) * 2.2f
+                    0 -> 2.4f + hashFloat(i * 61) * 1.1f
+                    1 -> 4.3f + hashFloat(i * 67) * 1.5f
+                    else -> 6.6f + hashFloat(i * 71) * 1.9f
                 },
                 radiusFraction = when (layer) {
-                    0 -> 0.0055f + hashFloat(i * 73) * 0.003f
-                    1 -> 0.0095f + hashFloat(i * 79) * 0.0045f
-                    else -> 0.0175f + hashFloat(i * 83) * 0.0065f
+                    0 -> 0.0040f + hashFloat(i * 73) * 0.0024f
+                    1 -> 0.0076f + hashFloat(i * 79) * 0.0038f
+                    else -> 0.0135f + hashFloat(i * 83) * 0.0052f
                 },
-                swayAmplitude = 0.018f + hashFloat(i * 89) * 0.028f,
+                swayAmplitude = 0.022f + hashFloat(i * 89) * 0.032f,
                 layer = layer,
                 spinOffset = hashFloat(i * 97) * 360f,
             )
@@ -773,8 +847,9 @@ internal fun WeatherAtmosphereBackground(
         val cloudRaw = ((entrance - 0.24f) / 0.76f).coerceIn(0f, 1f)
         val cloudInv = 1f - cloudRaw
         val cloudEase = 1f - cloudInv * cloudInv * cloudInv
-        val cloudReveal = cloudEase
-        val cloudEntranceOffset = -(1f - cloudEase) * 0.62f
+        val cloudTrans = if (overridePhase != null) 1f else cloudTransitionAnim.value.coerceIn(0f, 1f)
+        val cloudReveal = cloudEase * (0.38f + 0.62f * cloudTrans)
+        val cloudEntranceOffset = -(1f - cloudEase) * 0.62f - (1f - cloudTrans) * 0.48f
 
         val (lightningIntensity, lightningX, lightningY) = computeLightningState(t, isThunder)
         onLightningFlash?.invoke(lightningIntensity)
@@ -978,19 +1053,38 @@ internal fun WeatherAtmosphereBackground(
             drawLine(core, b2[0], b2[1], 1.4f, StrokeCap.Round)
         }
 
-        // 5) 3層遠近モーションブラー雨筋（霧雨・にわか雨・雨・雷雨を個別に表現）
+        // 5) 3層遠近モーションブラー雨糸（Xiaomi 実写雨準拠の極細・繊細な雨糸＋遠景の雨カーテン）
         if (isRain) {
             val isDrizzle = condition == WeatherCondition.Drizzle
+            // 遠景の淡い雨カーテン（空気の湿り気と奥行きを演出）
+            val curtainAlpha = when (condition) {
+                WeatherCondition.Thunderstorm -> 0.11f
+                WeatherCondition.Rain -> 0.09f
+                WeatherCondition.Showers -> 0.07f
+                else -> 0.05f
+            }
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0.0f to Color(0xFFA8C6E8).copy(alpha = curtainAlpha),
+                    0.48f to Color(0xFFC8E0F8).copy(alpha = curtainAlpha * 0.55f),
+                    1.0f to Color.Transparent,
+                ),
+            )
+
             val densityFactor = when (condition) {
-                WeatherCondition.Drizzle -> 0.56f
+                WeatherCondition.Drizzle -> 0.60f
                 WeatherCondition.Thunderstorm -> 1.0f
-                WeatherCondition.Showers -> 0.80f
-                else -> 0.92f
+                WeatherCondition.Showers -> 0.82f
+                else -> 0.94f
             }
             val visibleCount = (raindrops.size * densityFactor).toInt()
-            val slantX = if (isDrizzle) -0.08f else if (condition == WeatherCondition.Thunderstorm) -0.20f else -0.17f
-            val speedMul = if (isDrizzle) 0.52f else if (condition == WeatherCondition.Thunderstorm) 1.15f else 1.0f
-            val lengthMul = if (isDrizzle) 0.50f else 1.0f
+            val slantX = when (condition) {
+                WeatherCondition.Drizzle -> -0.045f
+                WeatherCondition.Thunderstorm -> -0.115f
+                else -> -0.065f
+            }
+            val speedMul = if (isDrizzle) 0.55f else if (condition == WeatherCondition.Thunderstorm) 1.18f else 0.96f
+            val lengthMul = if (isDrizzle) 0.52f else 0.92f
             val flashBoost = 1f + lightningIntensity * 0.55f
             for (i in 0 until visibleCount) {
                 val drop = raindrops[i]
@@ -1001,19 +1095,25 @@ internal fun WeatherAtmosphereBackground(
                 val len = h * drop.lengthFraction * lengthMul
                 val tailX = wrappedX - len * slantX
                 val tailY = headY - len
+                // 画面下部へ向かうほど自然に溶ける減衰カーブ
+                val depthFade = (1f - (progress * progress * 0.35f)).coerceIn(0.45f, 1f)
                 val alpha = (when (drop.layer) {
-                    0 -> if (isDrizzle) 0.16f else 0.22f
-                    1 -> if (isDrizzle) 0.28f else 0.42f
-                    else -> if (isDrizzle) 0.40f else 0.64f
-                } * flashBoost).coerceAtMost(0.95f)
+                    0 -> if (isDrizzle) 0.13f else 0.18f
+                    1 -> if (isDrizzle) 0.22f else 0.34f
+                    else -> if (isDrizzle) 0.32f else 0.54f
+                } * depthFade * flashBoost).coerceAtMost(0.88f)
                 val width = when (drop.layer) {
-                    0 -> if (isDrizzle) 1.0f else 1.5f
-                    1 -> if (isDrizzle) 1.4f else 2.4f
-                    else -> if (isDrizzle) 1.9f else 3.4f
+                    0 -> if (isDrizzle) 0.75f else 0.95f
+                    1 -> if (isDrizzle) 1.05f else 1.45f
+                    else -> if (isDrizzle) 1.40f else 2.05f
                 }
                 drawLine(
                     brush = Brush.linearGradient(
-                        colors = listOf(Color.Transparent, Color(0xFFD8EEFF).copy(alpha = alpha * 0.45f), Color.White.copy(alpha = alpha)),
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0xFFCDE6FF).copy(alpha = alpha * 0.38f),
+                            Color.White.copy(alpha = alpha),
+                        ),
                         start = Offset(tailX, tailY),
                         end = Offset(wrappedX, headY),
                     ),
@@ -1022,26 +1122,39 @@ internal fun WeatherAtmosphereBackground(
                     strokeWidth = width,
                     cap = StrokeCap.Round,
                 )
+                // 近景雨糸の先端に微細な水滴ハイライトを添える
+                if (drop.layer == 2 && !isDrizzle) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = alpha * 0.75f),
+                        radius = width * 0.62f,
+                        center = Offset(wrappedX, headY),
+                    )
+                }
             }
         }
 
-        // 6) 3層奥行き雪嵐（遠景粉雪・中景ボケ玉・近景の回転樹枝状デンドライト結晶）
+        // 6) 3層奥行き雪（遠景の極小粉雪・中景の柔らかなボケ玉・近景の緩やかに舞う結晶）
         if (isSnow) {
             snowflakes.forEach { flake ->
                 val progress = (t * flake.speed + flake.phaseOffset) % 1f
                 val y = -h * 0.06f + progress * (h * 1.12f)
-                val sway = sin(progress * 4f * PI.toFloat() + flake.phaseOffset * 10f) * w * flake.swayAmplitude
-                val x = w * flake.x + sway
+                val windDrift = -progress * w * (0.08f + flake.layer * 0.05f)
+                val sway = sin(progress * 4.5f * PI.toFloat() + flake.phaseOffset * 10f) * w * flake.swayAmplitude
+                val rawX = w * flake.x + sway + windDrift
+                val x = ((rawX % w) + w) % w
                 val r = w * flake.radiusFraction
+                // 画面最下部に向かって自然に溶け込むアルファ制御
+                val edgeFade = smoothstep(0f, 0.08f, progress) * (1f - smoothstep(0.86f, 1f, progress))
                 if (flake.layer == 2) {
-                    rotate(degrees = flake.spinOffset + progress * 240f, pivot = Offset(x, y)) {
+                    rotate(degrees = flake.spinOffset + progress * 180f, pivot = Offset(x, y)) {
                         drawRect.set(x - r, y - r, x + r, y + r)
-                        spritePaint.alpha = 245
+                        spritePaint.alpha = (210f * edgeFade).toInt().coerceIn(0, 255)
                         native.drawBitmap(crystalSprite, null, drawRect, spritePaint)
                     }
                 } else {
                     drawRect.set(x - r, y - r, x + r, y + r)
-                    spritePaint.alpha = if (flake.layer == 0) 185 else 242
+                    val baseA = if (flake.layer == 0) 155f else 215f
+                    spritePaint.alpha = (baseA * edgeFade).toInt().coerceIn(0, 255)
                     native.drawBitmap(snowSprite, null, drawRect, spritePaint)
                 }
             }
@@ -1094,6 +1207,301 @@ internal fun CardRainSplashEdge(
                 drawCircle(Color(0xFFEBF7FF).copy(alpha = fade * 0.80f), radius = dropR * 0.85f, center = Offset(hitX + spread * 0.85f, -rise * 0.82f))
                 drawCircle(Color.White.copy(alpha = fade * 0.92f), radius = dropR * 0.7f, center = Offset(hitX, -rise * 1.15f))
             }
+        }
+    }
+}
+
+/**
+ * Xiaomi 天気アプリ風の「ガラスカード表面に付着し重力でゆっくり伝い落ちる屈折水滴」オーバーレイ。
+ * 上面の薄い暗影＋下面の白い集光ハイライト＋極小スペキュラ反射で、文字可読性を保ちながらリアルな雨粒を演出する。
+ */
+@Composable
+internal fun CardRainDropletsOverlay(
+    condition: WeatherCondition,
+    modifier: Modifier = Modifier,
+) {
+    val isRain = condition in setOf(WeatherCondition.Drizzle, WeatherCondition.Rain, WeatherCondition.Showers, WeatherCondition.Thunderstorm)
+    if (!isRain) return
+
+    val clock = rememberDecorativePhase(
+        durationMillis = 16_000,
+        enabled = true,
+        frameIntervalMillis = if (lightweightGlass) 66L else 45L,
+    )
+    val staticCount = if (condition == WeatherCondition.Drizzle) 10 else if (condition == WeatherCondition.Thunderstorm) 20 else 15
+    val slidingCount = if (condition == WeatherCondition.Drizzle) 3 else if (condition == WeatherCondition.Thunderstorm) 7 else 5
+
+    Canvas(modifier = modifier) {
+        val t = clock.value
+        val w = size.width
+        val h = size.height
+        if (w < 40f || h < 40f) return@Canvas
+
+        // 1) ガラス表面に付着した微細な静止水滴（縁・下部寄りに上品に分布）
+        for (i in 0 until staticCount) {
+            val rx = hashFloat(i * 131 + 19)
+            val ryRaw = hashFloat(i * 223 + 37)
+            // 下部・左右の縁寄りに多く配置し、中央テキストへの干渉を抑える
+            val yFrac = if (i % 3 == 0) 0.10f + ryRaw * 0.22f else 0.62f + ryRaw * 0.34f
+            val x = w * (0.04f + rx * 0.92f)
+            val y = h * yFrac
+            val r = (1.6f + hashFloat(i * 59 + 11) * 2.6f).dp.toPx()
+            val pulse = 0.72f + 0.28f * sin((t * 2f + hashFloat(i * 41)) * 2f * PI.toFloat())
+            drawGlassDroplet(cx = x, cy = y, rx = r, ry = r * 1.12f, alpha = 0.42f * pulse)
+        }
+
+        // 2) 重力でゆっくり縦に滑り落ちる水滴＋濡れ軌跡
+        for (i in 0 until slidingCount) {
+            val cycle = (t * (0.65f + (i % 3) * 0.22f) + hashFloat(i * 179 + 53)) % 1f
+            // 最初の 72% で加速しながら滑り落ち、残りで自然に消えて上部へ再付着
+            if (cycle < 0.78f) {
+                val u = cycle / 0.78f
+                val eased = u * u * (2.2f - 1.2f * u)
+                val xBase = w * (0.07f + 0.86f * hashFloat(i * 97 + 29))
+                val wobble = sin(u * 5f * PI.toFloat() + i) * 1.8.dp.toPx()
+                val x = xBase + wobble
+                val startY = h * (0.06f + 0.20f * hashFloat(i * 43 + 7))
+                val y = startY + eased * (h - startY - 6.dp.toPx())
+                val fade = smoothstep(0f, 0.12f, u) * (1f - smoothstep(0.78f, 1f, u))
+                val r = (2.3f + (i % 2) * 0.9f).dp.toPx()
+
+                // 細い濡れ軌跡
+                val trailLen = (20f + eased * 34f).dp.toPx().coerceAtMost(y - startY)
+                if (trailLen > 2f) {
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to Color.White.copy(alpha = 0.18f * fade),
+                            startY = y - trailLen,
+                            endY = y,
+                        ),
+                        start = Offset(x, y - trailLen),
+                        end = Offset(x, y),
+                        strokeWidth = r * 0.55f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                drawGlassDroplet(cx = x, cy = y, rx = r, ry = r * 1.38f, alpha = 0.58f * fade)
+            }
+        }
+    }
+}
+
+/** 1粒の屈折水滴（上面の薄い暗影・下面の白い集光ハイライト・右上スペキュラ）を描画する。 */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassDroplet(
+    cx: Float,
+    cy: Float,
+    rx: Float,
+    ry: Float,
+    alpha: Float,
+) {
+    // 下面のドロップシャドウ
+    drawOval(
+        color = Color.Black.copy(alpha = alpha * 0.28f),
+        topLeft = Offset(cx - rx * 0.95f, cy - ry * 0.72f + ry * 0.26f),
+        size = Size(rx * 1.9f, ry * 1.85f),
+    )
+    // 水滴本体（上は暗く、下は透過集光で明るい光学グラデーション）
+    drawOval(
+        brush = Brush.verticalGradient(
+            0.0f to Color(0xFF0A1428).copy(alpha = alpha * 0.34f),
+            0.55f to Color.White.copy(alpha = alpha * 0.12f),
+            1.0f to Color.White.copy(alpha = alpha * 0.78f),
+            startY = cy - ry,
+            endY = cy + ry,
+        ),
+        topLeft = Offset(cx - rx, cy - ry),
+        size = Size(rx * 2f, ry * 2f),
+    )
+    // 上端の極小スペキュラ反射点
+    drawCircle(
+        color = Color.White.copy(alpha = alpha * 0.88f),
+        radius = (rx * 0.30f).coerceAtLeast(0.7f),
+        center = Offset(cx - rx * 0.26f, cy - ry * 0.34f),
+    )
+}
+
+/**
+ * 雪天時にガラスカード表面の四隅・縁へじわじわと霜と氷の結晶が凍り付いて広がるモーションオーバーレイ。
+ * 中央のテキスト可読性を損なわず、四隅の氷結フロスト＋樹枝状の霜ライン＋微細な氷のシマーを描く。
+ */
+@Composable
+internal fun CardSnowFrostOverlay(
+    condition: WeatherCondition,
+    modifier: Modifier = Modifier,
+) {
+    if (condition != WeatherCondition.Snow) return
+
+    val freezeAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(condition) {
+        freezeAnim.snapTo(0f)
+        freezeAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.tween(
+                durationMillis = 2600,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+            ),
+        )
+    }
+    val shimmerClock = rememberDecorativePhase(
+        durationMillis = 12_000,
+        enabled = true,
+        frameIntervalMillis = if (lightweightGlass) 80L else 50L,
+    )
+
+    Canvas(modifier = modifier) {
+        val p = freezeAnim.value.coerceIn(0f, 1f)
+        if (p <= 0.01f) return@Canvas
+        val w = size.width
+        val h = size.height
+        if (w < 40f || h < 40f) return@Canvas
+        val t = shimmerClock.value
+
+        // 1) 四隅から内側へじわじわ広がる半透明の氷結フロスト（ソフトな放射状霜）
+        val cornerRadius = (minOf(w, h) * 0.42f).coerceIn(32.dp.toPx(), 88.dp.toPx()) * (0.35f + 0.65f * p)
+        val corners = listOf(
+            Offset(0f, 0f),
+            Offset(w, 0f),
+            Offset(0f, h),
+            Offset(w, h),
+        )
+        corners.forEachIndexed { idx, c ->
+            val cornerP = smoothstep(idx * 0.06f, 0.72f + idx * 0.06f, p)
+            if (cornerP > 0.01f) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to Color(0xFFEAF7FF).copy(alpha = 0.28f * cornerP),
+                        0.45f to Color(0xFFC8E4FF).copy(alpha = 0.13f * cornerP),
+                        1.0f to Color.Transparent,
+                        center = c,
+                        radius = cornerRadius,
+                    ),
+                    radius = cornerRadius,
+                    center = c,
+                )
+            }
+        }
+
+        // 2) カード上縁・下縁のうっすら凍った氷リム
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.0f to Color(0xFFF2FAFF).copy(alpha = 0.22f * p),
+                0.14f to Color(0xFFD6EEFF).copy(alpha = 0.05f * p),
+                0.28f to Color.Transparent,
+                0.86f to Color.Transparent,
+                1.0f to Color(0xFFD8EEFF).copy(alpha = 0.11f * p),
+            ),
+        )
+
+        // 3) 四隅から伸びる繊細な樹枝状の霜結晶ライン（凍り付きモーション連動）
+        val crystalReach = (minOf(w, h) * 0.22f).coerceIn(18.dp.toPx(), 42.dp.toPx()) * p
+        val strokeW = 0.9.dp.toPx()
+        val cornerDirs = listOf(
+            Pair(Offset(4.dp.toPx(), 4.dp.toPx()), listOf(22f, 45f, 68f)),
+            Pair(Offset(w - 4.dp.toPx(), 4.dp.toPx()), listOf(112f, 135f, 158f)),
+            Pair(Offset(4.dp.toPx(), h - 4.dp.toPx()), listOf(-22f, -45f, -68f)),
+            Pair(Offset(w - 4.dp.toPx(), h - 4.dp.toPx()), listOf(-112f, -135f, -158f)),
+        )
+        cornerDirs.forEachIndexed { cIdx, (origin, angles) ->
+            angles.forEachIndexed { aIdx, deg ->
+                val rad = deg * (PI.toFloat() / 180f)
+                val len = crystalReach * (0.72f + 0.28f * hashFloat(cIdx * 31 + aIdx * 17))
+                val end = Offset(origin.x + cos(rad) * len, origin.y + sin(rad) * len)
+                val alpha = (0.36f * p).coerceIn(0f, 0.42f)
+                drawLine(
+                    brush = Brush.linearGradient(
+                        0f to Color.White.copy(alpha = alpha),
+                        1f to Color.Transparent,
+                        start = origin,
+                        end = end,
+                    ),
+                    start = origin,
+                    end = end,
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                // 中間から左右に伸びる小さな氷の枝
+                val mid = Offset(origin.x + cos(rad) * len * 0.52f, origin.y + sin(rad) * len * 0.52f)
+                val branchLen = len * 0.34f
+                for (sign in listOf(-1f, 1f)) {
+                    val bRad = rad + sign * 0.58f
+                    drawLine(
+                        color = Color(0xFFEAF7FF).copy(alpha = alpha * 0.72f),
+                        start = mid,
+                        end = Offset(mid.x + cos(bRad) * branchLen, mid.y + sin(bRad) * branchLen),
+                        strokeWidth = strokeW * 0.75f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        }
+
+        // 4) 霜の上で微かに瞬く氷のシマー粒
+        for (i in 0 until 8) {
+            val sx = w * (0.06f + 0.88f * hashFloat(i * 73 + 11))
+            val sy = if (i % 2 == 0) h * (0.04f + 0.14f * hashFloat(i * 41 + 5)) else h * (0.84f + 0.12f * hashFloat(i * 47 + 9))
+            val twinkle = (0.5f + 0.5f * sin((t * 3f + hashFloat(i * 29)) * 2f * PI.toFloat())) * p
+            drawCircle(
+                color = Color.White.copy(alpha = 0.48f * twinkle),
+                radius = (1.1f + (i % 2) * 0.6f).dp.toPx(),
+                center = Offset(sx, sy),
+            )
+        }
+    }
+}
+
+/** 雪天時にガラスカード上端へふっくらと積もっていく雪・霜リム（モーション付き）。 */
+@Composable
+internal fun CardSnowFrostEdge(
+    condition: WeatherCondition,
+    modifier: Modifier = Modifier,
+) {
+    if (condition != WeatherCondition.Snow) return
+    val snowBuildAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(condition) {
+        snowBuildAnim.snapTo(0f)
+        snowBuildAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.tween(
+                durationMillis = 2400,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+            ),
+        )
+    }
+    Canvas(modifier = modifier) {
+        val p = snowBuildAnim.value.coerceIn(0f, 1f)
+        if (p <= 0.01f) return@Canvas
+        val w = size.width
+        val y = 1.6.dp.toPx()
+        // ベースとなる柔らかい積雪の白い帯
+        drawLine(
+            brush = Brush.horizontalGradient(
+                0.0f to Color.Transparent,
+                0.10f to Color(0xFFEAF6FF).copy(alpha = 0.62f * p),
+                0.50f to Color.White.copy(alpha = 0.88f * p),
+                0.90f to Color(0xFFEAF6FF).copy(alpha = 0.62f * p),
+                1.0f to Color.Transparent,
+            ),
+            start = Offset(w * 0.04f, y),
+            end = Offset(w * 0.96f, y),
+            strokeWidth = (3.4f * p).dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        // 有機的な小さな雪のこんもり（左右に 5 箇所）
+        val mounds = listOf(0.16f to 1.0f, 0.34f to 1.25f, 0.54f to 1.1f, 0.72f to 1.3f, 0.86f to 0.95f)
+        mounds.forEach { (fx, scale) ->
+            val rx = 18.dp.toPx() * scale * p
+            val ry = 3.2.dp.toPx() * scale * p
+            drawOval(
+                brush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.86f * p),
+                    1f to Color(0xFFD8EEFF).copy(alpha = 0.12f * p),
+                    startY = y - ry,
+                    endY = y + ry,
+                ),
+                topLeft = Offset(w * fx - rx, y - ry * 0.85f),
+                size = Size(rx * 2f, ry * 1.7f),
+            )
         }
     }
 }

@@ -96,6 +96,15 @@ class WeatherRepository(context: Context) {
                 val jmaDeferred = if (useJma) {
                     async { runCatching { fetchJmaOverlay(city) }.getOrNull() }
                 } else null
+                val alertsDeferred: kotlinx.coroutines.Deferred<List<WeatherAlertItem>>? = if (useJma) {
+                    async<List<WeatherAlertItem>> {
+                        runCatching {
+                            val officeCode = findNearestJmaOfficeCode(city.latitude, city.longitude)
+                            val url = "https://www.jma.go.jp/bosai/warning/data/warning/$officeCode.json"
+                            parseJmaWarningJson(httpGet(url))
+                        }.getOrDefault(emptyList())
+                    }
+                } else null
 
                 val forecastBody = forecastDeferred.await()
                 val airQuality = aqiDeferred.await()
@@ -103,10 +112,11 @@ class WeatherRepository(context: Context) {
                     .copy(airQuality = airQuality)
 
                 val jmaOverlay = jmaDeferred?.await()
+                val alerts = alertsDeferred?.await().orEmpty()
                 val merged = if (jmaOverlay != null) {
-                    mergeWithJma(baseSnapshot, jmaOverlay.first, jmaOverlay.second)
+                    mergeWithJma(baseSnapshot, jmaOverlay.first, jmaOverlay.second).copy(alerts = alerts)
                 } else {
-                    baseSnapshot.copy(dataSource = "Open-Meteo")
+                    baseSnapshot.copy(dataSource = "Open-Meteo", alerts = alerts)
                 }
 
                 preferences.edit().putString(cacheKey(city), encodeCachedSnapshot(merged).toString()).apply()
@@ -744,6 +754,19 @@ private fun encodeCachedSnapshot(snapshot: WeatherSnapshot): JSONObject = JSONOb
     put("todayPrecipitationMm", snapshot.todayPrecipitationMm)
     put("tomorrowPrecipitationMm", snapshot.tomorrowPrecipitationMm)
     snapshot.utcOffsetSeconds?.let { put("utcOffsetSeconds", it) }
+    put("alerts", JSONArray().apply {
+        snapshot.alerts.forEach { a ->
+            put(JSONObject().apply {
+                put("code", a.code)
+                put("title", a.title)
+                put("severity", a.severity.name)
+                put("priority", a.priority)
+                put("reportDatetimeIso", a.reportDatetimeIso)
+                put("description", a.description)
+                put("publisher", a.publisher)
+            })
+        }
+    })
 }
 
 private fun decodeCachedSnapshot(obj: JSONObject): WeatherSnapshot {
@@ -785,6 +808,20 @@ private fun decodeCachedSnapshot(obj: JSONObject): WeatherSnapshot {
             nitrogenDioxide = it.optDouble("nitrogenDioxide", 0.0),
         )
     }
+    val alertsArray = obj.optJSONArray("alerts") ?: JSONArray()
+    val alerts = List(alertsArray.length()) { idx ->
+        val a = alertsArray.getJSONObject(idx)
+        WeatherAlertItem(
+            code = a.optString("code", ""),
+            title = a.optString("title", ""),
+            severity = runCatching { WeatherAlertSeverity.valueOf(a.optString("severity", "Advisory")) }
+                .getOrDefault(WeatherAlertSeverity.Advisory),
+            priority = a.optInt("priority", 100),
+            reportDatetimeIso = a.optString("reportDatetimeIso", ""),
+            description = a.optString("description", ""),
+            publisher = a.optString("publisher", "気象庁"),
+        )
+    }.filter { it.title.isNotBlank() }
     return WeatherSnapshot(
         city = decodeCity(obj.getJSONObject("city")),
         currentTempC = obj.getDouble("currentTempC"),
@@ -810,5 +847,6 @@ private fun decodeCachedSnapshot(obj: JSONObject): WeatherSnapshot {
         todayPrecipitationMm = obj.optDouble("todayPrecipitationMm", 0.0),
         tomorrowPrecipitationMm = obj.optDouble("tomorrowPrecipitationMm", 0.0),
         utcOffsetSeconds = if (obj.has("utcOffsetSeconds")) obj.optInt("utcOffsetSeconds") else null,
+        alerts = alerts,
     )
 }

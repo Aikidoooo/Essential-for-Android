@@ -378,28 +378,17 @@ internal object WeatherWidgetRenderer {
         canvas.save()
         canvas.clipPath(clipPath)
 
-        val isStaleTime = snapshot == null ||
-            (System.currentTimeMillis() - snapshot.fetchedAtMillis) >= 25L * 60L * 1000L
-        val currentMinutes = if (isStaleTime) {
-            LocalTime.now().let { it.hour * 60 + it.minute }
-        } else {
-            parseMinutesOfDay(snapshot?.currentTimeIso.orEmpty())
-                ?: LocalTime.now().let { it.hour * 60 + it.minute }
-        }
+        val nowEpochMillis = System.currentTimeMillis()
+        val currentMinutes = resolveCurrentLocalMinutes(snapshot?.utcOffsetSeconds, nowEpochMillis)
         val sunriseMin = parseMinutesOfDay(snapshot?.sunriseIso.orEmpty())
         val sunsetMin = parseMinutesOfDay(snapshot?.sunsetIso.orEmpty())
-        val sRise = sunriseMin ?: 390
-        val sSet = sunsetMin ?: 1020
-        val fallbackDay = currentMinutes in sRise..sSet
-        val timeOfDay = resolveSkyTimeOfDay(currentMinutes, sunriseMin, sunsetMin, fallbackDay)
+        val timeOfDay = snapshot?.resolveSkyTimeOfDayNow(nowEpochMillis)
+            ?: resolveSkyTimeOfDay(currentMinutes, sunriseMin, sunsetMin, currentMinutes in 360..1079)
         val isDay = timeOfDay != SkyTimeOfDay.Night
-        val condition = snapshot?.condition ?: WeatherCondition.Clear
+        val condition = snapshot?.resolvedCondition(nowEpochMillis) ?: WeatherCondition.Clear
         val palette = resolveWeatherSkyPalette(condition, timeOfDay)
 
-        val dayProgress = ((currentMinutes - sRise).toFloat() / (sSet - sRise).coerceAtLeast(1)).coerceIn(0f, 1f)
-        val nightLen = ((1440 - sSet) + sRise).coerceAtLeast(1)
-        val nightElapsed = if (currentMinutes >= sSet) currentMinutes - sSet else (1440 - sSet) + currentMinutes
-        val nightProgress = (nightElapsed.toFloat() / nightLen).coerceIn(0f, 1f)
+        val (dayProgress, nightProgress) = computeCelestialProgress(currentMinutes, sunriseMin, sunsetMin, timeOfDay)
 
         drawAtmosphericBackdrop(
             canvas = canvas,
@@ -592,42 +581,55 @@ internal object WeatherWidgetRenderer {
             }
             canvas.drawRect(0f, 0f, w, h, sunGlowPaint)
 
-            // 晴天・薄曇り時は22°暈＋柔らかな太陽芯＋巻雲ストリークを描画して一目で晴れ空と分かる質感にする。
+            // 晴天・薄曇り時は輪郭線の出ない多層 RadialGradient のみでソフトな22°光学ハローと太陽コロナ・太陽芯を描画する。
             if (condition in setOf(WeatherCondition.Clear, WeatherCondition.PartlyCloudy)) {
-                val haloR = unit * 0.34f
-                val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = unit * 0.045f
-                    color = Color.argb(if (condition == WeatherCondition.Clear) 16 else 12, 255, 246, 220)
+                val haloOuterR = unit * 0.44f
+                val haloPeakAlpha = if (condition == WeatherCondition.Clear) 18 else 12
+                val softHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        sunX, sunY, haloOuterR,
+                        intArrayOf(
+                            Color.TRANSPARENT,
+                            Color.TRANSPARENT,
+                            Color.argb(haloPeakAlpha, 255, 248, 226),
+                            Color.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, 0.54f, 0.74f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
                 }
-                canvas.drawCircle(sunX, sunY, haloR, haloPaint)
+                canvas.drawCircle(sunX, sunY, haloOuterR, softHaloPaint)
 
-                val discR = unit * (if (kind == WeatherWidgetKind.Compact2x2) 0.16f else 0.12f)
+                val coronaR = unit * (if (kind == WeatherWidgetKind.Compact2x2) 0.28f else 0.22f)
+                val coronaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        sunX, sunY, coronaR,
+                        intArrayOf(
+                            Color.argb(128, 255, 246, 206),
+                            Color.argb(42, 255, 232, 174),
+                            Color.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, 0.46f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawCircle(sunX, sunY, coronaR, coronaPaint)
+
+                val discR = unit * (if (kind == WeatherWidgetKind.Compact2x2) 0.145f else 0.11f)
                 val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = RadialGradient(
                         sunX, sunY, discR,
-                        intArrayOf(Color.argb(252, 255, 254, 244), Color.argb(210, 255, 240, 186), Color.TRANSPARENT),
-                        floatArrayOf(0f, 0.52f, 1f),
+                        intArrayOf(
+                            Color.argb(255, 255, 254, 246),
+                            Color.argb(215, 255, 242, 192),
+                            Color.argb(64, 255, 230, 166),
+                            Color.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, 0.42f, 0.74f, 1f),
                         Shader.TileMode.CLAMP,
                     )
                 }
                 canvas.drawCircle(sunX, sunY, discR, discPaint)
-
-                // 上空の繊細な巻雲ストリーク（青空の奥行きと空気感を演出）
-                val cirrusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                    color = Color.argb(if (timeOfDay == SkyTimeOfDay.Day) 20 else 26, 255, 252, 248)
-                }
-                for (k in 0..2) {
-                    val yBase = h * (0.12f + k * 0.14f)
-                    cirrusPaint.strokeWidth = unit * (0.022f - k * 0.004f)
-                    val path = Path().apply {
-                        moveTo(-w * 0.05f, yBase + h * 0.05f)
-                        quadTo(w * 0.45f, yBase - h * 0.04f, w * 1.05f, yBase + h * 0.03f)
-                    }
-                    canvas.drawPath(path, cirrusPaint)
-                }
             }
         }
 
